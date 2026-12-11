@@ -649,9 +649,10 @@ namespace ParsecDisplay
             SaveDisplayState(null, EventArgs.Empty);
 
             // Best-effort explicit removal in reverse order (preserves Windows 10
-            // Connectivity registry config). Per-display failures are swallowed —
-            // closing the device handle in Controller.Stop triggers the driver's
-            // keep-alive watchdog to auto-remove any stragglers within ~1 s.
+            // Connectivity registry config). Per-display failures are swallowed:
+            // once Controller.Stop ends the pings, the driver's keep-alive
+            // watchdog removes any stragglers, the first about 1 s after the
+            // last ping and the rest about 3 s apart.
             for (int i = displays.Count - 1; i >= 0; i--)
             {
                 try { Vdd.Controller.RemoveDisplay(displays[i].DisplayIndex); }

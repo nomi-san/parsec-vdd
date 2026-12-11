@@ -48,7 +48,7 @@ Output looks like:
 Added a virtual display with index 0.
 ```
 
-The exit code is the driver index of the added display (0–15); you can reuse
+The exit code is the driver index of the added display (0 to 15); you can reuse
 it to remove the display later. A negative exit code means an error occurred.
 
 ### Removing virtual display

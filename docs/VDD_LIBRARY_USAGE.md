@@ -1,7 +1,7 @@
 # C/C++ API Usage
 
 This document describes the legacy single-header C/C++ API at
-[`core/parsec-vdd.h`](../core/parsec-vdd.h). It's intentionally minimal — just
+[`core/parsec-vdd.h`](../core/parsec-vdd.h). It's intentionally minimal: just
 enough to add/remove monitors and keep them alive. For project context, see
 the [README](../README.md). For supported display modes, see
 [PARSEC_VDD_SPECS.md](./PARSEC_VDD_SPECS.md).
@@ -12,7 +12,7 @@ the [README](../README.md). For supported display modes, see
 
 Parsec VDD enables creation and management of virtual displays on Windows 10+ systems. The C/C++ API allows direct control over the driver, including querying status, adding/removing displays, and updating device state.
 
-- Up to **16 virtual displays** per adapter (the legacy header caps at 8 to avoid plugging lag — adjust if needed).
+- Up to **16 virtual displays** per adapter (the legacy header caps at 8 to avoid plugging lag; adjust if needed).
 - Supports high resolutions and refresh rates (see the [specs](./PARSEC_VDD_SPECS.md)).
 - Can be used independently of the Parsec app.
 
@@ -115,7 +115,7 @@ int VddVersion(HANDLE vdd);
 void VddUpdate(HANDLE vdd);
 ```
 
-- **Must** be called every ~100 ms (no longer than ~200 ms apart) to keep displays alive. If pings stop for ~1 second the driver **removes all virtual monitors** — this is its built-in watchdog for crashed hosts. Either run a dedicated thread or schedule a timer.
+- **Must** be called every ~100 ms (no longer than ~200 ms apart) to keep displays alive. This is the driver's watchdog for hosts that crash: about 1 second after the last ping it removes the first display, then one more every ~3 seconds. Either run a dedicated thread or schedule a timer.
 
 #### Add Virtual Display
 
@@ -150,6 +150,6 @@ See [PARSEC_VDD_SPECS.md](./PARSEC_VDD_SPECS.md) for supported resolutions and r
 
 - [README.md](../README.md): project overview, app features, lifecycle diagram.
 - [PARSEC_VDD_SPECS.md](./PARSEC_VDD_SPECS.md): supported display modes and technical specs.
-- [PARSEC_VDD_RE.md](../docs/PARSEC_VDD_RE.md): full reverse-engineered IOCTL reference — struct layouts, lifecycle, status codes.
+- [PARSEC_VDD_RE.md](../docs/PARSEC_VDD_RE.md): full reverse-engineered IOCTL reference: struct layouts, lifecycle, status codes.
 
 ---
