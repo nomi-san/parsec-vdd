@@ -140,6 +140,19 @@ namespace ParsecDisplay.Vdd
             IoControl(vdd, IoCtlCode.IOCTL_UPDATE, null, 1000);
         }
 
+        /// <summary>
+        /// Render the virtual displays on the GPU with this LUID. Windows moves
+        /// them at once; the choice lasts until the adapter restarts.
+        /// </summary>
+        public static bool SetRenderAdapter(IntPtr vdd, long luid)
+        {
+            // Byte 0 stays zero, the LUID takes bytes 1 to 8.
+            var input = new byte[9];
+            BitConverter.GetBytes(luid).CopyTo(input, 1);
+
+            return IoControl(vdd, IoCtlCode.IOCTL_SET_RENDER_ADAPTER, input, 1000);
+        }
+
         private enum IoCtlCode
         {
             IOCTL_ADD       = 0x22E004,
@@ -147,10 +160,10 @@ namespace ParsecDisplay.Vdd
             IOCTL_UPDATE    = 0x22A00C,
             IOCTL_VERSION   = 0x22E010,
 
-            // new code in driver v0.45
-            // relates to IOCTL_UPDATE and per display state
-            // but unused in Parsec app
-            IOCTL_UNKNOWN1  = 0x22A014,
+            // new code in driver v0.45, unused in Parsec app: render the
+            // virtual displays on the GPU whose LUID is at input bytes 1 to 8
+            // (docs/PARSEC_VDD_RE.md, section 13)
+            IOCTL_SET_RENDER_ADAPTER = 0x22A014,
         }
 
         /// <summary>

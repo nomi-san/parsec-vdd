@@ -300,6 +300,23 @@ namespace ParsecDisplay.Vdd
             Log.Info("RemoveDisplay: index={0}", index);
         }
 
+        /// <summary>
+        /// Render the virtual displays on the GPU with this LUID, at once.
+        /// </summary>
+        public static bool SetRenderAdapter(long luid)
+        {
+            var handle = VddHandle;
+            if (!handle.IsValidHandle())
+            {
+                Log.Warn("SetRenderAdapter refused: handle not open");
+                return false;
+            }
+
+            bool ok = Core.SetRenderAdapter(handle, luid);
+            Log.Info("SetRenderAdapter({0:X}): {1}", luid, ok ? "done" : "failed");
+            return ok;
+        }
+
         public static void RemoveLastDisplay()
         {
             var displays = Core.GetDisplays();

@@ -23,6 +23,9 @@ namespace ParsecDisplay
             Console.WriteLine("            X @R     - Set only the refresh rate R, e.g @60, @120 (hz)");
             Console.WriteLine("                        on Powershell, you should replace '@' with 'r'");
             Console.WriteLine("            X WxH@R  - Set full display mode as above, e.g 1920x1080@144");
+            Console.WriteLine("    -g|gpu           - List the GPUs, marking the one rendering the virtual displays");
+            Console.WriteLine("            X        - Render the virtual displays on GPU X (number from the list)");
+            Console.WriteLine("            nvidia   - Render them on the first NVIDIA GPU, likewise amd and intel");
             Console.WriteLine("    -v|version       - Query driver version and status");
             Console.WriteLine("    -h|help          - Show this help");
         }
@@ -52,6 +55,10 @@ namespace ParsecDisplay
                         case "-s":
                         case "set":
                             return SetDisplayMode(args);
+
+                        case "-g":
+                        case "gpu":
+                            return SetGpu(args);
 
                         case "-v":
                         case "version":
@@ -285,6 +292,68 @@ namespace ParsecDisplay
             {
                 throw new Exception(string.Format("Invalid display index '{0}'.", argIndex));
             }
+        }
+
+        static int SetGpu(string[] args)
+        {
+            var gpus = Vdd.Gpu.List();
+
+            if (args.Length < 2)
+            {
+                foreach (var gpu in gpus)
+                {
+                    Console.WriteLine("{0}: {1} ({2:X4}:{3:X4}){4}", gpu.Index, gpu.Name, gpu.VendorId, gpu.DeviceId,
+                        gpu.RendersVdd ? " - renders the virtual displays" : "");
+                }
+
+                Console.WriteLine("Parent GPU, used when the driver starts: {0}", Vdd.Utils.GetParentGPU());
+                return 0;
+            }
+
+            var arg1 = args[1];
+            Vdd.Gpu.Adapter target;
+
+            if (int.TryParse(arg1, out int index))
+            {
+                target = gpus.Find(g => g.Index == index)
+                    ?? throw new Exception(string.Format("GPU {0} is not found.", index));
+            }
+            else if (Enum.TryParse(arg1, true, out Vdd.Utils.ParentGPU vendor) && vendor != Vdd.Utils.ParentGPU.Auto)
+            {
+                // The first of that vendor in DXGI's order, as the driver
+                // picks for a saved parent GPU.
+                target = gpus.Find(g => g.VendorId == (uint)vendor)
+                    ?? throw new Exception(string.Format("No {0} GPU is found.", vendor));
+            }
+            else if (string.Equals(arg1, "auto", StringComparison.OrdinalIgnoreCase))
+            {
+                // The driver can be told a GPU, never told to forget one.
+                throw new Exception("'auto' can't be set live. Choose Auto as the parent GPU in the app; it applies when the driver restarts.");
+            }
+            else
+            {
+                throw new Exception(string.Format("Invalid GPU '{0}'.", arg1));
+            }
+
+            PrepareVdd();
+
+            if (!Vdd.Core.SetRenderAdapter(VddHandle, target.Luid))
+                throw new Exception(string.Format("Failed to switch to {0}.", target.Name));
+
+            if (!gpus.Exists(g => g.RendersVdd))
+            {
+                Console.WriteLine("Virtual displays will render on {0}, until the driver restarts.", target.Name);
+                return 0;
+            }
+
+            // Windows takes the GPU as a preference: check where they went.
+            Thread.Sleep(500);
+            var now = Vdd.Gpu.List().Find(g => g.RendersVdd);
+            if (now != null && now.Luid != target.Luid)
+                throw new Exception(string.Format("Windows kept the virtual displays on {0}.", now.Name));
+
+            Console.WriteLine("Virtual displays render on {0} now, until the driver restarts.", target.Name);
+            return 0;
         }
 
         static int QueryVersion()

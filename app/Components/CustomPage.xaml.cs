@@ -70,6 +70,16 @@ namespace ParsecDisplay.Components
                         return;
                     }
                 }
+
+                // The saved GPU applies when the driver next starts; move the
+                // running displays now as well. Auto has no live form: the GPU
+                // in use stays until the driver restarts.
+                if (parentGPU != Vdd.Utils.ParentGPU.Auto)
+                {
+                    var gpu = Vdd.Gpu.FirstOfVendor((uint)parentGPU);
+                    if (gpu != null)
+                        Vdd.Controller.SetRenderAdapter(gpu.Luid);
+                }
             }
 
             Window.GetWindow(this)?.Close();

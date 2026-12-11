@@ -30,6 +30,9 @@ vdd command [args...]
             X @R     - Set only the refresh rate R, e.g @60, @120 (hz)
                         on Powershell, you should replace '@' with 'r'
             X WxH@R  - Set full display mode as above, e.g 1920x1080@144
+    -g|gpu           - List the GPUs, marking the one rendering the virtual displays
+            X        - Render the virtual displays on GPU X (number from the list)
+            nvidia   - Render them on the first NVIDIA GPU, likewise amd and intel
     -v|version       - Query driver version and status
     -h|help          - Show this help
 ```
@@ -128,6 +131,36 @@ vdd set 1 1920x1080 r120
 ```
 
 The command will fail and exit with non-zero if the display mode is invalid.
+
+### Switching the GPU
+
+All virtual displays render on one GPU. List the GPUs, with the one rendering
+the virtual displays marked:
+
+```sh
+vdd gpu
+```
+
+```
+0: NVIDIA GeForce RTX 5060 (10DE:2D05) - renders the virtual displays
+1: AMD Radeon(TM) Graphics (1002:13C0)
+2: AMD Radeon RX 9060 XT (1002:7590)
+Parent GPU, used when the driver starts: Auto
+```
+
+Move them to GPU 2, or to the first GPU of a vendor (`nvidia`, `amd` or
+`intel`). Windows moves them at once, with no admin rights or driver restart.
+
+```sh
+vdd gpu 2
+vdd gpu nvidia
+```
+
+The switch lasts until the driver restarts, when the parent GPU set in the app
+applies again. The numbers follow the system's order, which can change once
+the displays move, so list again before picking by number. With two GPUs of
+one vendor, pick by number. If Windows keeps the displays on another GPU, the
+command fails and names it.
 
 ### Querying version
 

@@ -54,8 +54,9 @@ app it is a Teams and Warp feature. It runs on Windows 10 and later, at up to
 ## 📺 ParsecDisplay App
 
 A tray app (C#, WPF) to add and remove virtual displays, change their
-resolution, refresh rate and orientation, take screenshots, and more. Download
-it from [Releases](https://github.com/nomi-san/parsec-vdd/releases).
+resolution, refresh rate and orientation, switch the GPU they render on, take
+screenshots, and more. Download it from
+[Releases](https://github.com/nomi-san/parsec-vdd/releases).
 
 <p align="center">
   <img src="https://github.com/user-attachments/assets/2c014dbb-2358-4906-90fb-f94a62087065" />
