@@ -53,15 +53,24 @@ namespace ParsecDisplay.Components
             Vdd.Utils.ParentGPU parentGPU;
             bool validParentGPU = Enum.TryParse(xParentGPU.SelectedValue.ToString(), true, out parentGPU);
 
-            if (modes.Count > 0 && validParentGPU)
+            // Custom modes save as before, when there are any. The parent GPU
+            // saves on its own, modes or not, when it changed; an unchanged one
+            // isn't written again, which would ask for admin rights for nothing.
+            bool saveModes = modes.Count > 0 && validParentGPU;
+            bool gpuChanged = validParentGPU && parentGPU != Vdd.Utils.GetParentGPU();
+
+            if (saveModes || gpuChanged)
             {
                 if (Helper.IsAdmin())
                 {
-                    Vdd.Utils.SetCustomDisplayModes(modes);
+                    if (saveModes)
+                        Vdd.Utils.SetCustomDisplayModes(modes);
                     Vdd.Utils.SetParentGPU(parentGPU);
                 }
                 else
                 {
+                    // With no modes the list is empty, which leaves the saved
+                    // modes alone (Program.Main).
                     var args = $"-custom \"{Display.DumpModes(modes)}\" \"{parentGPU}\"";
                     if (Helper.RunAdminTask(args) == false)
                     {
@@ -74,7 +83,7 @@ namespace ParsecDisplay.Components
                 // The saved GPU applies when the driver next starts; move the
                 // running displays now as well. Auto has no live form: the GPU
                 // in use stays until the driver restarts.
-                if (parentGPU != Vdd.Utils.ParentGPU.Auto)
+                if (gpuChanged && parentGPU != Vdd.Utils.ParentGPU.Auto)
                 {
                     var gpu = Vdd.Gpu.FirstOfVendor((uint)parentGPU);
                     if (gpu != null)

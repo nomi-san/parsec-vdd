@@ -24,8 +24,11 @@ namespace ParsecDisplay
 
             if (args.Length >= 2 && args[0] == "-custom")
             {
+                // An empty mode list leaves the saved modes alone, so the
+                // parent GPU can be saved on its own.
                 var modes = Display.ParseModes(args[1]);
-                Vdd.Utils.SetCustomDisplayModes(modes);
+                if (modes.Count > 0)
+                    Vdd.Utils.SetCustomDisplayModes(modes);
 
                 if (args.Length >= 3)
                 {
