@@ -21,6 +21,13 @@ namespace ParsecDisplay.Vdd
         static ManualResetEventSlim HandleReady;
         // True while the controller is suspended (sleep / hibernation)
         static volatile bool Suspended;
+        // True while Suspend() unplugs displays. Pings go on until it ends:
+        // each REMOVE can wait ~3 s for the driver's hold, and without pings
+        // the driver's watchdog would start removing displays on its own.
+        static volatile bool Unplugging;
+        // Taken by Suspend() and Resume(), so a resume waits for unplugging
+        // that the system's sleep interrupted.
+        static readonly object SuspendLock = new object();
 
         public static bool IsSuspended => Suspended;
         public static bool IsHandleReady => VddHandle.IsValidHandle();
@@ -83,54 +90,72 @@ namespace ParsecDisplay.Vdd
         /// Suspend driver activity: snapshot current displays, unplug them in
         /// reverse order (preserves Windows 10 Connectivity registry config),
         /// then close the device handle so no IOCTLs are sent while the system
-        /// sleeps. The keep-alive thread becomes a no-op while suspended.
+        /// sleeps. The keep-alive thread pings until the unplugging ends, then
+        /// becomes a no-op while suspended.
         /// </summary>
         public static List<Display.State> Suspend()
         {
-            if (Suspended)
-                return new List<Display.State>();
-
-            var displays = Core.GetDisplays();
-            var snapshot = displays.ConvertAll(d => d.Snapshot());
-            Log.Info("Suspend: snapshot {0} display(s)", snapshot.Count);
-
-            Suspended = true;
-
-            // Unplug in reverse order to keep Windows 10 from inventing a
-            // new Connectivity registry entry for the remaining subset.
-            if (VddHandle.IsValidHandle())
+            lock (SuspendLock)
             {
-                for (int i = displays.Count - 1; i >= 0; i--)
+                if (Suspended)
+                    return new List<Display.State>();
+
+                var displays = Core.GetDisplays();
+                var snapshot = displays.ConvertAll(d => d.Snapshot());
+                Log.Info("Suspend: snapshot {0} display(s)", snapshot.Count);
+
+                Suspended = true;
+
+                // Unplug in reverse order to keep Windows 10 from inventing a
+                // new Connectivity registry entry for the remaining subset.
+                // With more than one display this outlasts the ~2 s the system
+                // gives a suspend notification, so it can finish after wake.
+                if (VddHandle.IsValidHandle())
                 {
-                    try { Core.RemoveDisplay(VddHandle, displays[i].DisplayIndex); }
-                    catch (Exception ex) { Log.Warn("Suspend: remove index {0} failed: {1}", displays[i].DisplayIndex, ex.Message); }
+                    Unplugging = true;
+                    try
+                    {
+                        for (int i = displays.Count - 1; i >= 0; i--)
+                        {
+                            try { Core.RemoveDisplay(VddHandle, displays[i].DisplayIndex); }
+                            catch (Exception ex) { Log.Warn("Suspend: remove index {0} failed: {1}", displays[i].DisplayIndex, ex.Message); }
+                        }
+                    }
+                    finally
+                    {
+                        Unplugging = false;
+                    }
                 }
+
+                var handle = Interlocked.Exchange(ref VddHandle, IntPtr.Zero);
+                HandleReady.Reset();
+                Device.CloseHandle(handle);
+
+                return snapshot;
             }
-
-            var handle = Interlocked.Exchange(ref VddHandle, IntPtr.Zero);
-            HandleReady.Reset();
-            Device.CloseHandle(handle);
-
-            return snapshot;
         }
 
         /// <summary>
         /// Mark the controller as resumed and wake StatusLoop so the handle
         /// is reopened as soon as the driver reports OK. Callers should then
-        /// WaitForReady before adding displays.
+        /// WaitForReady before adding displays. Waits first for a Suspend()
+        /// still unplugging displays.
         /// </summary>
         public static void Resume()
         {
-            Log.Info("Resume");
-            Suspended = false;
-            StatusKick?.Set();
+            lock (SuspendLock)
+            {
+                Log.Info("Resume");
+                Suspended = false;
+                StatusKick?.Set();
+            }
         }
 
         static void UpdateLoop(CancellationToken cancellation)
         {
             while (!cancellation.IsCancellationRequested)
             {
-                if (!Suspended
+                if ((!Suspended || Unplugging)
                     && VddHandle.IsValidHandle()
                     && LastStatus == Device.Status.OK)
                 {

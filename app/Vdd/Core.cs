@@ -21,6 +21,11 @@ namespace ParsecDisplay.Vdd
         // so just use a half to avoid plugging lag
         public static int MAX_DISPLAYS => 8;
 
+        // The driver holds an ADD or REMOVE until about 3 s after the previous
+        // one (docs/PARSEC_VDD_RE.md, section 3), and a REMOVE that times out
+        // and is cancelled is lost. Wait well past the hold.
+        const int ADD_REMOVE_TIMEOUT = 5000;
+
         public static bool OpenHandle(out IntPtr vdd)
         {
             if (Device.OpenHandle(ADAPTER_GUID, out vdd))
@@ -101,7 +106,7 @@ namespace ParsecDisplay.Vdd
         /// </summary>
         public static bool AddDisplay(IntPtr vdd, out int index)
         {
-            if (IoControl(vdd, IoCtlCode.IOCTL_ADD, null, out index, 5000))
+            if (IoControl(vdd, IoCtlCode.IOCTL_ADD, null, out index, ADD_REMOVE_TIMEOUT))
             {
                 Update(vdd);
                 return true;
@@ -118,7 +123,7 @@ namespace ParsecDisplay.Vdd
             var input = new byte[2];
             input[1] = (byte)(index & 0xFF);
 
-            if (IoControl(vdd, IoCtlCode.IOCTL_REMOVE, input, 1000))
+            if (IoControl(vdd, IoCtlCode.IOCTL_REMOVE, input, ADD_REMOVE_TIMEOUT))
             {
                 Update(vdd);
                 return true;
