@@ -40,6 +40,8 @@ broken adapter (§11).
   unset.
 - The driver serializes monitor arrival and removal: after an ADD or REMOVE,
   the next one waits until **about 3 seconds** after it (§3).
+- All virtual monitors render on one GPU. The driver picks it when the adapter
+  starts, and an IOCTL moves them to another GPU at any time (§13).
 
 ---
 
@@ -66,8 +68,9 @@ IOCTL is issued with an `OVERLAPPED` structure and awaited via
 
 ## 3. IOCTL Reference
 
-All four IOCTLs use device type `0x22` (`FILE_DEVICE_UNKNOWN`),
+All five IOCTLs use device type `0x22` (`FILE_DEVICE_UNKNOWN`),
 `METHOD_BUFFERED` and a **32-byte (`0x20`) zero-initialized input buffer**.
+Parsec's host sends the first four.
 
 | IOCTL | Hex | Function | In | Out | Parsec timeout | Purpose |
 |-------|-----|----------|----|-----|----------------|---------|
@@ -75,16 +78,28 @@ All four IOCTLs use device type `0x22` (`FILE_DEVICE_UNKNOWN`),
 | `CTL_CODE(0x22, 0x802, METHOD_BUFFERED, FILE_WRITE_ACCESS)` | `0x22A008` | `MM_disconnect` | 32 B | 0 | 1000 ms | Remove a single monitor. `InBuffer[1..4]` = monitor index. |
 | `CTL_CODE(0x22, 0x803, METHOD_BUFFERED, FILE_WRITE_ACCESS)` | `0x22A00C` | `MM_update_keepalive` | 32 B | 0 | 1000 ms | Watchdog ping. Without one for ~1 s the driver removes the monitors (§6). |
 | `CTL_CODE(0x22, 0x804, METHOD_BUFFERED, FILE_READ_ACCESS \| FILE_WRITE_ACCESS)` | `0x22E010` | `MM_query_adapter_status` | 32 B | 4 B | 1000 ms | Output is the driver's minor version (`45` on 0.45). Parsec's host opens a fresh handle for it and only checks that the open succeeds. |
+| `CTL_CODE(0x22, 0x805, METHOD_BUFFERED, FILE_WRITE_ACCESS)` | `0x22A014` | (not used) | 32 B | 0 | (not sent) | Render the virtual monitors on the GPU whose LUID is at bytes 1 to 8 (§13). |
 
 ### Buffer layout
 
 ```c
+#pragma pack(push, 1)
 struct VDD_IOCTL_Input {
-    uint8_t  reserved;        // [0]
-    uint32_t monitor_index;   // [1..4], for remove
-    uint8_t  padding[27];     // [5..31]
+    uint8_t  reserved;            // [0]
+    union {
+        uint32_t monitor_index;   // [1..4], REMOVE
+        LUID     render_adapter;  // [1..8], SET_RENDER_ADAPTER (0x22A014)
+    };
+    uint8_t  padding[23];         // [9..31]
 };
+#pragma pack(pop)
 ```
+
+For VERSION and `0x22A014` the driver checks the buffer: shorter than 32 bytes
+fails with `STATUS_BUFFER_TOO_SMALL`, and longer than 32 bytes or a non-zero
+byte 0 with `STATUS_INVALID_PARAMETER`. An unknown code fails with
+`STATUS_INVALID_DEVICE_REQUEST`. The device's security descriptor gives
+everyone read and write access, so no IOCTL needs admin rights.
 
 ### Measured timing
 
@@ -370,6 +385,64 @@ outside this driver):
 
 ---
 
+## 13. Render GPU: `0x22A014`
+
+All virtual monitors render on one GPU. The driver picks it when the adapter
+starts, and IOCTL `0x22A014` changes it at any time. Parsec's host never sends
+that IOCTL; the driver names its handler
+`mm_dxgi_set_preferred_render_adapter_luid`. Both paths call
+`IddCxAdapterSetRenderAdapter`, which needs Windows 10 1903.
+
+### At adapter start
+
+When the device is added, the driver reads three values from
+`HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\WUDF\Services\ParsecVDA\Parameters`.
+Once the adapter has started, the first that applies wins:
+
+1. `DisablePreferredRenderAdapterChange` (DWORD) not 0: no choice, Windows
+   picks. The driver's INF sets it to 1.
+2. `PreferredRenderAdapterLuid` (8 bytes) not 0: that GPU. A LUID lasts only
+   until the next boot; when none matches, the driver names no GPU.
+3. `PreferredRenderAdapterVendorId` (DWORD) not 0: the first GPU of that vendor
+   in DXGI's adapter order.
+4. Otherwise NVIDIA, else AMD, else Intel: the last GPU of that vendor in DXGI's
+   order. Microsoft (WARP), VMware and Matrox adapters are skipped.
+
+### At run time
+
+- Input: exactly 32 bytes, byte 0 zero, the GPU's LUID at bytes 1 to 8 (low
+  part first). No output.
+- The driver looks the LUID up with DXGI (`EnumAdapterByLuid`) and calls
+  `IddCxAdapterSetRenderAdapter`, ignoring that call's result. It skips the
+  `DisablePreferredRenderAdapterChange` check and doesn't store the LUID, so the
+  next adapter start applies the registry values again.
+- Windows re-creates the monitors' swapchains on the new GPU at once. It takes
+  the GPU as a preference and may pick another, for example when that GPU is
+  stopped. The GPU in use lists the monitors' outputs as its own.
+- Nothing returns to "no preference": an all-zero LUID matches no GPU.
+
+| Result | When |
+|--------|------|
+| `STATUS_SUCCESS` | A GPU has that LUID, whichever GPU Windows then uses. |
+| `STATUS_NOT_FOUND` | No GPU has that LUID, all zeros included. |
+| `STATUS_BUFFER_TOO_SMALL` | The input is shorter than 32 bytes. |
+| `STATUS_INVALID_PARAMETER` | The input is longer than 32 bytes, or byte 0 isn't 0. |
+| `STATUS_NOT_IMPLEMENTED` | The system's IddCx has no `IddCxAdapterSetRenderAdapter`. |
+
+Measured on Windows 11 24H2 (build 26100) with driver 0.45, an RTX 5060, an
+RX 9060 XT and a Radeon iGPU: a monitor Windows had put on the RTX 5060 was
+listed under the RX 9060 XT 16 ms after the IOCTL returned, with the same GDI
+name, and moved back as quickly. The iGPU rendered it too.
+
+DXGI also lists every indirect display adapter, Parsec's included, as an
+adapter with its render GPU's name and vendor and device IDs, but its own LUID.
+Its kernel adapter type (`D3DKMTQueryAdapterInfo`, `KMTQAITYPE_ADAPTERTYPE`)
+has `IndirectDisplayDevice` set and `RenderSupported` clear. DXGI's order also
+moves a GPU ahead once it lists an output, so picking "the first GPU of a
+vendor" can change after a switch.
+
+---
+
 ## Function map
 
 Behavioral labels used throughout this document. Names are conventional;
@@ -390,3 +463,4 @@ choose any that suit your re-implementation.
 | `host_vdd_init` | Driver-status check + open handle + add initial monitors. |
 | `host_vdd_privacy_thread` | Extend the desktop onto the virtual monitors; with privacy mode, keep physical displays off. |
 | `host_vdd_adapter_monitor` | Survive driver disable/re-enable cycles. |
+| `mm_dxgi_set_preferred_render_adapter_*` | Driver side: choose the render GPU by LUID, by vendor or automatically (§13). |

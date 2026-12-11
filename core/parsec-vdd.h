@@ -260,10 +260,10 @@ typedef enum {
     VDD_IOCTL_UPDATE  = 0x0022a00c, // CTL_CODE(FILE_DEVICE_UNKNOWN, 0x800 + 3, METHOD_BUFFERED, FILE_WRITE_ACCESS)
     VDD_IOCTL_VERSION = 0x0022e010, // CTL_CODE(FILE_DEVICE_UNKNOWN, 0x800 + 4, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
 
-    // new code in driver v0.45
-    // relates to IOCTL_UPDATE and per display state
-    // but unused in Parsec app
-    VDD_IOCTL_UNK1    = 0x0022a014, // CTL_CODE(FILE_DEVICE_UNKNOWN, 0x800 + 5, METHOD_BUFFERED, FILE_WRITE_ACCESS)
+    // new code in driver v0.45, unused in Parsec app: render the virtual
+    // displays on the GPU whose LUID is at input bytes 1 to 8 (byte 0 left 0).
+    // Windows moves them at once; the choice lasts until the adapter restarts.
+    VDD_IOCTL_SET_RENDER_ADAPTER = 0x0022a014, // CTL_CODE(FILE_DEVICE_UNKNOWN, 0x800 + 5, METHOD_BUFFERED, FILE_WRITE_ACCESS)
 } VddCtlCode;
 
 // Generic DeviceIoControl for all IoControl codes.

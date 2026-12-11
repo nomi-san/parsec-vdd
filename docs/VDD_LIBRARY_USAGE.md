@@ -90,7 +90,7 @@ enum VddCtlCode {
     VDD_IOCTL_UPDATE  = 0x0022a00c,
     VDD_IOCTL_VERSION = 0x0022e010,
 
-    VDD_IOCTL_UNK1    = 0x0022a014,
+    VDD_IOCTL_SET_RENDER_ADAPTER = 0x0022a014,
 };
 ```
 
@@ -134,6 +134,18 @@ void VddRemoveDisplay(HANDLE vdd, int index);
 ```
 
 - Removes the display at the given index.
+
+#### Set the Render GPU
+
+```c
+BYTE in[9] = {0};                    // byte 0 stays 0
+memcpy(in + 1, &luid, sizeof(LUID)); // the GPU's LUID, e.g. from DXGI_ADAPTER_DESC1
+VddIoControl(vdd, VDD_IOCTL_SET_RENDER_ADAPTER, in, sizeof(in));
+```
+
+- Renders all virtual displays on that GPU. Windows moves them at once, and the choice lasts until the driver restarts.
+- Returns 0 on success, or `(DWORD)-1` when no GPU has that LUID or the call fails.
+- Details in [PARSEC_VDD_RE.md](./PARSEC_VDD_RE.md), section 13.
 
 ---
 
