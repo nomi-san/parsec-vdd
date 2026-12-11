@@ -89,7 +89,8 @@ enum VddCtlCode {
     VDD_IOCTL_REMOVE  = 0x0022a008,
     VDD_IOCTL_UPDATE  = 0x0022a00c,
     VDD_IOCTL_VERSION = 0x0022e010,
-    VDD_IOCTL_UNKONWN = 0x0022a00c,
+
+    VDD_IOCTL_UNK1    = 0x0022a014,
 };
 ```
 

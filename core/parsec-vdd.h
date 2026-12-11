@@ -263,7 +263,7 @@ typedef enum {
     // new code in driver v0.45
     // relates to IOCTL_UPDATE and per display state
     // but unused in Parsec app
-    VDD_IOCTL_UNKONWN = 0x0022a00c, // CTL_CODE(FILE_DEVICE_UNKNOWN, 0x800 + 5, METHOD_BUFFERED, FILE_WRITE_ACCESS)
+    VDD_IOCTL_UNK1    = 0x0022a014, // CTL_CODE(FILE_DEVICE_UNKNOWN, 0x800 + 5, METHOD_BUFFERED, FILE_WRITE_ACCESS)
 } VddCtlCode;
 
 // Generic DeviceIoControl for all IoControl codes.
