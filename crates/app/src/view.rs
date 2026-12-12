@@ -21,7 +21,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
-use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
+use winit::platform::windows::IconExtWindows;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Icon, Window, WindowId};
 
@@ -58,7 +58,6 @@ impl View {
             .with_decorations(false)
             .with_resizable(false)
             .with_visible(false)
-            .with_undecorated_shadow(true)
             .with_window_icon(Icon::from_resource(1, None).ok());
         // As v1's: centered on the screen under the pointer.
         if let Some((x, y, ..)) = centered(cursor_monitor()) {
@@ -67,6 +66,7 @@ impl View {
         let window = event_loop
             .create_window(attributes)
             .map_err(|error| error.to_string())?;
+        drop_shadow(hwnd(&window));
         let gfx = Gfx::new(windows::Win32::Foundation::HWND(hwnd(&window)))?;
         let renderer = Renderer::new(&gfx.device).map_err(|error| error.to_string())?;
         let ctx = egui::Context::default();
@@ -117,26 +117,10 @@ impl View {
         self.repaint_at
     }
 
-    /// Move the window with the pointer, the left button held.
+    /// Move the window with the pointer, the left button held. winit hands
+    /// the button's release back when the move ends.
     pub fn drag(&mut self) {
         let _ = self.window.drag_window();
-        // The move takes the button's release: egui hears it here instead,
-        // or it would think the button still held.
-        let at = self
-            .state
-            .egui_ctx()
-            .input(|input| input.pointer.latest_pos());
-        if let Some(pos) = at {
-            self.state
-                .egui_input_mut()
-                .events
-                .push(egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::default(),
-                });
-        }
     }
 
     /// Center the window on the next screen, or the one before, as v1's
@@ -200,6 +184,12 @@ impl View {
         self.repaint_at = viewports
             .get(&egui::ViewportId::ROOT)
             .and_then(|viewport| Instant::now().checked_add(viewport.repaint_delay));
+        // The buffers take the window's size: made before the window took
+        // its own, they can be a row off, and Windows would stretch them.
+        let inner = self.window.inner_size();
+        if self.gfx.size() != (inner.width, inner.height) {
+            self.gfx.resize(inner.width, inner.height);
+        }
         let Some(target) = self.gfx.target().cloned() else {
             return;
         };
@@ -247,6 +237,33 @@ unsafe extern "system" fn on_message(
     }
     // SAFETY: passing the message on, as a subclass must.
     unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+}
+
+/// v1's shadow: the window manager's frame, one row of it over the window's
+/// top. winit's own moves the picture a row down and cuts its last row.
+fn drop_shadow(hwnd: HWND) {
+    use windows_sys::Win32::Graphics::Dwm::{
+        DWMNCRP_ENABLED, DWMWA_NCRENDERING_POLICY, DwmExtendFrameIntoClientArea,
+        DwmSetWindowAttribute,
+    };
+    use windows_sys::Win32::UI::Controls::MARGINS;
+    let policy = DWMNCRP_ENABLED;
+    let margins = MARGINS {
+        cxLeftWidth: 0,
+        cxRightWidth: 0,
+        cyTopHeight: 1,
+        cyBottomHeight: 0,
+    };
+    // SAFETY: a live window; the policy and margins are read during the calls.
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_NCRENDERING_POLICY as u32,
+            (&raw const policy).cast(),
+            size_of::<i32>() as u32,
+        );
+        DwmExtendFrameIntoClientArea(hwnd, &margins);
+    }
 }
 
 fn hwnd(window: &Window) -> HWND {

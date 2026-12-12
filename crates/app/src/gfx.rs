@@ -14,7 +14,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
+    DXGI_PRESENT, DXGI_SCALING_NONE, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
     DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2,
     IDXGISwapChain1,
 };
@@ -52,7 +52,9 @@ impl Gfx {
                         },
                         BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
                         BufferCount: 2,
-                        Scaling: DXGI_SCALING_STRETCH,
+                        // Never stretched: the window's shadow takes a row
+                        // of its client area, and a stretched picture blurs.
+                        Scaling: DXGI_SCALING_NONE,
                         SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
                         AlphaMode: DXGI_ALPHA_MODE_IGNORE,
                         ..Default::default()
@@ -74,6 +76,12 @@ impl Gfx {
 
     pub fn target(&self) -> Option<&ID3D11RenderTargetView> {
         self.target.as_ref()
+    }
+
+    /// The buffers' size, in pixels.
+    pub fn size(&self) -> (u32, u32) {
+        // SAFETY: a plain query of the window's own swap chain.
+        unsafe { self.swap_chain.GetDesc1() }.map_or((0, 0), |desc| (desc.Width, desc.Height))
     }
 
     pub fn clear(&self, color: [f32; 4]) {

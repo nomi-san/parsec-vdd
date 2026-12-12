@@ -120,7 +120,7 @@ pub fn show(ui: &mut Ui, textures: &Textures, model: &Model, actions: &mut Vec<A
     let painter = ui.painter();
     painter.rect_filled(CLOSE, 0.0, fill);
     // v1's mark, a glyph 12 wide and 11 high, drawn as two strokes.
-    let (center, reach) = (pos2(775.75, 16.0), vec2(5.5, 5.0));
+    let (center, reach) = (pos2(775.75, 16.5), vec2(5.5, 5.0));
     let stroke = Stroke::new(1.2, Color32::WHITE);
     painter.line_segment([center - reach, center + reach], stroke);
     let flipped = vec2(reach.x, -reach.y);
@@ -197,11 +197,11 @@ fn tile(ui: &Ui, rect: Rect, display: &VirtualDisplay, named: bool, at: usize) -
         FontId::new(24.0, FontFamily::Name(SEMIBOLD.into())),
         Color32::WHITE,
     );
-    // Centered above v1's bottom margin of 5; egui's line box sits 1.5
-    // lower than WPF's for this face.
+    // Centered above v1's bottom margin of 5; egui's line box sits half a
+    // pixel lower than WPF's for this face.
     let center = pos2(
         inner.center().x,
-        (inner.top() + inner.bottom() - 5.0) / 2.0 - 1.5,
+        (inner.top() + inner.bottom() - 5.0) / 2.0 - 0.5,
     );
     painter.galley(center - number.size() / 2.0, number, Color32::WHITE);
 
