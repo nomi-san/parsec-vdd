@@ -15,6 +15,9 @@ parsec-vdd = { path = "crates/parsec-vdd" }
 vdd-core = { path = "crates/core" }
 vdd-lowlat = { path = "crates/lowlat" }
 log = "0.4"
+egui = "0.38"
+egui-winit = { version = "0.38", default-features = false }
+winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 windows = "0.62"
 windows-sys = "0.61"
 # lowlat-idd's own controller and brand, pinned together:

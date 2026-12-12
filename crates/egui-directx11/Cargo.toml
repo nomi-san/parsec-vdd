@@ -1,0 +1,30 @@
+[package]
+name = "egui-directx11"
+description = "A Direct3D 11 renderer for egui: egui-directx11 0.13.0 by Nekomaru, vendored and upgraded to egui 0.38"
+version = "0.13.0"
+authors = ["Nekomaru <Nekomaru@pku.edu.cn>"]
+edition = "2024"
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/NekomaruQwQ/egui-directx11"
+publish = false
+
+[target.'cfg(windows)'.dependencies]
+egui.workspace = true
+log.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi_Common",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+egui-winit.workspace = true
+winit.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Graphics_Dxgi",
+] }
+
+[lints]
+workspace = true
