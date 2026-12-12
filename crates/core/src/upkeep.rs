@@ -1,0 +1,993 @@
+//! Keeping Parsec VDD's displays: pinging the driver, unplugging the
+//! displays before the machine sleeps and plugging them back after it wakes,
+//! bringing back the recorded displays when keeping starts, and the fallback
+//! display. The service runs this, and the app in the portable build.
+//!
+//! One worker does every add and remove, a step at a time, and takes the
+//! next command between steps: the driver holds each add and remove about
+//! 3 s, so a sleep must not wait behind a long restore.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::mem;
+use std::ops::ControlFlow;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime};
+
+use log::{info, warn};
+use parsec_vdd::{HARDWARE_ID, INDEX_BASE, MONITOR_ID, PING_INTERVAL, Vdd};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+};
+
+use crate::display;
+use crate::driver::{DeviceState, DriverKind};
+use crate::keeper::{Mark, Ticker, keep_timers_honoured};
+use crate::pnp;
+use crate::settings::{self, Settings};
+use crate::standby::{self, Standby};
+
+/// How often the worker looks around while there's nothing to do.
+const TICK: Duration = Duration::from_secs(2);
+/// How long the device tree may take to show an add or a remove.
+const SETTLE: Duration = Duration::from_secs(3);
+/// No fallback display this soon after the driver opens or the machine
+/// wakes: monitors take a moment to show.
+const FALLBACK_GRACE: Duration = Duration::from_secs(10);
+/// Failed pings in a row, 100 ms apart, before the driver counts as gone.
+const LOST_AFTER: u32 = 10;
+/// Parsec VDD's indices run 0 to 15.
+const SLOTS: u32 = 16;
+/// Failed adds in a row before plugging gives up.
+const TRIES: u32 = 5;
+/// How long modern standby must last before the displays go out: Windows
+/// enters and leaves it within a second at times, as when power is plugged
+/// in.
+const SETTLE_STANDBY: Duration = Duration::from_secs(2);
+/// The arrival of a display this worker added that the device tree doesn't
+/// show yet: newer than any.
+const JUST_ADDED: u64 = u64::MAX;
+
+/// How to keep.
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    /// The folder of `state.conf`, the record of the displays to bring back;
+    /// none keeps no record.
+    pub state: Option<PathBuf>,
+}
+
+/// Commands for a running [`Upkeep`], from any thread.
+#[derive(Debug, Clone)]
+pub struct Control {
+    commands: Sender<Command>,
+}
+
+#[derive(Debug)]
+enum Command {
+    /// The sleep notice: unplug; the sender hears when every display is out.
+    Suspend(Option<SyncSender<()>>),
+    /// The resume notice.
+    Resume,
+    /// An edge of modern standby, logged at `at`, a FILETIME.
+    Standby {
+        edge: Standby,
+        at: u64,
+    },
+    Stop {
+        unplug: bool,
+    },
+}
+
+impl Control {
+    /// The machine is about to sleep: unplug the displays, newest first.
+    /// Waits up to `wait` for them all to be out; true when they are.
+    pub fn suspend(&self, wait: Duration) -> bool {
+        if wait.is_zero() {
+            let _ = self.commands.send(Command::Suspend(None));
+            return false;
+        }
+        let (done, out) = mpsc::sync_channel(1);
+        self.commands.send(Command::Suspend(Some(done))).is_ok() && out.recv_timeout(wait).is_ok()
+    }
+
+    /// The machine woke: plug the displays back.
+    pub fn resume(&self) {
+        let _ = self.commands.send(Command::Resume);
+    }
+
+    /// An edge of modern standby, logged at `at`, a FILETIME. Standby that
+    /// lasts unplugs as a sleep notice does, and leaving it plugs back. An
+    /// exit only to sleep, hibernate or shut down leaves the displays out,
+    /// and so does one logged before the last sleep notice, which can be
+    /// heard after it.
+    pub fn standby(&self, edge: Standby, at: u64) {
+        let _ = self.commands.send(Command::Standby { edge, at });
+    }
+}
+
+/// Keeping Parsec VDD's displays, until [`Upkeep::stop`].
+#[derive(Debug)]
+pub struct Upkeep {
+    control: Control,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Upkeep {
+    /// Start keeping, bringing the recorded displays back when the settings
+    /// say so.
+    pub fn start(options: Options) -> io::Result<Self> {
+        let (commands, inbox) = mpsc::channel();
+        let worker = thread::Builder::new()
+            .name("upkeep".into())
+            .spawn(move || Worker::new(options, inbox).run())?;
+        Ok(Self {
+            control: Control { commands },
+            worker: Some(worker),
+        })
+    }
+
+    pub fn control(&self) -> Control {
+        self.control.clone()
+    }
+
+    /// Stop keeping. With `unplug` the displays are taken out newest first
+    /// before the pings stop; without, the driver removes them itself a
+    /// second or so after the last ping.
+    pub fn stop(mut self, unplug: bool) {
+        self.end(unplug);
+    }
+
+    fn end(&mut self, unplug: bool) {
+        if let Some(worker) = self.worker.take() {
+            let _ = self.control.commands.send(Command::Stop { unplug });
+            let _ = worker.join();
+        }
+    }
+}
+
+impl Drop for Upkeep {
+    fn drop(&mut self) {
+        self.end(false);
+    }
+}
+
+/// What the worker and the pinger share.
+#[derive(Default)]
+struct Shared {
+    vdd: Mutex<Option<Arc<Vdd>>>,
+    /// Off while the displays are out for sleep.
+    pinging: AtomicBool,
+    /// Pings that failed in a row.
+    failures: AtomicU32,
+    stop: AtomicBool,
+}
+
+impl Shared {
+    fn vdd(&self) -> Option<Arc<Vdd>> {
+        self.vdd
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set_vdd(&self, vdd: Option<Vdd>) {
+        *self.vdd.lock().unwrap_or_else(PoisonError::into_inner) = vdd.map(Arc::new);
+        self.failures.store(0, Ordering::Relaxed);
+    }
+}
+
+/// Ping every [`PING_INTERVAL`] while pinging is on, on a timer the system
+/// neither coarsens nor stretches.
+fn ping(shared: &Shared) {
+    keep_timers_honoured();
+    // SAFETY: this thread's pseudo-handle.
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
+    let ticker = Ticker::new(PING_INTERVAL)
+        .inspect_err(|error| warn!("No waitable timer ({error}); pinging on sleeps"))
+        .ok();
+    while !shared.stop.load(Ordering::Relaxed) {
+        if shared.pinging.load(Ordering::Relaxed)
+            && let Some(vdd) = shared.vdd()
+        {
+            if vdd.ping().is_ok() {
+                shared.failures.store(0, Ordering::Relaxed);
+            } else {
+                shared.failures.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        match &ticker {
+            Some(ticker) => ticker.wait(),
+            None => thread::sleep(PING_INTERVAL),
+        }
+    }
+}
+
+#[derive(Debug)]
+enum Phase {
+    /// The driver isn't open yet; bring back `restore` once it is.
+    Opening { restore: BTreeSet<u32> },
+    /// Adding displays until `target` is there. The driver gives each add
+    /// the lowest free index, so reaching an index past a gap adds
+    /// `fillers` on the way, which go once it's reached.
+    Plugging {
+        target: BTreeSet<u32>,
+        fillers: BTreeSet<u32>,
+    },
+    /// Keeping: recording the displays, and the fallback display.
+    Awake,
+    /// Taking every display out, newest first, for sleep; `saved` comes
+    /// back after it.
+    Unplugging { saved: BTreeSet<u32> },
+    /// Out for sleep.
+    Asleep { saved: BTreeSet<u32> },
+}
+
+struct Worker {
+    inbox: Receiver<Command>,
+    shared: Arc<Shared>,
+    state: Option<PathBuf>,
+    settings: Settings,
+    stamp: Option<SystemTime>,
+    /// The displays recorded to bring back.
+    record: BTreeSet<u32>,
+    /// A new set of displays seen once; recorded when seen again.
+    pending: Option<BTreeSet<u32>>,
+    phase: Phase,
+    /// Parsec VDD's displays as last seen, and when each arrived.
+    known: BTreeMap<u32, u64>,
+    /// How many other monitors there were.
+    others: usize,
+    /// The fallback display, while it's there.
+    fallback: Option<u32>,
+    fallback_after: Instant,
+    /// When this worker last added or removed a display.
+    changed: Option<Instant>,
+    /// Who waits for the unplugging to end.
+    waiters: Vec<SyncSender<()>>,
+    /// When the last sleep notice came, as a FILETIME.
+    slept_at: u64,
+    /// When modern standby began, until it has lasted [`SETTLE_STANDBY`].
+    entering: Option<Instant>,
+    /// Adds that failed in a row.
+    failures: u32,
+    /// The last warning, so a lasting fault is told once.
+    warned: String,
+}
+
+impl Worker {
+    fn new(options: Options, inbox: Receiver<Command>) -> Self {
+        let settings = Settings::load();
+        let record = options
+            .state
+            .as_deref()
+            .map(settings::recorded)
+            .unwrap_or_default();
+        let restore = if settings.restore {
+            record.clone()
+        } else {
+            BTreeSet::new()
+        };
+        Self {
+            inbox,
+            shared: Arc::default(),
+            state: options.state,
+            stamp: settings::modified(),
+            settings,
+            record,
+            pending: None,
+            phase: Phase::Opening { restore },
+            known: BTreeMap::new(),
+            others: 0,
+            fallback: None,
+            fallback_after: Instant::now() + FALLBACK_GRACE,
+            changed: None,
+            waiters: Vec::new(),
+            slept_at: 0,
+            entering: None,
+            failures: 0,
+            warned: String::new(),
+        }
+    }
+
+    fn run(mut self) {
+        let mark = Mark::hold()
+            .inspect_err(|error| warn!("Can't mark that something keeps the displays ({error})"))
+            .ok();
+        let shared = self.shared.clone();
+        let pinger = thread::Builder::new()
+            .name("ping".into())
+            .spawn(move || ping(&shared))
+            .inspect_err(|error| warn!("Can't start pinging ({error})"))
+            .ok();
+        info!(
+            "Keeping Parsec VDD's displays: restore {}, fallback {}, recorded {}",
+            on(self.settings.restore),
+            on(self.settings.fallback),
+            list(&self.record)
+        );
+        let unplug = loop {
+            if let ControlFlow::Break(unplug) = self.next() {
+                break unplug;
+            }
+        };
+        self.finish(unplug);
+        self.shared.stop.store(true, Ordering::Relaxed);
+        if let Some(pinger) = pinger {
+            let _ = pinger.join();
+        }
+        drop(mark);
+        info!("Stopped keeping");
+    }
+
+    /// A command if one waits, else a step; a tick's rest when there was
+    /// nothing to do.
+    fn next(&mut self) -> ControlFlow<bool> {
+        match self.inbox.try_recv() {
+            Ok(command) => return self.handle(command),
+            Err(TryRecvError::Disconnected) => return ControlFlow::Break(false),
+            Err(TryRecvError::Empty) => {}
+        }
+        if self.step() {
+            return ControlFlow::Continue(());
+        }
+        let wait = self.entering.map_or(TICK, |since| {
+            SETTLE_STANDBY.saturating_sub(since.elapsed()).min(TICK)
+        });
+        match self.inbox.recv_timeout(wait) {
+            Ok(command) => self.handle(command),
+            Err(RecvTimeoutError::Timeout) => ControlFlow::Continue(()),
+            Err(RecvTimeoutError::Disconnected) => ControlFlow::Break(false),
+        }
+    }
+
+    fn handle(&mut self, command: Command) -> ControlFlow<bool> {
+        match command {
+            Command::Suspend(waiter) => {
+                self.slept_at = standby::system_time();
+                self.entering = None;
+                self.suspend();
+                if let Some(waiter) = waiter {
+                    if matches!(self.phase, Phase::Unplugging { .. }) {
+                        self.waiters.push(waiter);
+                    } else {
+                        let _ = waiter.send(());
+                    }
+                }
+            }
+            Command::Resume => self.resume(),
+            Command::Standby {
+                edge: Standby::Enter,
+                ..
+            } => {
+                if !matches!(self.phase, Phase::Unplugging { .. } | Phase::Asleep { .. }) {
+                    self.entering.get_or_insert_with(Instant::now);
+                }
+            }
+            Command::Standby {
+                edge: Standby::Exit,
+                at,
+            } => {
+                if self.entering.take().is_some() {
+                    info!("Standby ended at once: nothing to do");
+                } else if at < self.slept_at {
+                    info!("Passed over a standby exit logged before the sleep notice");
+                } else {
+                    self.resume();
+                }
+            }
+            Command::Standby {
+                edge: Standby::ExitToSleep,
+                ..
+            } => info!("Leaving standby to sleep, hibernate or shut down; the displays stay out"),
+            Command::Stop { unplug } => return ControlFlow::Break(unplug),
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn suspend(&mut self) {
+        let saved = match &mut self.phase {
+            Phase::Awake => {
+                self.look();
+                self.users()
+            }
+            Phase::Plugging { target, .. } => mem::take(target),
+            // Nothing is plugged by this worker yet, or it's out already.
+            Phase::Opening { .. } | Phase::Unplugging { .. } | Phase::Asleep { .. } => return,
+        };
+        info!("Going to sleep: unplugging {}", list(self.known.keys()));
+        self.phase = Phase::Unplugging { saved };
+    }
+
+    fn resume(&mut self) {
+        let saved = match &mut self.phase {
+            Phase::Unplugging { saved } | Phase::Asleep { saved } => mem::take(saved),
+            _ => return,
+        };
+        self.wake_waiters();
+        info!("Woke: plugging back {}", list(&saved));
+        self.shared.pinging.store(true, Ordering::Relaxed);
+        self.fallback_after = Instant::now() + FALLBACK_GRACE;
+        self.look();
+        self.phase = Phase::Plugging {
+            target: saved,
+            fillers: BTreeSet::new(),
+        };
+    }
+
+    /// One step; true when there's more to do right away.
+    fn step(&mut self) -> bool {
+        self.reload();
+        self.check_driver();
+        if self
+            .entering
+            .is_some_and(|since| since.elapsed() >= SETTLE_STANDBY)
+        {
+            self.entering = None;
+            self.suspend();
+        }
+        match self.phase {
+            Phase::Opening { .. } => self.open(),
+            Phase::Plugging { .. } => self.plug(),
+            Phase::Awake => self.keep(),
+            Phase::Unplugging { .. } => self.unplug(),
+            Phase::Asleep { .. } => false,
+        }
+    }
+
+    fn reload(&mut self) {
+        let stamp = settings::modified();
+        if stamp == self.stamp {
+            return;
+        }
+        self.stamp = stamp;
+        let settings = Settings::load();
+        if settings != self.settings {
+            info!(
+                "Settings: restore {}, fallback {}, driver {}",
+                on(settings.restore),
+                on(settings.fallback),
+                settings.driver.map_or("not set", DriverKind::name)
+            );
+            self.settings = settings;
+        }
+    }
+
+    /// A driver that stops answering went away, its displays with it: open
+    /// it again, and bring them back.
+    fn check_driver(&mut self) {
+        if self.shared.failures.load(Ordering::Relaxed) < LOST_AFTER || self.shared.vdd().is_none()
+        {
+            return;
+        }
+        warn!("Parsec VDD stopped answering; its displays are gone");
+        self.shared.set_vdd(None);
+        self.fallback = None;
+        self.known.clear();
+        self.phase = match mem::replace(&mut self.phase, Phase::Awake) {
+            Phase::Awake if self.settings.restore => Phase::Opening {
+                restore: self.record.clone(),
+            },
+            Phase::Awake => Phase::Opening {
+                restore: BTreeSet::new(),
+            },
+            Phase::Plugging { target, .. } => Phase::Opening { restore: target },
+            Phase::Opening { restore } => Phase::Opening { restore },
+            Phase::Unplugging { saved } | Phase::Asleep { saved } => {
+                self.shared.pinging.store(false, Ordering::Relaxed);
+                self.wake_waiters();
+                Phase::Asleep { saved }
+            }
+        };
+    }
+
+    fn open(&mut self) -> bool {
+        if self.shared.vdd().is_none() {
+            let state = pnp::device_status(HARDWARE_ID).state;
+            if state != DeviceState::Ok {
+                self.warn_once(format!("Parsec VDD isn't ready: {state}"));
+                return false;
+            }
+            match Vdd::open() {
+                Ok(vdd) => self.shared.set_vdd(Some(vdd)),
+                Err(error) => {
+                    self.warn_once(format!("Can't open Parsec VDD ({error})"));
+                    return false;
+                }
+            }
+            info!("Opened Parsec VDD");
+            self.warned.clear();
+        }
+        self.shared.pinging.store(true, Ordering::Relaxed);
+        self.fallback_after = Instant::now() + FALLBACK_GRACE;
+        let restore = match &mut self.phase {
+            Phase::Opening { restore } => mem::take(restore),
+            _ => return false,
+        };
+        self.look();
+        self.phase = if restore.is_empty() {
+            Phase::Awake
+        } else {
+            info!("Bringing back displays {}", list(&restore));
+            Phase::Plugging {
+                target: restore,
+                fillers: BTreeSet::new(),
+            }
+        };
+        true
+    }
+
+    fn plug(&mut self) -> bool {
+        let Some(vdd) = self.shared.vdd() else {
+            if let Phase::Plugging { target, .. } = mem::replace(&mut self.phase, Phase::Awake) {
+                self.phase = Phase::Opening { restore: target };
+            }
+            return true;
+        };
+        let Phase::Plugging { target, fillers } = &self.phase else {
+            return false;
+        };
+        match plan_plug(target, &self.known, fillers) {
+            Plug::Add if self.known.len() >= SLOTS as usize => {
+                warn!("No index left to bring back {}", list(target));
+                self.phase = Phase::Awake;
+                true
+            }
+            Plug::Add => match vdd.add() {
+                Ok(index) => {
+                    self.failures = 0;
+                    self.known.insert(index, JUST_ADDED);
+                    self.changed = Some(Instant::now());
+                    if let Phase::Plugging { target, fillers } = &mut self.phase
+                        && !target.contains(&index)
+                    {
+                        fillers.insert(index);
+                        info!("Plugged display {index}, on the way to a later index");
+                    } else {
+                        info!("Plugged display {index}");
+                    }
+                    true
+                }
+                Err(error) => {
+                    self.failures += 1;
+                    warn!("Plugging a display failed ({error})");
+                    if self.failures >= TRIES {
+                        self.failures = 0;
+                        let known = &self.known;
+                        if let Phase::Plugging { target, .. } = &mut self.phase {
+                            warn!(
+                                "Gave up on {}",
+                                list(target.iter().filter(|i| !known.contains_key(i)))
+                            );
+                            target.retain(|index| known.contains_key(index));
+                        }
+                        return true;
+                    }
+                    false
+                }
+            },
+            Plug::Remove(index) => {
+                match vdd.remove(index) {
+                    Ok(()) => info!("Unplugged display {index}, added on the way"),
+                    Err(error) => warn!("Unplugging display {index} failed ({error})"),
+                }
+                if let Phase::Plugging { fillers, .. } = &mut self.phase {
+                    fillers.remove(&index);
+                }
+                self.known.remove(&index);
+                self.changed = Some(Instant::now());
+                true
+            }
+            Plug::Done => {
+                info!("Displays back: {}", list(self.known.keys()));
+                self.phase = Phase::Awake;
+                true
+            }
+        }
+    }
+
+    /// Awake: see what's there, record it, and run the fallback.
+    fn keep(&mut self) -> bool {
+        if !self.look() {
+            return false;
+        }
+        if let Some(index) = self.fallback
+            && !self.known.contains_key(&index)
+        {
+            info!("The fallback display {index} was removed");
+            self.fallback = None;
+        }
+        self.record_users();
+        self.run_fallback()
+    }
+
+    /// Record the displays when a new set is seen twice in a row from a
+    /// driver that answers: a driver going away takes its displays with it,
+    /// and that's no one's choice.
+    fn record_users(&mut self) {
+        let users = self.users();
+        if users == self.record {
+            self.pending = None;
+            return;
+        }
+        if self.pending.as_ref() != Some(&users) {
+            self.pending = Some(users);
+            return;
+        }
+        if !self.shared.vdd().is_some_and(|vdd| vdd.ping().is_ok()) {
+            return;
+        }
+        self.pending = None;
+        if let Some(folder) = &self.state {
+            match settings::record(folder, &users) {
+                Ok(()) => info!("Recorded displays {}", list(&users)),
+                Err(error) => warn!("Can't record the displays ({error})"),
+            }
+        }
+        self.record = users;
+    }
+
+    /// A display while no other monitor is connected, removed when one is.
+    fn run_fallback(&mut self) -> bool {
+        let wanted = self.settings.fallback && self.settings.driver != Some(DriverKind::Lowlat);
+        let Some(vdd) = self.shared.vdd() else {
+            return false;
+        };
+        let plan = plan_fallback(
+            wanted,
+            self.fallback,
+            self.others,
+            self.known.len(),
+            Instant::now() >= self.fallback_after,
+        );
+        match plan {
+            Fallback::Keep => false,
+            Fallback::Remove(index) => {
+                if wanted {
+                    info!("A monitor is connected: removing the fallback display {index}");
+                } else {
+                    info!("The fallback is off: removing the fallback display {index}");
+                }
+                if let Err(error) = vdd.remove(index) {
+                    warn!("Removing display {index} failed ({error})");
+                }
+                self.known.remove(&index);
+                self.fallback = None;
+                self.changed = Some(Instant::now());
+                true
+            }
+            Fallback::Add => match vdd.add() {
+                Ok(index) => {
+                    info!("No display is connected: added the fallback display {index}");
+                    self.fallback = Some(index);
+                    self.known.insert(index, JUST_ADDED);
+                    self.changed = Some(Instant::now());
+                    true
+                }
+                Err(error) => {
+                    self.warn_once(format!("Adding the fallback display failed ({error})"));
+                    false
+                }
+            },
+        }
+    }
+
+    fn unplug(&mut self) -> bool {
+        if let (Some(index), Some(vdd)) = (newest(&self.known), self.shared.vdd()) {
+            match vdd.remove(index) {
+                Ok(()) => info!("Unplugged display {index}"),
+                Err(error) => warn!("Unplugging display {index} failed ({error})"),
+            }
+            self.known.remove(&index);
+            if self.fallback == Some(index) {
+                self.fallback = None;
+            }
+            self.changed = Some(Instant::now());
+            return true;
+        }
+        // All out, or the driver is gone and they with it.
+        self.known.clear();
+        self.fallback = None;
+        let saved = match &mut self.phase {
+            Phase::Unplugging { saved } => mem::take(saved),
+            _ => return false,
+        };
+        info!("Unplugged; to plug back after: {}", list(&saved));
+        self.phase = Phase::Asleep { saved };
+        self.shared.pinging.store(false, Ordering::Relaxed);
+        self.wake_waiters();
+        true
+    }
+
+    /// Stopping: unplug first when asked.
+    fn finish(&mut self, unplug: bool) {
+        if unplug && matches!(self.phase, Phase::Awake | Phase::Plugging { .. }) {
+            self.look();
+            info!("Stopping: unplugging {}", list(self.known.keys()));
+            self.phase = Phase::Unplugging {
+                saved: BTreeSet::new(),
+            };
+        }
+        if unplug {
+            while matches!(self.phase, Phase::Unplugging { .. }) {
+                self.unplug();
+            }
+        }
+        self.wake_waiters();
+    }
+
+    /// See the device tree's monitors, unless an add or remove of this
+    /// worker's may not show there yet. True when it looked.
+    fn look(&mut self) -> bool {
+        if self.changed.is_some_and(|at| at.elapsed() < SETTLE) {
+            return false;
+        }
+        self.known.clear();
+        self.others = 0;
+        for monitor in display::present_monitors() {
+            let index = monitor.address.wrapping_sub(INDEX_BASE);
+            if monitor.monitor_id.eq_ignore_ascii_case(MONITOR_ID) && index < SLOTS {
+                self.known.insert(index, monitor.arrival);
+            } else {
+                self.others += 1;
+            }
+        }
+        true
+    }
+
+    /// The displays to bring back: every one but the fallback.
+    fn users(&self) -> BTreeSet<u32> {
+        self.known
+            .keys()
+            .copied()
+            .filter(|index| Some(*index) != self.fallback)
+            .collect()
+    }
+
+    fn wake_waiters(&mut self) {
+        for waiter in self.waiters.drain(..) {
+            let _ = waiter.send(());
+        }
+    }
+
+    fn warn_once(&mut self, message: String) {
+        if message != self.warned {
+            warn!("{message}");
+            self.warned = message;
+        }
+    }
+}
+
+/// What plugging does next.
+#[derive(Debug, PartialEq, Eq)]
+enum Plug {
+    Add,
+    Remove(u32),
+    Done,
+}
+
+/// Toward `target`, with `present` there and `fillers` added on the way:
+/// add until every index of `target` is there, then take the fillers out.
+fn plan_plug(
+    target: &BTreeSet<u32>,
+    present: &BTreeMap<u32, u64>,
+    fillers: &BTreeSet<u32>,
+) -> Plug {
+    if !target.iter().all(|index| present.contains_key(index)) {
+        Plug::Add
+    } else if let Some(index) = fillers.last() {
+        Plug::Remove(*index)
+    } else {
+        Plug::Done
+    }
+}
+
+/// What the fallback does next.
+#[derive(Debug, PartialEq, Eq)]
+enum Fallback {
+    Keep,
+    Add,
+    Remove(u32),
+}
+
+/// The fallback display, as v1 ran it: added while it's `wanted` and there's
+/// no display of any kind, physical or virtual; removed, and only it, once
+/// another monitor is connected or it's no longer wanted.
+fn plan_fallback(
+    wanted: bool,
+    fallback: Option<u32>,
+    others: usize,
+    parsec: usize,
+    grace_over: bool,
+) -> Fallback {
+    match fallback {
+        Some(index) if !wanted || others > 0 => Fallback::Remove(index),
+        Some(_) => Fallback::Keep,
+        None if wanted && others == 0 && parsec == 0 && grace_over => Fallback::Add,
+        None => Fallback::Keep,
+    }
+}
+
+/// The display to unplug next: the one that arrived last, the higher index
+/// first among equals.
+fn newest(present: &BTreeMap<u32, u64>) -> Option<u32> {
+    present
+        .iter()
+        .max_by_key(|(index, arrival)| (**arrival, **index))
+        .map(|(index, _)| *index)
+}
+
+fn on(value: bool) -> &'static str {
+    if value { "on" } else { "off" }
+}
+
+fn list<'a>(indices: impl IntoIterator<Item = &'a u32>) -> String {
+    let text = indices
+        .into_iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if text.is_empty() { "none".into() } else { text }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use super::{Fallback, JUST_ADDED, Plug, newest, plan_fallback, plan_plug};
+
+    /// The driver's add: the lowest free index.
+    fn add(present: &mut BTreeMap<u32, u64>) -> u32 {
+        let index = (0..).find(|index| !present.contains_key(index)).unwrap();
+        present.insert(index, JUST_ADDED);
+        index
+    }
+
+    /// Run plugging to its end, as the worker does; the adds and removes made.
+    fn plug(target: &[u32], present: &[u32]) -> (Vec<String>, BTreeSet<u32>) {
+        let target: BTreeSet<u32> = target.iter().copied().collect();
+        let mut present: BTreeMap<u32, u64> = present.iter().map(|index| (*index, 1)).collect();
+        let mut fillers = BTreeSet::new();
+        let mut steps = Vec::new();
+        loop {
+            match plan_plug(&target, &present, &fillers) {
+                Plug::Add => {
+                    let index = add(&mut present);
+                    if !target.contains(&index) {
+                        fillers.insert(index);
+                    }
+                    steps.push(format!("+{index}"));
+                }
+                Plug::Remove(index) => {
+                    fillers.remove(&index);
+                    present.remove(&index);
+                    steps.push(format!("-{index}"));
+                }
+                Plug::Done => return (steps, present.into_keys().collect()),
+            }
+        }
+    }
+
+    #[test]
+    fn plugs_back_in_index_order() {
+        let (steps, present) = plug(&[0, 1, 2], &[]);
+        assert_eq!(steps, ["+0", "+1", "+2"]);
+        assert_eq!(present, [0, 1, 2].into_iter().collect());
+    }
+
+    #[test]
+    fn plugs_back_past_a_gap() {
+        let (steps, present) = plug(&[0, 2], &[]);
+        assert_eq!(steps, ["+0", "+1", "+2", "-1"]);
+        assert_eq!(present, [0, 2].into_iter().collect());
+    }
+
+    #[test]
+    fn plugs_only_whats_missing() {
+        let (steps, present) = plug(&[0, 1], &[1]);
+        assert_eq!(steps, ["+0"]);
+        assert_eq!(present, [0, 1].into_iter().collect());
+        // A display someone else has stays.
+        let (steps, present) = plug(&[0], &[0, 3]);
+        assert!(steps.is_empty());
+        assert_eq!(present, [0, 3].into_iter().collect());
+    }
+
+    #[test]
+    fn falls_back_only_with_no_display_at_all() {
+        // wanted, ours, other monitors, Parsec displays, grace over
+        assert_eq!(plan_fallback(true, None, 0, 0, true), Fallback::Add);
+        assert_eq!(plan_fallback(true, None, 0, 0, false), Fallback::Keep);
+        assert_eq!(plan_fallback(true, None, 1, 0, true), Fallback::Keep);
+        // A Parsec display someone added or restored is a display.
+        assert_eq!(plan_fallback(true, None, 0, 1, true), Fallback::Keep);
+        assert_eq!(plan_fallback(false, None, 0, 0, true), Fallback::Keep);
+    }
+
+    #[test]
+    fn removes_only_its_own_fallback() {
+        assert_eq!(
+            plan_fallback(true, Some(2), 1, 3, true),
+            Fallback::Remove(2)
+        );
+        assert_eq!(
+            plan_fallback(false, Some(2), 0, 1, true),
+            Fallback::Remove(2)
+        );
+        assert_eq!(plan_fallback(true, Some(2), 0, 1, true), Fallback::Keep);
+    }
+
+    fn asleep() -> super::Worker {
+        let (_commands, inbox) = std::sync::mpsc::channel();
+        let mut worker = super::Worker::new(super::Options::default(), inbox);
+        worker.phase = super::Phase::Asleep {
+            saved: [0, 1].into_iter().collect(),
+        };
+        worker
+    }
+
+    /// Windows leaves modern standby to hibernate, and the System log's
+    /// word of it can come after the sleep notice.
+    #[test]
+    fn passes_over_a_standby_exit_logged_before_the_sleep_notice() {
+        use super::{Command, Phase, Standby, standby};
+        let mut worker = asleep();
+        let logged = standby::system_time().saturating_sub(10_000);
+        let _ = worker.handle(Command::Suspend(None));
+        let _ = worker.handle(Command::Standby {
+            edge: Standby::Exit,
+            at: logged,
+        });
+        assert!(matches!(worker.phase, Phase::Asleep { .. }));
+        let _ = worker.handle(Command::Standby {
+            edge: Standby::Exit,
+            at: standby::system_time() + 10_000,
+        });
+        assert!(matches!(worker.phase, Phase::Plugging { ref target, .. } if target.len() == 2));
+    }
+
+    #[test]
+    fn stays_out_when_standby_ends_only_to_sleep() {
+        use super::{Command, Phase, Standby, standby};
+        let mut worker = asleep();
+        let _ = worker.handle(Command::Standby {
+            edge: Standby::ExitToSleep,
+            at: standby::system_time(),
+        });
+        assert!(matches!(worker.phase, Phase::Asleep { .. }));
+    }
+
+    #[test]
+    fn a_standby_that_ends_at_once_changes_nothing() {
+        use super::{Command, Phase, Standby, standby};
+        let mut worker = asleep();
+        worker.phase = Phase::Awake;
+        let _ = worker.handle(Command::Standby {
+            edge: Standby::Enter,
+            at: standby::system_time(),
+        });
+        assert!(worker.entering.is_some());
+        let _ = worker.handle(Command::Standby {
+            edge: Standby::Exit,
+            at: standby::system_time(),
+        });
+        assert!(worker.entering.is_none());
+        assert!(matches!(worker.phase, Phase::Awake));
+    }
+
+    #[test]
+    fn unplugs_the_newest_first() {
+        let present: BTreeMap<u32, u64> = [(0, 10), (1, 30), (2, 20)].into_iter().collect();
+        assert_eq!(newest(&present), Some(1));
+        // One just added, not yet in the device tree, is the newest.
+        let present: BTreeMap<u32, u64> = [(0, 10), (1, JUST_ADDED)].into_iter().collect();
+        assert_eq!(newest(&present), Some(1));
+        // Equal arrivals: the higher index.
+        let present: BTreeMap<u32, u64> = [(0, 0), (3, 0)].into_iter().collect();
+        assert_eq!(newest(&present), Some(3));
+        assert_eq!(newest(&BTreeMap::new()), None);
+    }
+}

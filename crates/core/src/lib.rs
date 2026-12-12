@@ -20,6 +20,8 @@ pub mod pnp;
 #[cfg(windows)]
 pub mod standby;
 #[cfg(windows)]
+pub mod upkeep;
+#[cfg(windows)]
 mod wide;
 
 pub use driver::{
