@@ -22,6 +22,7 @@ mod cli {
     use std::time::Duration;
 
     use vdd_core::gpu::{self, vendor};
+    use vdd_core::parsec::{self as parsec, CustomMode};
     use vdd_core::{DeviceState, Driver, DriverKind, Error, GpuTarget, ModeChange, settings};
 
     const HELP: &str = "\
@@ -36,6 +37,12 @@ vdd [--driver parsec|lowlat] command [args...]
             X @R     - Set only the refresh rate R, e.g @60, @120 (hz)
                         on Powershell, you should replace '@' with 'r'
             X WxH@R  - Set full display mode as above, e.g 1920x1080@144
+    -c|custom        - List Parsec VDD's custom modes and parent GPU, which the
+                        driver reads when it starts
+            WxH@R... - Save up to 5 custom modes, e.g 2560x1440@144 (as administrator)
+            clear    - Remove the custom modes (as administrator)
+            --parent GPU - Save the parent GPU, auto, nvidia, amd or intel, and move
+                        the virtual displays to it now (as administrator)
     -g|gpu           - List the GPUs, marking the one rendering the virtual displays
             X        - Render the virtual displays on GPU X (number from the list)
             nvidia   - Render them on the first NVIDIA GPU, likewise amd and intel
@@ -60,6 +67,7 @@ vdd [--driver parsec|lowlat] command [args...]
                 Some("-r" | "remove") => remove(driver, &args),
                 Some("-l" | "list") => list(driver),
                 Some("-s" | "set") => set(driver, &args),
+                Some("-c" | "custom") => custom(driver, &args),
                 Some("-g" | "gpu") => set_gpu(driver, &args),
                 Some("-v" | "version") => version(driver),
                 Some("service") => crate::service::main(&args[1..]),
@@ -251,6 +259,144 @@ vdd [--driver parsec|lowlat] command [args...]
                 "Failed to set, display mode '{arg_mode}' is not supported."
             )),
             Err(error) => Err(text(error)),
+        }
+    }
+
+    /// The largest custom mode, as v1 allowed: 8K.
+    const MAX_CUSTOM_SIZE: (u32, u32) = (7680, 4320);
+
+    /// Parsec VDD's custom modes and parent GPU: list them, or save them.
+    fn custom(flag: Option<DriverKind>, args: &[String]) -> Result<i32, String> {
+        if flag == Some(DriverKind::Lowlat) {
+            return Err("Custom modes and the parent GPU are Parsec VDD's.".into());
+        }
+        let mut modes = Vec::new();
+        let mut clear = false;
+        let mut parent = None;
+        let mut words = args[1..].iter();
+        while let Some(word) = words.next() {
+            let parent_name = if word == "--parent" {
+                Some(
+                    words
+                        .next()
+                        .ok_or("Missing parent GPU: use auto, nvidia, amd or intel.")?
+                        .as_str(),
+                )
+            } else {
+                word.strip_prefix("--parent=")
+            };
+            if let Some(name) = parent_name {
+                parent = Some(parent_vendor(name)?);
+            } else if word.eq_ignore_ascii_case("clear") {
+                clear = true;
+            } else {
+                modes.push(custom_mode(word)?);
+            }
+        }
+        if clear && !modes.is_empty() {
+            return Err("Give either modes or clear, not both.".into());
+        }
+        if modes.len() > parsec::MAX_CUSTOM_MODES {
+            return Err(format!(
+                "At most {} custom modes.",
+                parsec::MAX_CUSTOM_MODES
+            ));
+        }
+
+        if modes.is_empty() && !clear && parent.is_none() {
+            let saved = parsec::custom_modes();
+            println!("Custom modes, which Parsec VDD reads when it starts:");
+            for slot in 0..parsec::MAX_CUSTOM_MODES {
+                match saved.get(slot) {
+                    Some(mode) => println!(
+                        "  {}: {} x {} @ {} Hz",
+                        slot + 1,
+                        mode.width,
+                        mode.height,
+                        mode.hz
+                    ),
+                    None => println!("  {}: -", slot + 1),
+                }
+            }
+            println!("{}", driver(DriverKind::Parsec).saved_gpu());
+            return Ok(saved.len() as i32);
+        }
+
+        if clear || !modes.is_empty() {
+            parsec::set_custom_modes(&modes).map_err(saving)?;
+            if modes.is_empty() {
+                println!("Removed the custom modes.");
+            } else {
+                println!(
+                    "Saved {} custom mode(s); the driver reads them when it next starts.",
+                    modes.len()
+                );
+            }
+        }
+        if let Some(vendor) = parent {
+            parsec::set_parent_gpu_vendor(vendor).map_err(saving)?;
+            match vendor {
+                None => {
+                    println!("Saved the parent GPU: Auto. It applies when the driver next starts.")
+                }
+                Some(id) => {
+                    println!(
+                        "Saved the parent GPU: {}.",
+                        vendor::name(id).unwrap_or_default()
+                    );
+                    // And move the running displays to it now, as v1's app did.
+                    let driver = driver(DriverKind::Parsec);
+                    let gpus = gpu::list(driver.monitor_id());
+                    let maker = u16::try_from(id).unwrap_or_default();
+                    match driver.set_gpu(&GpuTarget::Maker(maker), &gpus) {
+                        Ok(_) => {
+                            let name = gpus
+                                .iter()
+                                .find(|gpu| gpu.vendor_id == id)
+                                .map_or("it", |gpu| gpu.name.as_str());
+                            println!("Virtual displays render on {name} now.");
+                        }
+                        Err(error) => {
+                            println!("Virtual displays stay where they are for now: {error}")
+                        }
+                    }
+                }
+            }
+        }
+        Ok(0)
+    }
+
+    /// `WxH@R`, within v1's bounds.
+    fn custom_mode(word: &str) -> Result<CustomMode, String> {
+        let invalid = || format!("Invalid mode '{word}': use WxH@R, e.g 1920x1080@60.");
+        let change = ModeChange::parse(word).ok_or_else(invalid)?;
+        let ((width, height), hz) = change.size.zip(change.hz).ok_or_else(invalid)?;
+        let (max_width, max_height) = MAX_CUSTOM_SIZE;
+        if !(1..=max_width).contains(&width) || !(1..=max_height).contains(&height) || hz == 0 {
+            return Err(format!(
+                "Mode '{word}' is out of range: up to {max_width}x{max_height}."
+            ));
+        }
+        Ok(CustomMode { width, height, hz })
+    }
+
+    /// `auto`, or a vendor by its name.
+    fn parent_vendor(name: &str) -> Result<Option<u32>, String> {
+        if name.eq_ignore_ascii_case("auto") {
+            return Ok(None);
+        }
+        vendor::named(name)
+            .map(|id| Some(u32::from(id)))
+            .ok_or_else(|| format!("Invalid parent GPU '{name}': use auto, nvidia, amd or intel."))
+    }
+
+    fn saving(error: std::io::Error) -> String {
+        match error.kind() {
+            std::io::ErrorKind::PermissionDenied => {
+                "Access denied: run it as administrator.".into()
+            }
+            std::io::ErrorKind::NotFound => text(Error::NotInstalled),
+            _ => format!("Could not save: {error}"),
         }
     }
 
