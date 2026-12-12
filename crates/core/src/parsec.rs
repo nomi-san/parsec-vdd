@@ -52,6 +52,7 @@ impl Driver for Parsec {
                 number: d.number,
                 monitor_id: d.monitor_id,
                 active: d.active,
+                primary: d.primary,
                 mode: d.mode,
                 orientation: d.orientation,
             })

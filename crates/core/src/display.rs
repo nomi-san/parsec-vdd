@@ -294,6 +294,41 @@ fn apply(device_name: Option<&str>, mode: Option<&DEVMODEW>, flags: CDS_TYPE) ->
     answer == DISP_CHANGE_SUCCESSFUL
 }
 
+/// A resolution a display supports, and its refresh rates, lowest first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModeSet {
+    pub width: u32,
+    pub height: u32,
+    pub rates: Vec<u32>,
+}
+
+/// The resolutions a display supports, widest first, as v1 listed them.
+pub fn supported(device_name: &str) -> Vec<ModeSet> {
+    let name = to_wide(device_name);
+    let mut sets: std::collections::BTreeMap<(u32, u32), std::collections::BTreeSet<u32>> =
+        Default::default();
+    for index in 0.. {
+        // SAFETY: plain data with its size filled in.
+        let mut mode: DEVMODEW = unsafe { zeroed() };
+        mode.dmSize = size_of::<DEVMODEW>() as u16;
+        // SAFETY: a NUL-terminated name; `mode` takes the answer.
+        if unsafe { EnumDisplaySettingsW(name.as_ptr(), index, &mut mode) } == 0 {
+            break;
+        }
+        sets.entry((mode.dmPelsWidth, mode.dmPelsHeight))
+            .or_default()
+            .insert(mode.dmDisplayFrequency);
+    }
+    sets.into_iter()
+        .rev()
+        .map(|((width, height), rates)| ModeSet {
+            width,
+            height,
+            rates: rates.into_iter().collect(),
+        })
+        .collect()
+}
+
 fn settings(device_name: &str) -> Option<DEVMODEW> {
     let name = to_wide(device_name);
     // SAFETY: plain data with its size filled in.

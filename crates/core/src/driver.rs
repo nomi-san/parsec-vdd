@@ -92,6 +92,8 @@ pub struct VirtualDisplay {
     pub monitor_id: String,
     /// Shown on the desktop.
     pub active: bool,
+    /// The primary display.
+    pub primary: bool,
     pub mode: Option<Mode>,
     pub orientation: Orientation,
 }

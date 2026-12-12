@@ -85,6 +85,7 @@ impl Driver for Lowlat {
                     number: shown.map_or(0, |d| d.number),
                     monitor_id: self.monitor_id.clone(),
                     active: monitor.active,
+                    primary: shown.is_some_and(|d| d.primary),
                     mode: shown.and_then(|d| d.mode).or(Some(mode_of(monitor))),
                     orientation: shown.map(|d| d.orientation).unwrap_or_default(),
                 }
