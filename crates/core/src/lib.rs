@@ -1,0 +1,21 @@
+//! Driver-neutral virtual display plumbing for ParsecDisplay and `vdd`: the
+//! interface each driver implements, the desktop's displays and their modes,
+//! and the GPUs.
+
+pub mod driver;
+pub mod gpu;
+pub mod mode;
+pub mod settings;
+
+#[cfg(windows)]
+pub mod display;
+#[cfg(windows)]
+pub mod pnp;
+#[cfg(windows)]
+mod wide;
+
+pub use driver::{
+    DeviceState, Driver, DriverKind, DriverStatus, Error, GpuApplied, GpuTarget, VirtualDisplay,
+};
+pub use gpu::Gpu;
+pub use mode::{Mode, ModeChange, Orientation};

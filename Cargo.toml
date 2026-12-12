@@ -11,6 +11,7 @@ repository = "https://github.com/nomi-san/parsec-vdd"
 publish = false
 
 [workspace.dependencies]
+windows = "0.62"
 windows-sys = "0.61"
 
 [workspace.lints.rust]

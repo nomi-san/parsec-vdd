@@ -1,0 +1,192 @@
+//! The GPUs, and which one renders a driver's displays: the GPU that renders
+//! an indirect display lists the display's output as its own. DXGI also lists
+//! every indirect display adapter as a GPU under its render GPU's name; those
+//! are left out, as are software adapters.
+
+/// A GPU that renders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gpu {
+    /// Its number in this list, in DXGI's order: the order the drivers search
+    /// when they pick a GPU by vendor. DXGI moves a GPU up once it has an
+    /// output, so a number holds only until displays move.
+    pub index: usize,
+    pub name: String,
+    pub vendor_id: u32,
+    pub device_id: u32,
+    /// `HighPart << 32 | LowPart`; changes at every boot.
+    pub luid: i64,
+    /// A display of the driver asked about is listed under it.
+    pub renders: bool,
+}
+
+/// Vendor IDs a person may name.
+pub mod vendor {
+    pub const NVIDIA: u16 = 0x10DE;
+    pub const AMD: u16 = 0x1002;
+    pub const INTEL: u16 = 0x8086;
+
+    /// `nvidia`, `amd` or `intel`, any case.
+    pub fn named(name: &str) -> Option<u16> {
+        match name.to_ascii_lowercase().as_str() {
+            "nvidia" => Some(NVIDIA),
+            "amd" => Some(AMD),
+            "intel" => Some(INTEL),
+            _ => None,
+        }
+    }
+
+    /// v1's name for a vendor.
+    pub fn name(id: u32) -> Option<&'static str> {
+        match u16::try_from(id).ok()? {
+            NVIDIA => Some("NVIDIA"),
+            AMD => Some("AMD"),
+            INTEL => Some("Intel"),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(windows)]
+pub use list::list;
+
+#[cfg(windows)]
+mod list {
+    use std::ffi::c_void;
+    use std::mem::{size_of, zeroed};
+
+    use windows::Win32::Graphics::Dxgi::{
+        CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter1, IDXGIFactory1,
+    };
+    use windows_sys::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW};
+
+    use super::Gpu;
+    use crate::wide::from_wide;
+
+    /// The GPUs that render, in DXGI's order, each marked if a display whose
+    /// monitor ID contains `monitor_id` is listed under it.
+    pub fn list(monitor_id: &str) -> Vec<Gpu> {
+        let mut gpus = Vec::new();
+        // SAFETY: a plain factory, released when dropped.
+        let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
+            return gpus;
+        };
+        for index in 0.. {
+            // SAFETY: the factory above; the end of the list is an error.
+            let Ok(adapter) = (unsafe { factory.EnumAdapters1(index) }) else {
+                break;
+            };
+            // SAFETY: the adapter just listed.
+            let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
+                continue;
+            };
+            let luid =
+                (i64::from(desc.AdapterLuid.HighPart) << 32) | i64::from(desc.AdapterLuid.LowPart);
+            if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 || !renders(luid) {
+                continue;
+            }
+            gpus.push(Gpu {
+                index: gpus.len(),
+                name: from_wide(&desc.Description),
+                vendor_id: desc.VendorId,
+                device_id: desc.DeviceId,
+                luid,
+                renders: lists(&adapter, monitor_id),
+            });
+        }
+        gpus
+    }
+
+    /// An output of `adapter` shows a monitor whose ID contains `monitor_id`.
+    fn lists(adapter: &IDXGIAdapter1, monitor_id: &str) -> bool {
+        let wanted = monitor_id.to_ascii_uppercase();
+        for index in 0.. {
+            // SAFETY: the adapter listed by `list`; the end is an error.
+            let Ok(output) = (unsafe { adapter.EnumOutputs(index) }) else {
+                return false;
+            };
+            // SAFETY: the output just listed.
+            let Ok(desc) = (unsafe { output.GetDesc() }) else {
+                continue;
+            };
+            // SAFETY: plain data with its size filled in.
+            let mut monitor: DISPLAY_DEVICEW = unsafe { zeroed() };
+            monitor.cb = size_of::<DISPLAY_DEVICEW>() as u32;
+            // SAFETY: the output's NUL-terminated GDI name; `monitor` is ours.
+            let found =
+                unsafe { EnumDisplayDevicesW(desc.DeviceName.as_ptr(), 0, &mut monitor, 0) };
+            if found != 0
+                && from_wide(&monitor.DeviceID)
+                    .to_ascii_uppercase()
+                    .contains(&wanted)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[repr(C)]
+    struct OpenAdapterFromLuid {
+        luid_low: u32,
+        luid_high: i32,
+        adapter: u32,
+    }
+
+    #[repr(C)]
+    struct QueryAdapterInfo {
+        adapter: u32,
+        kind: i32,
+        data: *mut c_void,
+        size: u32,
+    }
+
+    #[repr(C)]
+    struct CloseAdapter {
+        adapter: u32,
+    }
+
+    #[link(name = "gdi32", kind = "raw-dylib")]
+    unsafe extern "system" {
+        fn D3DKMTOpenAdapterFromLuid(open: *mut OpenAdapterFromLuid) -> i32;
+        fn D3DKMTQueryAdapterInfo(query: *const QueryAdapterInfo) -> i32;
+        fn D3DKMTCloseAdapter(close: *const CloseAdapter) -> i32;
+    }
+
+    /// `KMTQAITYPE_ADAPTERTYPE`, answered as `D3DKMT_ADAPTERTYPE`'s bits.
+    const ADAPTER_TYPE: i32 = 15;
+    const RENDER_SUPPORTED: u32 = 0x1;
+    const SOFTWARE_DEVICE: u32 = 0x4;
+    const INDIRECT_DISPLAY_DEVICE: u32 = 0x40;
+
+    /// The kernel calls the adapter a GPU that renders, not an indirect display
+    /// adapter or a software one. Kept when the kernel can't tell.
+    fn renders(luid: i64) -> bool {
+        let mut open = OpenAdapterFromLuid {
+            luid_low: luid as u32,
+            luid_high: (luid >> 32) as i32,
+            adapter: 0,
+        };
+        // SAFETY: `open` is ours; the call fills in the handle.
+        if unsafe { D3DKMTOpenAdapterFromLuid(&mut open) } != 0 {
+            return true;
+        }
+        let mut bits = 0u32;
+        let query = QueryAdapterInfo {
+            adapter: open.adapter,
+            kind: ADAPTER_TYPE,
+            data: (&raw mut bits).cast(),
+            size: size_of::<u32>() as u32,
+        };
+        // SAFETY: the handle opened above; `bits` takes the answer.
+        let known = unsafe { D3DKMTQueryAdapterInfo(&query) } == 0;
+        // SAFETY: the handle opened above, closed once.
+        unsafe {
+            D3DKMTCloseAdapter(&CloseAdapter {
+                adapter: open.adapter,
+            })
+        };
+        !known
+            || (bits & RENDER_SUPPORTED != 0
+                && bits & (SOFTWARE_DEVICE | INDIRECT_DISPLAY_DEVICE) == 0)
+    }
+}
