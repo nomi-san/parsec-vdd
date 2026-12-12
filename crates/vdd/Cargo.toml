@@ -16,6 +16,17 @@ path = "src/main.rs"
 [target.'cfg(windows)'.dependencies]
 vdd-core.workspace = true
 vdd-lowlat.workspace = true
+log.workspace = true
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Power",
+    "Win32_System_Services",
+    "Win32_System_SystemServices",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [lints]
 workspace = true

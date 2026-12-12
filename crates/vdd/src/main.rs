@@ -1,6 +1,9 @@
 //! `vdd`, ParsecDisplay's command line: v1's commands and short flags, for
 //! Parsec VDD and lowlat-idd, with `--driver` to pick the driver.
 
+#[cfg(windows)]
+mod service;
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     std::process::exit(cli::run(args));
@@ -39,6 +42,10 @@ vdd [--driver parsec|lowlat] command [args...]
             auto     - lowlat-idd only: let the driver pick; igpu for the power-saving one
     -v|version       - Query driver version and status
     -h|help          - Show this help
+    service install  - Install and start the service that keeps Parsec VDD's displays
+                        (as administrator)
+            remove   - Stop and remove the service (as administrator)
+            status   - Show the service's state and its latest log lines
     --driver NAME    - The driver to use: parsec (Parsec VDD) or lowlat (lowlat-idd);
                         without it, the preferred one";
 
@@ -55,6 +62,7 @@ vdd [--driver parsec|lowlat] command [args...]
                 Some("-s" | "set") => set(driver, &args),
                 Some("-g" | "gpu") => set_gpu(driver, &args),
                 Some("-v" | "version") => version(driver),
+                Some("service") => crate::service::main(&args[1..]),
                 Some(other) => {
                     println!("Invalid command '{other}'");
                     println!("{HELP}");
