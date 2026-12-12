@@ -13,6 +13,8 @@ mod drivers;
 #[cfg(windows)]
 mod elevate;
 #[cfg(windows)]
+mod fallback;
+#[cfg(windows)]
 mod gfx;
 #[cfg(windows)]
 mod home;

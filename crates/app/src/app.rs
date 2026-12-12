@@ -15,6 +15,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::window::WindowId;
 
 use crate::elevate::{self, Elevated};
+use crate::fallback::Fallback;
 use crate::home::{self, Action, Model};
 use crate::i18n::{t, t1};
 use crate::keeping::{self, Keeping};
@@ -85,6 +86,7 @@ pub fn run() -> i32 {
         warn!("The event loop ended ({error})");
     }
     app.keeping.stop(false);
+    app.fallback.stop();
     info!("ParsecDisplay exits");
     0
 }
@@ -95,6 +97,8 @@ struct App {
     tray: Option<Tray>,
     view: Option<View>,
     keeping: Keeping,
+    /// lowlat-idd's fallback display, run by the app.
+    fallback: Fallback,
     service_at: Instant,
     model: Model,
     model_at: Instant,
@@ -111,6 +115,7 @@ impl App {
             tray: None,
             view: None,
             keeping: Keeping::default(),
+            fallback: Fallback::default(),
             service_at: Instant::now(),
             model: Model::default(),
             model_at: Instant::now(),
@@ -178,7 +183,10 @@ impl App {
             Item::RemoveLast => self.remove_last_display(),
             Item::Startup => prefs::set_run_on_startup(!prefs::run_on_startup()),
             Item::Restore => toggle("restore", !Settings::load().restore),
-            Item::Fallback => toggle("fallback", !Settings::load().fallback),
+            Item::Fallback => {
+                toggle("fallback", !Settings::load().fallback);
+                self.check_fallback();
+            }
             Item::KeepScreenOn => prefs::set_keep_screen_on(!prefs::keep_screen_on()),
             Item::Update => self.check_update(),
             Item::Exit => self.exit(event_loop),
@@ -317,6 +325,7 @@ impl App {
         }
         if matches!(action, PageAction::Prefer(_)) {
             self.refresh_model();
+            self.check_fallback();
         }
         self.request_redraw();
     }
@@ -469,6 +478,16 @@ impl App {
         self.refresh_model();
     }
 
+    /// lowlat-idd's fallback display: wanted while the setting is on and
+    /// lowlat-idd takes new displays; Parsec VDD's is the service's, or the
+    /// portable keeper's.
+    fn check_fallback(&mut self) {
+        let wanted = Settings::load().fallback
+            && drivers::preferred() == DriverKind::Lowlat
+            && drivers::installed(DriverKind::Lowlat);
+        self.fallback.check(wanted);
+    }
+
     fn driver_info(&self) {
         dialog::info(
             self.owner(),
@@ -559,6 +578,7 @@ impl App {
             }
             self.keeping.stop(true);
         }
+        self.fallback.stop();
         self.view = None;
         self.tray = None;
         event_loop.exit();
@@ -599,6 +619,7 @@ impl ApplicationHandler<UserEvent> for App {
             Err(error) => warn!("No tray icon ({error})"),
         }
         self.keeping.check();
+        self.check_fallback();
         self.service_at = Instant::now() + SERVICE_CHECK;
         if self.open_at_start {
             self.show(event_loop);
@@ -651,6 +672,7 @@ impl ApplicationHandler<UserEvent> for App {
         let now = Instant::now();
         if now >= self.service_at {
             self.keeping.check();
+            self.check_fallback();
             self.service_at = now + SERVICE_CHECK;
         }
         let mut wake = self.service_at;
