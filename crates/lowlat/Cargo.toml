@@ -1,0 +1,17 @@
+[package]
+name = "vdd-lowlat"
+description = "lowlat-idd as a vdd-core driver, through lowlat's own controller"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+vdd-core.workspace = true
+lowlat-vdd-ctl.workspace = true
+lowlat-brand.workspace = true
+
+[lints]
+workspace = true
