@@ -71,10 +71,13 @@ impl Ticker {
     /// Wait one period from now.
     pub fn wait(&self) {
         // SAFETY: the timer made in `new`, a relative due time, no routine.
-        unsafe {
-            if SetWaitableTimer(self.timer, &self.due, 0, None, null(), 0) != 0 {
-                WaitForSingleObject(self.timer, INFINITE);
-            }
+        let set = unsafe { SetWaitableTimer(self.timer, &self.due, 0, None, null(), 0) != 0 };
+        if set {
+            // SAFETY: as above.
+            unsafe { WaitForSingleObject(self.timer, INFINITE) };
+        } else {
+            // Never spin: wait on a plain sleep instead.
+            std::thread::sleep(Duration::from_nanos(self.due.unsigned_abs() * 100));
         }
     }
 }
