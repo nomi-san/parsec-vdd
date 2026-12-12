@@ -614,3 +614,6 @@ FodyWeavers.xsd
 #########################
 
 *.zip
+
+target/
+debug/
