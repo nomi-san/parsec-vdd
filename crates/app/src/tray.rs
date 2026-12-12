@@ -5,6 +5,7 @@
 //! Add display
 //! Remove last display
 //! Options    > Run on startup, Restore displays | Fallback display, Keep screen on
+//! Language   > each language, by its name for itself
 //! Check for update
 //! Exit
 //! ```
@@ -17,7 +18,7 @@ use vdd_core::settings::Settings;
 use winit::event_loop::EventLoopProxy;
 
 use crate::app::{UserEvent, VERSION};
-use crate::i18n::t;
+use crate::i18n::{self, t};
 use crate::prefs;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +30,8 @@ pub enum Item {
     Restore,
     Fallback,
     KeepScreenOn,
+    /// A language, by its code.
+    Language(&'static str),
     Update,
     Exit,
 }
@@ -47,6 +50,12 @@ const ITEMS: [(&str, Item); 9] = [
 
 impl Item {
     pub fn from_id(id: &MenuId) -> Option<Self> {
+        if let Some(code) = id.as_ref().strip_prefix("lang/") {
+            return i18n::languages()
+                .into_iter()
+                .find(|(known, _)| *known == code)
+                .map(|(known, _)| Self::Language(known));
+        }
         ITEMS
             .iter()
             .find(|(name, _)| id == *name)
@@ -56,11 +65,18 @@ impl Item {
 
 pub struct Tray {
     _icon: TrayIcon,
+    add: MenuItem,
+    remove_last: MenuItem,
+    options: Submenu,
     startup: CheckMenuItem,
     restore: CheckMenuItem,
     fallback: CheckMenuItem,
     screen: CheckMenuItem,
+    language: Submenu,
+    /// Each language's item, with its code.
+    languages: Vec<(&'static str, CheckMenuItem)>,
     update: MenuItem,
+    exit: MenuItem,
 }
 
 impl Tray {
@@ -68,6 +84,8 @@ impl Tray {
         let failed = |error: tray_icon::menu::Error| error.to_string();
         let title = format!("ParsecDisplay v{VERSION}");
         let settings = Settings::load();
+        let add = MenuItem::with_id("add", t("t_add_display"), true, None);
+        let remove_last = MenuItem::with_id("remove-last", t("t_remove_last_display"), true, None);
         let startup = CheckMenuItem::with_id(
             "startup",
             t("t_run_on_startup"),
@@ -97,6 +115,7 @@ impl Tray {
             None,
         );
         let update = MenuItem::with_id("update", t("t_check_for_update"), true, None);
+        let exit = MenuItem::with_id("exit", t("t_exit"), true, None);
         let options = Submenu::with_items(
             t("t_options"),
             true,
@@ -109,6 +128,24 @@ impl Tray {
             ],
         )
         .map_err(failed)?;
+        let languages: Vec<(&'static str, CheckMenuItem)> = i18n::languages()
+            .into_iter()
+            .map(|(code, name)| {
+                let item = CheckMenuItem::with_id(
+                    format!("lang/{code}"),
+                    name,
+                    true,
+                    code == i18n::current(),
+                    None,
+                );
+                (code, item)
+            })
+            .collect();
+        let language = Submenu::new(t("t_language"), true);
+        for (_, item) in &languages {
+            language.append(item).map_err(failed)?;
+        }
+        language.set_icon(translate_icon());
         let menu = Menu::with_items(&[
             &IconMenuItem::with_id(
                 "title",
@@ -118,13 +155,14 @@ impl Tray {
                 None,
             ),
             &PredefinedMenuItem::separator(),
-            &MenuItem::with_id("add", t("t_add_display"), true, None),
-            &MenuItem::with_id("remove-last", t("t_remove_last_display"), true, None),
+            &add,
+            &remove_last,
             &PredefinedMenuItem::separator(),
             &options,
+            &language,
             &update,
             &PredefinedMenuItem::separator(),
-            &MenuItem::with_id("exit", t("t_exit"), true, None),
+            &exit,
         ])
         .map_err(failed)?;
         let icon = TrayIconBuilder::new()
@@ -136,11 +174,17 @@ impl Tray {
             .map_err(|error| error.to_string())?;
         Ok(Self {
             _icon: icon,
+            add,
+            remove_last,
+            options,
             startup,
             restore,
             fallback,
             screen,
+            language,
+            languages,
             update,
+            exit,
         })
     }
 
@@ -151,11 +195,45 @@ impl Tray {
         self.restore.set_checked(settings.restore);
         self.fallback.set_checked(settings.fallback);
         self.screen.set_checked(prefs::keep_screen_on());
+        for (code, item) in &self.languages {
+            item.set_checked(*code == i18n::current());
+        }
+    }
+
+    /// The words in the language now in use.
+    pub fn retranslate(&self) {
+        self.add.set_text(t("t_add_display"));
+        self.remove_last.set_text(t("t_remove_last_display"));
+        self.options.set_text(t("t_options"));
+        self.startup.set_text(t("t_run_on_startup"));
+        self.restore.set_text(t("t_restore_displays"));
+        self.fallback.set_text(t("t_fallback_display"));
+        self.screen.set_text(t("t_keep_screen_on"));
+        self.language.set_text(t("t_language"));
+        self.update.set_text(t("t_check_for_update"));
+        self.exit.set_text(t("t_exit"));
+        self.refresh();
     }
 
     pub fn set_checking_update(&self, checking: bool) {
         self.update.set_enabled(!checking);
     }
+}
+
+/// v1's icon for the language menu.
+fn translate_icon() -> Option<tray_icon::menu::Icon> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(include_bytes!(
+        "../assets/translate.png"
+    )));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().ok()?;
+    let mut buffer = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buffer).ok()?;
+    if info.color_type != png::ColorType::Rgba {
+        return None;
+    }
+    buffer.truncate(info.buffer_size());
+    tray_icon::menu::Icon::from_rgba(buffer, info.width, info.height).ok()
 }
 
 /// Send the tray's and the menus' events to the event loop.
@@ -167,4 +245,21 @@ pub fn forward(proxy: EventLoopProxy<UserEvent>) {
     MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
         let _ = proxy.send_event(UserEvent::Menu(event.id));
     })));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Item;
+    use tray_icon::menu::MenuId;
+
+    #[test]
+    fn reads_its_ids() {
+        assert_eq!(Item::from_id(&MenuId::new("exit")), Some(Item::Exit));
+        assert_eq!(
+            Item::from_id(&MenuId::new("lang/vi")),
+            Some(Item::Language("vi"))
+        );
+        assert_eq!(Item::from_id(&MenuId::new("lang/xx")), None);
+        assert_eq!(Item::from_id(&MenuId::new("tile/parsec/0/remove")), None);
+    }
 }

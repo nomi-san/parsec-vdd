@@ -137,6 +137,20 @@ pub fn apply_keep_screen_on() {
     unsafe { SetThreadExecutionState(flags) };
 }
 
+/// The language, as v1 saved it: by its name for itself, English when none
+/// or one this build has no file for.
+pub fn language() -> &'static str {
+    get_string(KEY, "Language")
+        .and_then(|name| crate::i18n::code_of(&name))
+        .unwrap_or("en")
+}
+
+pub fn set_language(code: &str) {
+    if let Some(name) = crate::i18n::name_of(code) {
+        set_string(KEY, "Language", &name);
+    }
+}
+
 pub fn run_on_startup() -> bool {
     get_string(RUN, NAME).is_some()
 }

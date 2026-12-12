@@ -113,6 +113,12 @@ impl View {
         self.window.request_redraw();
     }
 
+    /// The fonts again, for the language now in use.
+    pub fn refresh_fonts(&mut self) {
+        self.state.egui_ctx().set_fonts(system_fonts());
+        self.window.request_redraw();
+    }
+
     pub fn repaint_at(&self) -> Option<Instant> {
         self.repaint_at
     }
@@ -350,7 +356,8 @@ fn centered(monitor: HMONITOR) -> Option<(i32, i32, i32, i32)> {
 }
 
 /// Segoe UI from Windows' fonts, egui bundles none; and its semibold, for
-/// the tiles' numbers.
+/// the tiles' numbers. In Chinese, Microsoft YaHei UI after them, as WPF
+/// fell back to it: 20 MB, so only then, and only while the window is open.
 fn system_fonts() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::empty();
     let windows = std::env::var_os("WINDIR").unwrap_or_else(|| r"C:\Windows".into());
@@ -363,11 +370,23 @@ fn system_fonts() -> egui::FontDefinitions {
         );
         Some(name.to_string())
     };
-    let regular: Vec<String> = load("Segoe UI", "segoeui.ttf").into_iter().collect();
-    let semibold: Vec<String> = load("Segoe UI Semibold", "seguisb.ttf")
+    let mut regular: Vec<String> = load("Segoe UI", "segoeui.ttf").into_iter().collect();
+    let mut semibold: Vec<String> = load("Segoe UI Semibold", "seguisb.ttf")
         .into_iter()
         .chain(regular.iter().cloned())
         .collect();
+    if crate::i18n::current() == "zh" {
+        // The collection's second face is Microsoft YaHei UI.
+        if let Ok(bytes) = std::fs::read(folder.join("msyh.ttc")) {
+            let mut data = egui::FontData::from_owned(bytes);
+            data.index = 1;
+            fonts
+                .font_data
+                .insert("Microsoft YaHei UI".into(), std::sync::Arc::new(data));
+            regular.push("Microsoft YaHei UI".into());
+            semibold.push("Microsoft YaHei UI".into());
+        }
+    }
     for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
         fonts.families.insert(family, regular.clone());
     }

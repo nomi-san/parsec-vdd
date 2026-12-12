@@ -1,15 +1,25 @@
 //! The app's texts, from `lang/*.lang`: v1's keys and strings, one
-//! `key = value` a line, a newline written as `\n`.
+//! `key = value` a line, a newline written as `\n`. A text the language in
+//! use lacks is English's.
 
 use std::collections::HashMap;
 use std::fmt::Display;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-const EN: &str = include_str!("../lang/en.lang");
+/// The languages, English first: each its code and its file.
+const FILES: [(&str, &str); 3] = [
+    ("en", include_str!("../lang/en.lang")),
+    ("vi", include_str!("../lang/vi.lang")),
+    ("zh", include_str!("../lang/zh.lang")),
+];
 
-fn table() -> &'static HashMap<&'static str, String> {
-    static TABLE: OnceLock<HashMap<&'static str, String>> = OnceLock::new();
-    TABLE.get_or_init(|| parse(EN))
+/// The language in use, by its place in [`FILES`].
+static CURRENT: AtomicUsize = AtomicUsize::new(0);
+
+fn tables() -> &'static [HashMap<&'static str, String>] {
+    static TABLES: OnceLock<Vec<HashMap<&'static str, String>>> = OnceLock::new();
+    TABLES.get_or_init(|| FILES.iter().map(|(_, text)| parse(text)).collect())
 }
 
 fn parse(text: &'static str) -> HashMap<&'static str, String> {
@@ -19,9 +29,57 @@ fn parse(text: &'static str) -> HashMap<&'static str, String> {
         .collect()
 }
 
-/// The text for `key`; the key itself when there's none.
+/// Each language's code and its name for itself, as v1's menu listed them.
+pub fn languages() -> Vec<(&'static str, String)> {
+    FILES
+        .iter()
+        .zip(tables())
+        .map(|((code, _), table)| {
+            let name = table
+                .get("lang_name")
+                .cloned()
+                .unwrap_or_else(|| code.to_string());
+            (*code, name)
+        })
+        .collect()
+}
+
+/// The language in use.
+pub fn current() -> &'static str {
+    FILES[CURRENT.load(Ordering::Relaxed)].0
+}
+
+/// Use a language, by its code; one with no file is ignored.
+pub fn set(code: &str) {
+    if let Some(at) = FILES.iter().position(|(known, _)| *known == code) {
+        CURRENT.store(at, Ordering::Relaxed);
+    }
+}
+
+/// The language a name stands for, as v1 saved its choice: by the name.
+pub fn code_of(name: &str) -> Option<&'static str> {
+    languages()
+        .into_iter()
+        .find(|(_, own)| own == name)
+        .map(|(code, _)| code)
+}
+
+/// A language's name for itself, as v1 saved it.
+pub fn name_of(code: &str) -> Option<String> {
+    languages()
+        .into_iter()
+        .find(|(known, _)| *known == code)
+        .map(|(_, name)| name)
+}
+
+/// The text for `key`, else English's, else the key itself.
 pub fn t(key: &str) -> String {
-    table().get(key).cloned().unwrap_or_else(|| key.to_string())
+    let tables = tables();
+    tables[CURRENT.load(Ordering::Relaxed)]
+        .get(key)
+        .or_else(|| tables[0].get(key))
+        .cloned()
+        .unwrap_or_else(|| key.to_string())
 }
 
 /// The text for `key` with `{0}` set to `arg`.
@@ -31,18 +89,49 @@ pub fn t1(key: &str, arg: impl Display) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn has_every_v1_string() {
-        let table = super::parse(super::EN);
+        let table = parse(FILES[0].1);
         // v1's 40, and the settings page's.
         assert_eq!(table.len(), 52);
         assert_eq!(table["t_add_display"], "Add display");
         assert!(table["t_msg_prompt_leave_all"].contains('\n'));
         assert_eq!(
-            super::t1("t_msg_exceeded_display_limit", 8)
-                .matches('8')
-                .count(),
+            t1("t_msg_exceeded_display_limit", 8).matches('8').count(),
             1
         );
+    }
+
+    #[test]
+    fn every_language_says_what_english_says() {
+        let english = parse(FILES[0].1);
+        for (code, text) in FILES {
+            let table = parse(text);
+            let mut keys: Vec<_> = table.keys().collect();
+            let mut want: Vec<_> = english.keys().collect();
+            keys.sort();
+            want.sort();
+            assert_eq!(keys, want, "{code}");
+            for (key, value) in &table {
+                let placeholder = english[key].contains("{0}");
+                assert_eq!(value.contains("{0}"), placeholder, "{code} {key}");
+                assert_eq!(
+                    value.matches('\n').count(),
+                    english[key].matches('\n').count(),
+                    "{code} {key}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn names_languages_as_v1_saved_them() {
+        assert_eq!(code_of("English"), Some("en"));
+        assert_eq!(code_of("Tiếng Việt"), Some("vi"));
+        assert_eq!(code_of("简体中文"), Some("zh"));
+        assert_eq!(code_of("Klingon"), None);
+        assert_eq!(name_of("vi").as_deref(), Some("Tiếng Việt"));
     }
 }

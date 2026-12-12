@@ -64,6 +64,7 @@ pub fn run() -> i32 {
         default_hook(panic);
     }));
     info!("ParsecDisplay {VERSION}");
+    crate::i18n::set(prefs::language());
     prefs::apply_keep_screen_on();
     prefs::refresh_run_on_startup();
     prefs::carry_over_v1();
@@ -188,6 +189,7 @@ impl App {
                 self.check_fallback();
             }
             Item::KeepScreenOn => prefs::set_keep_screen_on(!prefs::keep_screen_on()),
+            Item::Language(code) => self.set_language(code),
             Item::Update => self.check_update(),
             Item::Exit => self.exit(event_loop),
         }
@@ -476,6 +478,19 @@ impl App {
             }
         }
         self.refresh_model();
+    }
+
+    /// Use a language, save it as v1 did, and say everything in it.
+    fn set_language(&mut self, code: &str) {
+        info!("Language: {code}");
+        prefs::set_language(code);
+        crate::i18n::set(code);
+        if let Some(tray) = &self.tray {
+            tray.retranslate();
+        }
+        if let Some(view) = &mut self.view {
+            view.refresh_fonts();
+        }
     }
 
     /// lowlat-idd's fallback display: wanted while the setting is on and
