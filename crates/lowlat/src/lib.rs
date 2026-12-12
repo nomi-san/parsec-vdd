@@ -7,7 +7,9 @@
 
 #![cfg(windows)]
 
-use lowlat_vdd_ctl::{Controller, Error as Refusal, Gpu as FileGpu, GpuChoice, Lifetime, Monitor};
+use lowlat_vdd_ctl::{
+    Controller, Edid, Error as Refusal, Gpu as FileGpu, GpuChoice, Lifetime, Monitor, Pointer,
+};
 use vdd_core::display;
 use vdd_core::gpu::vendor;
 use vdd_core::{
@@ -27,6 +29,145 @@ pub const ADD_MODE: Mode = Mode {
     height: 1080,
     hz: 60,
 };
+
+/// How many custom modes the driver's settings file takes.
+pub const MAX_CUSTOM_MODES: usize = 16;
+
+/// The settings a person changes on lowlat-idd's settings page.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Settings {
+    /// Custom modes every display added after lists.
+    pub modes: Vec<Mode>,
+    pub gpu: GpuSetting,
+    /// The pointer drawn into the pictures, where the hardware cursor is
+    /// reported beside them.
+    pub pointer_drawn: bool,
+    /// A dumped EDID every display added after shows; the driver's own when none.
+    pub edid: Option<Vec<u8>>,
+}
+
+/// Which GPU the displays render on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GpuSetting {
+    /// The high-performance one.
+    #[default]
+    Auto,
+    /// The power-saving one: the integrated GPU where there is one.
+    PowerSaving,
+    /// The first of this vendor.
+    Maker(u16),
+    /// This GPU, by its vendor and device numbers.
+    Exact { vendor: u16, device: u16 },
+}
+
+/// A GPU the settings may name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GpuName {
+    pub name: String,
+    pub vendor: u16,
+    pub device: u16,
+}
+
+/// The settings in the driver's file.
+pub fn settings() -> Result<Settings, Error> {
+    let file = lowlat_vdd_ctl::settings().map_err(refused)?;
+    Ok(Settings {
+        modes: file
+            .modes()
+            .iter()
+            .map(|mode| Mode {
+                width: mode.width,
+                height: mode.height,
+                hz: mode.refresh_hz,
+            })
+            .collect(),
+        gpu: match file.gpu {
+            None => GpuSetting::Auto,
+            Some(GpuChoice::PowerSaving) => GpuSetting::PowerSaving,
+            Some(GpuChoice::Maker(maker)) => GpuSetting::Maker(maker),
+            Some(GpuChoice::Exact(gpu)) => GpuSetting::Exact {
+                vendor: gpu.vendor,
+                device: gpu.device,
+            },
+        },
+        pointer_drawn: file.pointer == Pointer::Drawn,
+        edid: file.edid.map(|edid| edid.as_slice().to_vec()),
+    })
+}
+
+/// Whether a display of this driver may be `mode`.
+pub fn valid_mode(mode: Mode) -> bool {
+    lowlat_vdd_ctl::Mode::new(mode.width, mode.height, mode.hz).is_valid()
+}
+
+/// Whether `bytes` are an EDID the driver takes: one block or two, each
+/// checksum right.
+pub fn valid_edid(bytes: &[u8]) -> bool {
+    Edid::parse(bytes).is_some()
+}
+
+/// Write the settings and have the driver read them: the GPU moves the
+/// displays at once; the modes, the pointer and the EDID are for displays
+/// added after.
+pub fn change_settings(wanted: &Settings) -> Result<(), Error> {
+    if wanted.modes.len() > MAX_CUSTOM_MODES {
+        return Err(Error::Failed(format!(
+            "At most {MAX_CUSTOM_MODES} custom modes."
+        )));
+    }
+    if let Some(mode) = wanted.modes.iter().find(|mode| !valid_mode(**mode)) {
+        return Err(Error::Failed(format!(
+            "{mode} is no mode a display may be: 640 x 480 to 7680 x 4320, 24 to 480 Hz."
+        )));
+    }
+    let edid = match &wanted.edid {
+        Some(bytes) => Some(
+            Edid::parse(bytes).ok_or_else(|| Error::Failed("That file is not an EDID.".into()))?,
+        ),
+        None => None,
+    };
+    let modes: Vec<lowlat_vdd_ctl::Mode> = wanted
+        .modes
+        .iter()
+        .map(|mode| lowlat_vdd_ctl::Mode::new(mode.width, mode.height, mode.hz))
+        .collect();
+    let gpu = match wanted.gpu {
+        GpuSetting::Auto => None,
+        GpuSetting::PowerSaving => Some(GpuChoice::PowerSaving),
+        GpuSetting::Maker(maker) => Some(GpuChoice::Maker(maker)),
+        GpuSetting::Exact { vendor, device } => Some(GpuChoice::Exact(FileGpu { vendor, device })),
+    };
+    open()?
+        .change_settings(|file| {
+            for mode in file.modes().to_vec() {
+                file.remove_mode(mode);
+            }
+            for mode in modes {
+                file.add_mode(mode);
+            }
+            file.gpu = gpu;
+            file.pointer = if wanted.pointer_drawn {
+                Pointer::Drawn
+            } else {
+                Pointer::Hardware
+            };
+            file.edid = edid;
+        })
+        .map(drop)
+        .map_err(refused)
+}
+
+/// The GPUs the settings may name, in the system's high-performance order.
+pub fn gpus() -> Vec<GpuName> {
+    lowlat_vdd_ctl::gpus()
+        .into_iter()
+        .map(|info| GpuName {
+            name: info.name,
+            vendor: info.gpu.vendor,
+            device: info.gpu.device,
+        })
+        .collect()
+}
 
 /// lowlat-idd.
 #[derive(Debug, Clone)]
