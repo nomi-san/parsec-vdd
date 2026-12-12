@@ -248,6 +248,9 @@ struct Worker {
     changed: Option<Instant>,
     /// Who waits for the unplugging to end.
     waiters: Vec<SyncSender<()>>,
+    /// Displays this worker removed lately, which the device tree may
+    /// still show.
+    removed: BTreeMap<u32, Instant>,
     /// When the last sleep notice came, as a FILETIME.
     slept_at: u64,
     /// When modern standby began, until it has lasted [`SETTLE_STANDBY`].
@@ -286,6 +289,7 @@ impl Worker {
             fallback_after: Instant::now() + FALLBACK_GRACE,
             changed: None,
             waiters: Vec::new(),
+            removed: BTreeMap::new(),
             slept_at: 0,
             entering: None,
             failures: 0,
@@ -391,7 +395,7 @@ impl Worker {
     fn suspend(&mut self) {
         let saved = match &mut self.phase {
             Phase::Awake => {
-                self.look();
+                self.look(true);
                 self.users()
             }
             Phase::Plugging { target, .. } => mem::take(target),
@@ -411,7 +415,7 @@ impl Worker {
         info!("Woke: plugging back {}", list(&saved));
         self.shared.pinging.store(true, Ordering::Relaxed);
         self.fallback_after = Instant::now() + FALLBACK_GRACE;
-        self.look();
+        self.look(true);
         self.phase = Phase::Plugging {
             target: saved,
             fillers: BTreeSet::new(),
@@ -507,7 +511,7 @@ impl Worker {
             Phase::Opening { restore } => mem::take(restore),
             _ => return false,
         };
-        self.look();
+        self.look(true);
         self.phase = if restore.is_empty() {
             Phase::Awake
         } else {
@@ -532,15 +536,14 @@ impl Worker {
         };
         match plan_plug(target, &self.known, fillers) {
             Plug::Add if self.known.len() >= SLOTS as usize => {
-                warn!("No index left to bring back {}", list(target));
-                self.phase = Phase::Awake;
+                warn!("No index left");
+                self.give_up_plugging();
                 true
             }
             Plug::Add => match vdd.add() {
                 Ok(index) => {
                     self.failures = 0;
-                    self.known.insert(index, JUST_ADDED);
-                    self.changed = Some(Instant::now());
+                    self.added(index);
                     if let Phase::Plugging { target, fillers } = &mut self.phase
                         && !target.contains(&index)
                     {
@@ -556,14 +559,7 @@ impl Worker {
                     warn!("Plugging a display failed ({error})");
                     if self.failures >= TRIES {
                         self.failures = 0;
-                        let known = &self.known;
-                        if let Phase::Plugging { target, .. } = &mut self.phase {
-                            warn!(
-                                "Gave up on {}",
-                                list(target.iter().filter(|i| !known.contains_key(i)))
-                            );
-                            target.retain(|index| known.contains_key(index));
-                        }
+                        self.give_up_plugging();
                         return true;
                     }
                     false
@@ -571,14 +567,25 @@ impl Worker {
             },
             Plug::Remove(index) => {
                 match vdd.remove(index) {
-                    Ok(()) => info!("Unplugged display {index}, added on the way"),
-                    Err(error) => warn!("Unplugging display {index} failed ({error})"),
+                    Ok(()) => {
+                        info!("Unplugged display {index}, added on the way");
+                        self.failures = 0;
+                        self.gone(index);
+                    }
+                    Err(error) => {
+                        warn!("Unplugging display {index} failed ({error})");
+                        self.failures += 1;
+                        self.look(true);
+                        if !self.known.contains_key(&index) || self.failures >= TRIES {
+                            self.failures = 0;
+                        } else {
+                            return true;
+                        }
+                    }
                 }
                 if let Phase::Plugging { fillers, .. } = &mut self.phase {
                     fillers.remove(&index);
                 }
-                self.known.remove(&index);
-                self.changed = Some(Instant::now());
                 true
             }
             Plug::Done => {
@@ -589,9 +596,22 @@ impl Worker {
         }
     }
 
+    /// Plugging can't reach its target: keep what's there of it, and take
+    /// out the displays added on the way.
+    fn give_up_plugging(&mut self) {
+        let known = &self.known;
+        if let Phase::Plugging { target, .. } = &mut self.phase {
+            warn!(
+                "Gave up bringing back {}",
+                list(target.iter().filter(|index| !known.contains_key(index)))
+            );
+            target.retain(|index| known.contains_key(index));
+        }
+    }
+
     /// Awake: see what's there, record it, and run the fallback.
     fn keep(&mut self) -> bool {
-        if !self.look() {
+        if !self.look(false) {
             return false;
         }
         if let Some(index) = self.fallback
@@ -651,20 +671,21 @@ impl Worker {
                 } else {
                     info!("The fallback is off: removing the fallback display {index}");
                 }
-                if let Err(error) = vdd.remove(index) {
-                    warn!("Removing display {index} failed ({error})");
+                match vdd.remove(index) {
+                    Ok(()) => self.gone(index),
+                    // Still the fallback; tried again at a later look.
+                    Err(error) => {
+                        self.warn_once(format!("Removing display {index} failed ({error})"));
+                        self.changed = Some(Instant::now());
+                    }
                 }
-                self.known.remove(&index);
-                self.fallback = None;
-                self.changed = Some(Instant::now());
                 true
             }
             Fallback::Add => match vdd.add() {
                 Ok(index) => {
                     info!("No display is connected: added the fallback display {index}");
                     self.fallback = Some(index);
-                    self.known.insert(index, JUST_ADDED);
-                    self.changed = Some(Instant::now());
+                    self.added(index);
                     true
                 }
                 Err(error) => {
@@ -678,14 +699,28 @@ impl Worker {
     fn unplug(&mut self) -> bool {
         if let (Some(index), Some(vdd)) = (newest(&self.known), self.shared.vdd()) {
             match vdd.remove(index) {
-                Ok(()) => info!("Unplugged display {index}"),
-                Err(error) => warn!("Unplugging display {index} failed ({error})"),
+                Ok(()) => {
+                    info!("Unplugged display {index}");
+                    self.failures = 0;
+                    self.gone(index);
+                }
+                // A remove the driver didn't finish, as across a sleep, is
+                // lost and the display stays: the device tree says whether
+                // it did. After a few failures in a row the rest is left to
+                // the driver, which removes them once the pings stop.
+                Err(error) => {
+                    warn!("Unplugging display {index} failed ({error})");
+                    self.failures += 1;
+                    self.changed = Some(Instant::now());
+                    if self.failures >= TRIES {
+                        warn!("Leaving the rest to the driver");
+                        self.failures = 0;
+                        self.known.clear();
+                    } else {
+                        self.look(true);
+                    }
+                }
             }
-            self.known.remove(&index);
-            if self.fallback == Some(index) {
-                self.fallback = None;
-            }
-            self.changed = Some(Instant::now());
             return true;
         }
         // All out, or the driver is gone and they with it.
@@ -705,7 +740,7 @@ impl Worker {
     /// Stopping: unplug first when asked.
     fn finish(&mut self, unplug: bool) {
         if unplug && matches!(self.phase, Phase::Awake | Phase::Plugging { .. }) {
-            self.look();
+            self.look(true);
             info!("Stopping: unplugging {}", list(self.known.keys()));
             self.phase = Phase::Unplugging {
                 saved: BTreeSet::new(),
@@ -719,23 +754,55 @@ impl Worker {
         self.wake_waiters();
     }
 
-    /// See the device tree's monitors, unless an add or remove of this
-    /// worker's may not show there yet. True when it looked.
-    fn look(&mut self) -> bool {
-        if self.changed.is_some_and(|at| at.elapsed() < SETTLE) {
+    /// See the device tree's monitors. The tree takes a moment to show an
+    /// add or a remove, so this worker's own of the last moments count as
+    /// done; unless `force`, it doesn't look at all in those moments. True
+    /// when it looked.
+    fn look(&mut self, force: bool) -> bool {
+        let recent = self.changed.is_some_and(|at| at.elapsed() < SETTLE);
+        if recent && !force {
             return false;
         }
-        self.known.clear();
+        let mut seen = BTreeMap::new();
         self.others = 0;
         for monitor in display::present_monitors() {
             let index = monitor.address.wrapping_sub(INDEX_BASE);
             if monitor.monitor_id.eq_ignore_ascii_case(MONITOR_ID) && index < SLOTS {
-                self.known.insert(index, monitor.arrival);
+                seen.insert(index, monitor.arrival);
             } else {
                 self.others += 1;
             }
         }
+        self.removed.retain(|_, at| at.elapsed() < SETTLE);
+        for index in self.removed.keys() {
+            seen.remove(index);
+        }
+        if recent {
+            for (index, arrival) in &self.known {
+                if *arrival == JUST_ADDED {
+                    seen.entry(*index).or_insert(JUST_ADDED);
+                }
+            }
+        }
+        self.known = seen;
         true
+    }
+
+    /// An add answered `index`.
+    fn added(&mut self, index: u32) {
+        learn_add(&mut self.known, index);
+        self.removed.remove(&index);
+        self.changed = Some(Instant::now());
+    }
+
+    /// The display at `index` was removed.
+    fn gone(&mut self, index: u32) {
+        self.known.remove(&index);
+        self.removed.insert(index, Instant::now());
+        self.changed = Some(Instant::now());
+        if self.fallback == Some(index) {
+            self.fallback = None;
+        }
     }
 
     /// The displays to bring back: every one but the fallback.
@@ -783,6 +850,15 @@ fn plan_plug(
     } else {
         Plug::Done
     }
+}
+
+/// What an add that answered `index` shows: the driver gives the lowest
+/// free index, so every index below it is taken, by anyone's displays.
+fn learn_add(known: &mut BTreeMap<u32, u64>, index: u32) {
+    for taken in 0..index {
+        known.entry(taken).or_insert(0);
+    }
+    known.insert(index, JUST_ADDED);
 }
 
 /// What the fallback does next.
@@ -837,25 +913,23 @@ fn list<'a>(indices: impl IntoIterator<Item = &'a u32>) -> String {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use super::{Fallback, JUST_ADDED, Plug, newest, plan_fallback, plan_plug};
+    use super::{Fallback, JUST_ADDED, Plug, learn_add, newest, plan_fallback, plan_plug};
 
-    /// The driver's add: the lowest free index.
-    fn add(present: &mut BTreeMap<u32, u64>) -> u32 {
-        let index = (0..).find(|index| !present.contains_key(index)).unwrap();
-        present.insert(index, JUST_ADDED);
-        index
-    }
-
-    /// Run plugging to its end, as the worker does; the adds and removes made.
-    fn plug(target: &[u32], present: &[u32]) -> (Vec<String>, BTreeSet<u32>) {
+    /// Run plugging to its end as the worker does, against a driver that
+    /// holds `driver` while the worker believes `known`: the adds and
+    /// removes made, and what the driver holds after.
+    fn plug_against(target: &[u32], driver: &[u32], known: &[u32]) -> (Vec<String>, BTreeSet<u32>) {
         let target: BTreeSet<u32> = target.iter().copied().collect();
-        let mut present: BTreeMap<u32, u64> = present.iter().map(|index| (*index, 1)).collect();
+        let mut driver: BTreeSet<u32> = driver.iter().copied().collect();
+        let mut known: BTreeMap<u32, u64> = known.iter().map(|index| (*index, 1)).collect();
         let mut fillers = BTreeSet::new();
         let mut steps = Vec::new();
-        loop {
-            match plan_plug(&target, &present, &fillers) {
+        for _ in 0..40 {
+            match plan_plug(&target, &known, &fillers) {
                 Plug::Add => {
-                    let index = add(&mut present);
+                    let index = (0..).find(|index| !driver.contains(index)).unwrap();
+                    driver.insert(index);
+                    learn_add(&mut known, index);
                     if !target.contains(&index) {
                         fillers.insert(index);
                     }
@@ -863,12 +937,31 @@ mod tests {
                 }
                 Plug::Remove(index) => {
                     fillers.remove(&index);
-                    present.remove(&index);
+                    driver.remove(&index);
+                    known.remove(&index);
                     steps.push(format!("-{index}"));
                 }
-                Plug::Done => return (steps, present.into_keys().collect()),
+                Plug::Done => return (steps, driver),
             }
         }
+        panic!("plugging never ended: {steps:?}");
+    }
+
+    fn plug(target: &[u32], present: &[u32]) -> (Vec<String>, BTreeSet<u32>) {
+        plug_against(target, present, present)
+    }
+
+    /// A remove lost across a sleep left display 0 while the worker took it
+    /// for gone: the first add answers 1, which shows 0 is there.
+    #[test]
+    fn learns_from_each_add_what_is_taken() {
+        let (steps, driver) = plug_against(&[0, 1, 2], &[0], &[]);
+        assert_eq!(steps, ["+1", "+2"]);
+        assert_eq!(driver, [0, 1, 2].into_iter().collect());
+        // And the other way: one it took for there is free.
+        let (steps, driver) = plug_against(&[0, 1], &[], &[0]);
+        assert_eq!(steps, ["+0", "+1"]);
+        assert_eq!(driver, [0, 1].into_iter().collect());
     }
 
     #[test]
