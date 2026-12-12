@@ -12,6 +12,8 @@ pub mod display;
 #[cfg(windows)]
 pub mod keeper;
 #[cfg(windows)]
+pub mod logfile;
+#[cfg(windows)]
 pub mod parsec;
 #[cfg(windows)]
 pub mod pnp;

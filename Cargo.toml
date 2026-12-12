@@ -14,6 +14,7 @@ publish = false
 parsec-vdd = { path = "crates/parsec-vdd" }
 vdd-core = { path = "crates/core" }
 vdd-lowlat = { path = "crates/lowlat" }
+log = "0.4"
 windows = "0.62"
 windows-sys = "0.61"
 # lowlat-idd's own controller and brand, pinned together:

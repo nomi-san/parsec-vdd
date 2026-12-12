@@ -10,6 +10,7 @@ publish.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 parsec-vdd.workspace = true
+log.workspace = true
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Devices_DeviceAndDriverInstallation",
@@ -18,6 +19,7 @@ windows-sys = { workspace = true, features = [
     "Win32_Security",
     "Win32_System_EventLog",
     "Win32_System_Power",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }
 windows = { workspace = true, features = [
