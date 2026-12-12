@@ -48,6 +48,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 name = "vdd-core"
 version = "2.0.0-dev"
 dependencies = [
+ "parsec-vdd",
  "windows",
  "windows-sys",
 ]
