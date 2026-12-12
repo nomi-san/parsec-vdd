@@ -16,6 +16,8 @@ windows-sys = { workspace = true, features = [
     "Win32_Devices_Properties",
     "Win32_Graphics_Gdi",
     "Win32_Security",
+    "Win32_System_EventLog",
+    "Win32_System_Power",
     "Win32_System_Threading",
 ] }
 windows = { workspace = true, features = [

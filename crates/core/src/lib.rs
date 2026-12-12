@@ -16,6 +16,8 @@ pub mod parsec;
 #[cfg(windows)]
 pub mod pnp;
 #[cfg(windows)]
+pub mod standby;
+#[cfg(windows)]
 mod wide;
 
 pub use driver::{
