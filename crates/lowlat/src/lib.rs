@@ -169,6 +169,39 @@ pub fn gpus() -> Vec<GpuName> {
         .collect()
 }
 
+/// A display bound to a handle of its own: it goes when the handle does,
+/// the program that holds it ending or crashing included, and never comes
+/// back by itself when the driver starts.
+pub struct Bound {
+    controller: Controller,
+    slot: u8,
+}
+
+impl Bound {
+    /// Plug a display at [`ADD_MODE`].
+    pub fn plug() -> Result<Self, Error> {
+        let mut controller = open()?;
+        let mode = lowlat_vdd_ctl::Mode::new(ADD_MODE.width, ADD_MODE.height, ADD_MODE.hz);
+        let monitor = controller
+            .plug(mode, Lifetime::Bound, false, None)
+            .map_err(refused)?;
+        Ok(Self {
+            controller,
+            slot: monitor.slot,
+        })
+    }
+
+    /// Its slot, the index `vdd` and the app show it by.
+    pub fn slot(&self) -> u32 {
+        u32::from(self.slot)
+    }
+
+    /// Unplug it now, rather than when it's dropped.
+    pub fn unplug(mut self) -> Result<(), Error> {
+        self.controller.unplug(self.slot).map_err(refused)
+    }
+}
+
 /// lowlat-idd.
 #[derive(Debug, Clone)]
 pub struct Lowlat {
