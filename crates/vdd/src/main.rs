@@ -1,0 +1,343 @@
+//! `vdd`, ParsecDisplay's command line: v1's commands and short flags, for
+//! Parsec VDD and lowlat-idd, with `--driver` to pick the driver.
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    std::process::exit(cli::run(args));
+}
+
+#[cfg(not(windows))]
+mod cli {
+    pub fn run(_: Vec<String>) -> i32 {
+        println!("vdd runs on Windows only for now.");
+        1
+    }
+}
+
+#[cfg(windows)]
+mod cli {
+    use std::time::Duration;
+
+    use vdd_core::gpu::{self, vendor};
+    use vdd_core::{DeviceState, Driver, DriverKind, Error, GpuTarget, ModeChange, settings};
+
+    const HELP: &str = "\
+vdd [--driver parsec|lowlat] command [args...]
+    -a|add           - Add a virtual display
+    -r|remove        - Remove the last added virtual display
+            X        - Remove the virtual display at index X (number)
+            all      - Remove all the added virtual displays
+    -l|list          - Show all the added virtual displays and specs
+    -s|set  X WxH    - Set resolution for a virtual display
+                        where X is index number, WxH is size, e.g 1920x1080
+            X @R     - Set only the refresh rate R, e.g @60, @120 (hz)
+                        on Powershell, you should replace '@' with 'r'
+            X WxH@R  - Set full display mode as above, e.g 1920x1080@144
+    -g|gpu           - List the GPUs, marking the one rendering the virtual displays
+            X        - Render the virtual displays on GPU X (number from the list)
+            nvidia   - Render them on the first NVIDIA GPU, likewise amd and intel
+            auto     - lowlat-idd only: let the driver pick; igpu for the power-saving one
+    -v|version       - Query driver version and status
+    -h|help          - Show this help
+    --driver NAME    - The driver to use: parsec (Parsec VDD) or lowlat (lowlat-idd);
+                        without it, the preferred one";
+
+    pub fn run(mut args: Vec<String>) -> i32 {
+        let result =
+            take_driver(&mut args).and_then(|driver| match args.first().map(String::as_str) {
+                None | Some("-h" | "help") => {
+                    println!("{HELP}");
+                    Ok(0)
+                }
+                Some("-a" | "add") => add(driver),
+                Some("-r" | "remove") => remove(driver, &args),
+                Some("-l" | "list") => list(driver),
+                Some("-s" | "set") => set(driver, &args),
+                Some("-g" | "gpu") => set_gpu(driver, &args),
+                Some("-v" | "version") => version(driver),
+                Some(other) => {
+                    println!("Invalid command '{other}'");
+                    println!("{HELP}");
+                    Ok(0)
+                }
+            });
+        result.unwrap_or_else(|message| {
+            println!("Error: {message}");
+            -1
+        })
+    }
+
+    /// Take `--driver NAME` or `--driver=NAME` from anywhere in `args`.
+    fn take_driver(args: &mut Vec<String>) -> Result<Option<DriverKind>, String> {
+        let Some(at) = args
+            .iter()
+            .position(|arg| arg == "--driver" || arg.starts_with("--driver="))
+        else {
+            return Ok(None);
+        };
+        let flag = args.remove(at);
+        let name = match flag.strip_prefix("--driver=") {
+            Some(name) => name.to_string(),
+            None if at < args.len() => args.remove(at),
+            None => return Err("Missing driver name: use parsec or lowlat.".into()),
+        };
+        DriverKind::parse(&name)
+            .map(Some)
+            .ok_or_else(|| format!("Invalid driver '{name}': use parsec or lowlat."))
+    }
+
+    fn driver(kind: DriverKind) -> Box<dyn Driver> {
+        match kind {
+            DriverKind::Parsec => Box::new(vdd_core::parsec::Parsec),
+            DriverKind::Lowlat => Box::new(vdd_lowlat::Lowlat::new()),
+        }
+    }
+
+    fn installed(kind: DriverKind) -> bool {
+        driver(kind).status().state != DeviceState::NotInstalled
+    }
+
+    /// `--driver`, else the preferred driver, else the only one installed,
+    /// else Parsec VDD.
+    fn chosen(flag: Option<DriverKind>) -> Box<dyn Driver> {
+        let kind = flag.or_else(settings::preferred_driver).unwrap_or_else(|| {
+            if !installed(DriverKind::Parsec) && installed(DriverKind::Lowlat) {
+                DriverKind::Lowlat
+            } else {
+                DriverKind::Parsec
+            }
+        });
+        driver(kind)
+    }
+
+    fn text(error: Error) -> String {
+        error.to_string()
+    }
+
+    fn add(flag: Option<DriverKind>) -> Result<i32, String> {
+        let index = chosen(flag).add().map_err(text)?;
+        println!("Added a virtual display with index {index}.");
+        Ok(index as i32)
+    }
+
+    fn remove(flag: Option<DriverKind>, args: &[String]) -> Result<i32, String> {
+        let arg = args.get(1).map_or("", String::as_str);
+        let all = arg == "all" || arg == "*";
+        let index = if args.len() == 1 || all {
+            None
+        } else {
+            Some(
+                arg.parse::<u32>()
+                    .map_err(|_| format!("Invalid display index '{arg}'."))?,
+            )
+        };
+
+        let driver = chosen(flag);
+        let displays = driver.displays().map_err(text)?;
+        if displays.is_empty() {
+            println!("No {} display available.", driver.kind().name());
+            return Ok(0);
+        }
+
+        if all {
+            // Newest first, which keeps the layout Windows saved for the
+            // whole set. One failure does not strand the rest.
+            let mut failed = 0;
+            for display in displays.iter().rev() {
+                if driver.remove(display.index).is_err() {
+                    failed += 1;
+                    println!(
+                        "Warning: failed to remove display at index {}.",
+                        display.index
+                    );
+                }
+            }
+            if failed > 0 {
+                println!(
+                    "Removed {}/{} displays.",
+                    displays.len() - failed,
+                    displays.len()
+                );
+                return Ok(1);
+            }
+            println!("Removed all added displays.");
+            return Ok(0);
+        }
+
+        let display = match index {
+            None => displays.last(),
+            Some(index) => displays.iter().find(|display| display.index == index),
+        };
+        let display = display.ok_or_else(|| text(Error::NotFound(index.unwrap_or_default())))?;
+        driver.remove(display.index).map_err(text)?;
+        println!("Removed display at index {}.", display.index);
+        Ok(0)
+    }
+
+    fn list(flag: Option<DriverKind>) -> Result<i32, String> {
+        let kinds: Vec<DriverKind> = match flag {
+            Some(kind) => vec![kind],
+            None => DriverKind::ALL
+                .into_iter()
+                .filter(|&kind| installed(kind))
+                .collect(),
+        };
+        let mut count = 0;
+        for kind in kinds {
+            let displays = match driver(kind).displays() {
+                Ok(displays) => displays,
+                Err(error) if flag.is_some() => return Err(text(error)),
+                Err(_) => continue,
+            };
+            for display in &displays {
+                println!("Index: {}", display.index);
+                println!("  - Driver: {}", kind.name());
+                println!("  - Device: {}", display.device_name);
+                println!("  - Number: {}", display.number);
+                println!("  - Name: {}", display.monitor_id);
+                match display.mode {
+                    Some(mode) if display.active => println!("  - Mode: {mode}"),
+                    _ => println!("  - Mode: (not on this desktop)"),
+                }
+                println!(
+                    "  - Orientation: {} ({} degrees)",
+                    display.orientation.name(),
+                    display.orientation.degrees()
+                );
+            }
+            count += displays.len();
+        }
+        if count == 0 {
+            println!("No virtual displays present.");
+        }
+        Ok(count as i32)
+    }
+
+    fn set(flag: Option<DriverKind>, args: &[String]) -> Result<i32, String> {
+        let arg_index = args.get(1).ok_or("Missing display index.")?;
+        if args.len() < 3 {
+            return Err("Missing resolution and/or refresh rate.".into());
+        }
+        let arg_mode = args[2..].join(" ");
+        let index: u32 = arg_index
+            .parse()
+            .map_err(|_| format!("Invalid display index '{arg_index}'."))?;
+
+        let driver = chosen(flag);
+        let displays = driver.displays().map_err(text)?;
+        if displays.is_empty() {
+            println!("No {} display available.", driver.kind().name());
+            return Ok(0);
+        }
+        let display = displays
+            .iter()
+            .find(|display| display.index == index)
+            .ok_or_else(|| text(Error::NotFound(index)))?;
+        let change = ModeChange::parse(&arg_mode).ok_or("Nothing to do, recheck your syntax.")?;
+        match driver.set_mode(display, change) {
+            Ok(()) => {
+                println!("Display index {index} is set to '{arg_mode}'.");
+                Ok(0)
+            }
+            Err(Error::ModeRefused) => Err(format!(
+                "Failed to set, display mode '{arg_mode}' is not supported."
+            )),
+            Err(error) => Err(text(error)),
+        }
+    }
+
+    fn set_gpu(flag: Option<DriverKind>, args: &[String]) -> Result<i32, String> {
+        let driver = chosen(flag);
+        let gpus = gpu::list(driver.monitor_id());
+
+        let Some(arg) = args.get(1) else {
+            for gpu in &gpus {
+                let mark = if gpu.renders {
+                    " - renders the virtual displays"
+                } else {
+                    ""
+                };
+                println!(
+                    "{}: {} ({:04X}:{:04X}){mark}",
+                    gpu.index, gpu.name, gpu.vendor_id, gpu.device_id
+                );
+            }
+            println!("{}", driver.saved_gpu());
+            return Ok(0);
+        };
+
+        let target = if let Ok(index) = arg.parse::<usize>() {
+            let gpu = gpus.iter().find(|gpu| gpu.index == index);
+            GpuTarget::Gpu(
+                gpu.cloned()
+                    .ok_or_else(|| format!("GPU {index} is not found."))?,
+            )
+        } else if let Some(maker) = vendor::named(arg) {
+            if !gpus.iter().any(|gpu| gpu.vendor_id == u32::from(maker)) {
+                let name = vendor::name(u32::from(maker)).unwrap_or_default();
+                return Err(format!("No {name} GPU is found."));
+            }
+            GpuTarget::Maker(maker)
+        } else if arg.eq_ignore_ascii_case("auto") {
+            GpuTarget::Auto
+        } else if arg.eq_ignore_ascii_case("igpu") {
+            GpuTarget::PowerSaving
+        } else {
+            return Err(format!("Invalid GPU '{arg}'."));
+        };
+
+        let applied = driver.set_gpu(&target, &gpus).map_err(text)?;
+        let lasting = if applied.saved {
+            "; the driver keeps this choice"
+        } else {
+            ", until the driver restarts"
+        };
+        let intended = match &target {
+            GpuTarget::Gpu(gpu) => Some(gpu),
+            GpuTarget::Maker(maker) => gpus.iter().find(|gpu| gpu.vendor_id == u32::from(*maker)),
+            GpuTarget::Auto | GpuTarget::PowerSaving => None,
+        };
+
+        if !gpus.iter().any(|gpu| gpu.renders) {
+            let name = intended.map_or("the GPU the driver picks", |gpu| gpu.name.as_str());
+            println!("Virtual displays will render on {name}{lasting}.");
+            return Ok(0);
+        }
+
+        // Windows takes the GPU as a preference: check where they went.
+        std::thread::sleep(Duration::from_millis(500));
+        let now = gpu::list(driver.monitor_id())
+            .into_iter()
+            .find(|gpu| gpu.renders);
+        if let (Some(now), Some(intended)) = (&now, intended) {
+            let moved = match &target {
+                GpuTarget::Maker(maker) => now.vendor_id == u32::from(*maker),
+                _ => now.luid == intended.luid,
+            };
+            if !moved {
+                return Err(format!(
+                    "Windows kept the virtual displays on {}.",
+                    now.name
+                ));
+            }
+        }
+        let name = now
+            .as_ref()
+            .or(intended)
+            .map_or("the GPU the driver picks", |gpu| gpu.name.as_str());
+        println!("Virtual displays render on {name} now{lasting}.");
+        Ok(0)
+    }
+
+    fn version(flag: Option<DriverKind>) -> Result<i32, String> {
+        let kinds = flag.map_or(DriverKind::ALL.to_vec(), |kind| vec![kind]);
+        for kind in kinds {
+            let driver = driver(kind);
+            let status = driver.status();
+            println!("{}", driver.adapter_name());
+            println!("- Status: {}", status.state);
+            println!("- Version: {}", status.version.as_deref().unwrap_or("0.0"));
+        }
+        Ok(chosen(flag).status().state as i32)
+    }
+}

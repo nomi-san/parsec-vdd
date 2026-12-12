@@ -283,6 +283,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
+name = "vdd"
+version = "2.0.0-dev"
+dependencies = [
+ "vdd-core",
+ "vdd-lowlat",
+]
+
+[[package]]
 name = "vdd-core"
 version = "2.0.0-dev"
 dependencies = [

@@ -1,0 +1,21 @@
+[package]
+name = "vdd"
+description = "ParsecDisplay's command line for Parsec VDD and lowlat-idd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "vdd"
+path = "src/main.rs"
+
+# The commands are Windows-only until the Linux backends arrive.
+[target.'cfg(windows)'.dependencies]
+vdd-core.workspace = true
+vdd-lowlat.workspace = true
+
+[lints]
+workspace = true

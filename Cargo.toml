@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 parsec-vdd = { path = "crates/parsec-vdd" }
 vdd-core = { path = "crates/core" }
+vdd-lowlat = { path = "crates/lowlat" }
 windows = "0.62"
 windows-sys = "0.61"
 # lowlat-idd's own controller and brand, pinned together:
