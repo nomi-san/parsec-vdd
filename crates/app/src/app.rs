@@ -50,6 +50,13 @@ pub enum UserEvent {
 }
 
 pub fn run() -> i32 {
+    #[cfg(debug_assertions)]
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if let Some(at) = args.iter().position(|arg| arg == "--snapshot") {
+            return crate::snapshot::run(&args[at + 1..]);
+        }
+    }
     let open = !std::env::args().any(|arg| arg == "-silent");
     let Some(instance) = instance::claim() else {
         return 0;
@@ -756,7 +763,7 @@ fn driver_info() -> String {
 
 /// What the page shows: both drivers' displays by their number, the
 /// preferred driver's label, and the drivers a display can be added on.
-fn model() -> Model {
+pub(crate) fn model() -> Model {
     let preferred = drivers::preferred();
     let mut model = Model::default();
     for kind in DriverKind::ALL {

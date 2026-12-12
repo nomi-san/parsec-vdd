@@ -358,7 +358,7 @@ fn centered(monitor: HMONITOR) -> Option<(i32, i32, i32, i32)> {
 /// Segoe UI from Windows' fonts, egui bundles none; and its semibold, for
 /// the tiles' numbers. In Chinese, Microsoft YaHei UI after them, as WPF
 /// fell back to it: 20 MB, so only then, and only while the window is open.
-fn system_fonts() -> egui::FontDefinitions {
+pub(crate) fn system_fonts() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::empty();
     let windows = std::env::var_os("WINDIR").unwrap_or_else(|| r"C:\Windows".into());
     let folder = std::path::Path::new(&windows).join("Fonts");

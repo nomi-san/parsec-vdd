@@ -30,6 +30,8 @@ mod menus;
 mod page;
 #[cfg(windows)]
 mod prefs;
+#[cfg(all(windows, debug_assertions))]
+mod snapshot;
 #[cfg(windows)]
 mod tray;
 #[cfg(windows)]
