@@ -5,17 +5,23 @@
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod assets;
+#[cfg(windows)]
 mod dialog;
 #[cfg(windows)]
 mod drivers;
 #[cfg(windows)]
 mod gfx;
 #[cfg(windows)]
+mod home;
+#[cfg(windows)]
 mod i18n;
 #[cfg(windows)]
 mod instance;
 #[cfg(windows)]
 mod keeping;
+#[cfg(windows)]
+mod menus;
 #[cfg(windows)]
 mod prefs;
 #[cfg(windows)]

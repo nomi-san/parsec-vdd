@@ -14,8 +14,10 @@ use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::WindowId;
 
+use crate::home::{self, Action, Model};
 use crate::i18n::{t, t1};
 use crate::keeping::{self, Keeping};
+use crate::menus::{self, Pick, Target};
 use crate::tray::{Item, Tray};
 use crate::view::View;
 use crate::{dialog, drivers, instance, prefs, update};
@@ -24,8 +26,12 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// How often the app asks whether the service runs.
 const SERVICE_CHECK: Duration = Duration::from_secs(5);
-/// How often the open window looks at the drivers again.
-const STATUS_CHECK: Duration = Duration::from_secs(2);
+/// How often the open window looks at the drivers again, besides when
+/// Windows says displays changed.
+const MODEL_CHECK: Duration = Duration::from_secs(2);
+/// How long a burst of display changes settles before the window looks.
+const SETTLE: Duration = Duration::from_millis(150);
+const REPOSITORY: &str = "https://github.com/nomi-san/parsec-vdd";
 
 #[derive(Debug)]
 pub enum UserEvent {
@@ -34,6 +40,8 @@ pub enum UserEvent {
     Tray(TrayIconEvent),
     Menu(MenuId),
     Update(Result<Option<String>, String>),
+    /// Windows says displays came, went or changed.
+    DisplaysChanged,
 }
 
 pub fn run() -> i32 {
@@ -77,12 +85,6 @@ pub fn run() -> i32 {
     0
 }
 
-/// What the window shows of the drivers.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct Status {
-    lines: Vec<String>,
-}
-
 struct App {
     proxy: EventLoopProxy<UserEvent>,
     open_at_start: bool,
@@ -90,8 +92,8 @@ struct App {
     view: Option<View>,
     keeping: Keeping,
     service_at: Instant,
-    status: Status,
-    status_at: Instant,
+    model: Model,
+    model_at: Instant,
     checking: bool,
 }
 
@@ -104,8 +106,8 @@ impl App {
             view: None,
             keeping: Keeping::default(),
             service_at: Instant::now(),
-            status: Status::default(),
-            status_at: Instant::now(),
+            model: Model::default(),
+            model_at: Instant::now(),
             checking: false,
         }
     }
@@ -119,10 +121,13 @@ impl App {
             view.focus();
             return;
         }
-        match View::new(event_loop) {
+        match View::new(event_loop, self.proxy.clone()) {
             Ok(view) => {
                 self.view = Some(view);
-                self.refresh_status();
+                self.model = model();
+                self.model_at = Instant::now() + MODEL_CHECK;
+                // The first frame shows the window.
+                self.redraw(event_loop);
             }
             Err(error) => {
                 warn!("Can't open the window ({error})");
@@ -131,15 +136,17 @@ impl App {
         }
     }
 
-    /// Look at the drivers again; redraw when it changed.
-    fn refresh_status(&mut self) {
-        self.status_at = Instant::now() + STATUS_CHECK;
-        let status = status(&self.keeping);
-        if status != self.status {
-            self.status = status;
-            if let Some(view) = &self.view {
-                view.request_redraw();
-            }
+    /// Look at the drivers again, while the window is open; redraw when
+    /// it changed.
+    fn refresh_model(&mut self) {
+        self.model_at = Instant::now() + MODEL_CHECK;
+        let Some(view) = &self.view else {
+            return;
+        };
+        let model = model();
+        if model != self.model {
+            self.model = model;
+            view.request_redraw();
         }
     }
 
@@ -147,13 +154,9 @@ impl App {
         match item {
             Item::Title => {
                 self.show(event_loop);
-                dialog::info(
-                    self.owner(),
-                    &format!("ParsecDisplay v{VERSION}"),
-                    &driver_info(),
-                );
+                self.driver_info();
             }
-            Item::Add => self.add_display(),
+            Item::Add => self.add_display(drivers::preferred()),
             Item::RemoveLast => self.remove_last_display(),
             Item::Startup => prefs::set_run_on_startup(!prefs::run_on_startup()),
             Item::Restore => toggle("restore", !Settings::load().restore),
@@ -165,14 +168,133 @@ impl App {
         if let Some(tray) = &self.tray {
             tray.refresh();
         }
-        self.refresh_status();
+        self.refresh_model();
     }
 
-    fn add_display(&mut self) {
-        let driver = drivers::driver(drivers::preferred());
+    /// What the page asked for.
+    fn on_action(&mut self, event_loop: &ActiveEventLoop, action: Action) {
+        match action {
+            Action::Close => self.view = None,
+            Action::Drag => {
+                if let Some(view) = &mut self.view {
+                    view.drag();
+                }
+            }
+            Action::Tile(at) => {
+                let Some(display) = self.model.displays.get(at) else {
+                    return;
+                };
+                match menus::tile(display) {
+                    Ok(menu) => self.show_menu(&menu),
+                    Err(error) => warn!("Can't make the display's menu ({error})"),
+                }
+            }
+            Action::DriverInfo => self.driver_info(),
+            Action::Repository => open(REPOSITORY),
+            Action::DisplaySettings => open("ms-settings:display"),
+            Action::Sync => self.refresh_model(),
+            Action::Add => self.act(event_loop, Item::Add),
+            Action::AddMenu => match menus::adders(&self.model.adders) {
+                Ok(menu) => self.show_menu(&menu),
+                Err(error) => warn!("Can't make the add menu ({error})"),
+            },
+            Action::Screen { forward } => {
+                if let Some(view) = &self.view {
+                    view.move_to_screen(forward);
+                }
+            }
+        }
+    }
+
+    fn show_menu(&self, menu: &tray_icon::menu::Menu) {
+        if let Some(hwnd) = self.owner() {
+            menus::show(menu, hwnd);
+        }
+    }
+
+    /// A pick in a tile's menu or the add button's.
+    fn pick(&mut self, pick: Pick) {
+        match pick {
+            Pick::Add(kind) => self.add_display(kind),
+            Pick::Remove(target) => self.remove_display(target),
+            Pick::Size(target, width, height) => {
+                if let Some(display) = find(target) {
+                    let sets = vdd_core::display::supported(&display.device_name);
+                    let current = display.mode.map_or(60, |mode| mode.hz);
+                    let hz = menus::rate_for(&sets, (width, height), current);
+                    changed(
+                        &display,
+                        vdd_core::display::change(
+                            &display.device_name,
+                            Some((width, height)),
+                            Some(hz),
+                            None,
+                            false,
+                        ),
+                    );
+                }
+            }
+            Pick::Rate(target, hz) => {
+                if let Some(display) = find(target) {
+                    changed(
+                        &display,
+                        vdd_core::display::change(
+                            &display.device_name,
+                            None,
+                            Some(hz),
+                            None,
+                            false,
+                        ),
+                    );
+                }
+            }
+            Pick::Turn(target, orientation) => {
+                if let Some(display) = find(target) {
+                    changed(
+                        &display,
+                        vdd_core::display::change(
+                            &display.device_name,
+                            None,
+                            None,
+                            Some(orientation),
+                            false,
+                        ),
+                    );
+                }
+            }
+            Pick::Primary(target) => {
+                if let Some(display) = find(target) {
+                    changed(
+                        &display,
+                        vdd_core::display::set_primary(&display.device_name),
+                    );
+                }
+            }
+        }
+        self.refresh_model();
+    }
+
+    fn driver_info(&self) {
+        dialog::info(
+            self.owner(),
+            &format!("ParsecDisplay v{VERSION}"),
+            &driver_info(),
+        );
+    }
+
+    fn add_display(&mut self, kind: DriverKind) {
+        let driver = drivers::driver(kind);
         match driver.add() {
             Ok(index) => info!("Added {} display {index}", driver.kind().name()),
             Err(error) => dialog::warn(self.owner(), &drivers::message(&*driver, &error, true)),
+        }
+    }
+
+    fn remove_display(&mut self, target: Target) {
+        let driver = drivers::driver(target.driver);
+        match driver.remove(target.index) {
+            Ok(()) => info!("Removed {} display {}", driver.kind().name(), target.index),
+            Err(error) => dialog::warn(self.owner(), &drivers::message(&*driver, &error, false)),
         }
     }
 
@@ -252,11 +374,11 @@ impl App {
             return;
         };
         let mut actions = Vec::new();
-        let status = &self.status;
-        view.draw(|ui| content(ui, status, &mut actions));
+        let model = &self.model;
+        view.draw(|ui, textures| home::show(ui, textures, model, &mut actions));
         self.view = Some(view);
-        for item in actions {
-            self.act(event_loop, item);
+        for action in actions {
+            self.on_action(event_loop, action);
         }
     }
 }
@@ -290,9 +412,14 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Menu(id) => {
                 if let Some(item) = Item::from_id(&id) {
                     self.act(event_loop, item);
+                } else if let Some(pick) = Pick::from_id(&id) {
+                    self.pick(pick);
                 }
             }
             UserEvent::Update(result) => self.update_checked(result),
+            UserEvent::DisplaysChanged => {
+                self.model_at = self.model_at.min(Instant::now() + SETTLE);
+            }
         }
     }
 
@@ -320,10 +447,10 @@ impl ApplicationHandler<UserEvent> for App {
         }
         let mut wake = self.service_at;
         if self.view.is_some() {
-            if now >= self.status_at {
-                self.refresh_status();
+            if now >= self.model_at {
+                self.refresh_model();
             }
-            wake = wake.min(self.status_at);
+            wake = wake.min(self.model_at);
         }
         if let Some(view) = &self.view
             && let Some(at) = view.repaint_at()
@@ -382,41 +509,47 @@ fn driver_info() -> String {
         .join("\n\n")
 }
 
-fn status(keeping: &Keeping) -> Status {
-    let mut lines = Vec::new();
+/// What the page shows: both drivers' displays by their number, the
+/// preferred driver's label, and the drivers a display can be added on.
+fn model() -> Model {
+    let preferred = drivers::preferred();
+    let mut model = Model::default();
     for kind in DriverKind::ALL {
         let driver = drivers::driver(kind);
         let status = driver.status();
-        let displays = driver.displays().map_or(0, |displays| displays.len());
-        lines.push(format!(
-            "{}: {} {}, {displays} display(s)",
-            kind.name(),
-            status.state,
-            status.version.unwrap_or_default()
-        ));
+        if status.state != vdd_core::DeviceState::NotInstalled {
+            model.adders.push(kind);
+        }
+        if let Ok(displays) = driver.displays() {
+            model.displays.extend(displays);
+        }
+        if kind == preferred {
+            let name = driver.adapter_name().trim_end_matches(" Adapter");
+            model.label = match status.version {
+                Some(version) => format!("{name} v{version}"),
+                None => name.to_string(),
+            };
+        }
     }
-    lines.push(if keeping::service_running() {
-        "Parsec VDD's displays are kept by the service.".into()
-    } else if keeping.is_keeping() {
-        "Parsec VDD's displays are kept by this app.".into()
-    } else {
-        "Nothing keeps Parsec VDD's displays.".into()
-    });
-    Status { lines }
+    // Numbered displays in their order, then any this desktop doesn't show.
+    model
+        .displays
+        .sort_by_key(|display| (display.number == 0, display.number));
+    model.adders.sort_by_key(|kind| *kind != preferred);
+    model
 }
 
-/// The window, until milestone 3's next step brings v1's look.
-fn content(ui: &mut egui::Ui, status: &Status, actions: &mut Vec<Item>) {
-    ui.heading(format!("ParsecDisplay v{VERSION}"));
-    for line in &status.lines {
-        ui.label(line);
+/// The display a menu was made for, as it is now.
+fn find(target: Target) -> Option<vdd_core::VirtualDisplay> {
+    drivers::driver(target.driver)
+        .displays()
+        .ok()?
+        .into_iter()
+        .find(|display| display.index == target.index && !display.device_name.is_empty())
+}
+
+fn changed(display: &vdd_core::VirtualDisplay, done: bool) {
+    if !done {
+        warn!("{} refused the change", display.device_name);
     }
-    ui.horizontal(|ui| {
-        if ui.button(t("t_add_display")).clicked() {
-            actions.push(Item::Add);
-        }
-        if ui.button(t("t_remove_last_display")).clicked() {
-            actions.push(Item::RemoveLast);
-        }
-    });
 }

@@ -1,0 +1,424 @@
+//! The window's page, as v1 drew it: the background, a tile for each
+//! display, the driver and repository links, and the buttons, each where
+//! v1's 800 x 450 layout put it.
+
+use std::sync::Arc;
+
+use egui::{
+    Color32, CursorIcon, FontFamily, FontId, Galley, Pos2, Rect, Response, Sense, Stroke,
+    StrokeKind, TextureId, Ui, Vec2, pos2, vec2,
+};
+use vdd_core::{DriverKind, VirtualDisplay};
+
+use crate::assets::Textures;
+use crate::i18n::t;
+
+/// The window's size, in v1's units.
+pub const SIZE: Vec2 = vec2(800.0, 450.0);
+
+/// A tile's box, its border 4 inside it.
+const TILE: Vec2 = vec2(180.0, 110.0);
+/// Where tiles wrap: v1's panel, 20 from each side and 52 from the bottom.
+const TILES: Rect = Rect::from_min_max(pos2(20.0, 0.0), pos2(780.0, 398.0));
+const CLOSE: Rect = Rect::from_min_max(pos2(752.0, 0.0), pos2(800.0, 30.0));
+/// The buttons' row, 25 from the right and the bottom.
+const BUTTONS_TOP: f32 = 389.0;
+const BUTTONS_BOTTOM: f32 = 425.0;
+/// The links' column, 25 from the left and 20 from the bottom.
+const LINKS_LEFT: f32 = 25.0;
+const LINKS_BOTTOM: f32 = 430.0;
+/// WPF's label padding, around each link's text.
+const PADDING: f32 = 5.0;
+
+const WHOLE: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+const LINK_HOVER: Color32 = Color32::from_rgb(0x66, 0xb3, 0xff);
+const HINT: Color32 = Color32::from_rgb(0xaa, 0xaa, 0xaa);
+
+pub const SEMIBOLD: &str = "semibold";
+
+/// White at one of WPF's 4-bit alphas: `#AFFF` is `white(0xA)`.
+const fn white(alpha: u8) -> Color32 {
+    let a = alpha * 0x11;
+    Color32::from_rgba_premultiplied(a, a, a, a)
+}
+
+/// What the page shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Model {
+    /// Both drivers' displays, by their number.
+    pub displays: Vec<VirtualDisplay>,
+    /// The preferred driver and its version, as v1's label read.
+    pub label: String,
+    /// The drivers a display can be added on, the preferred first.
+    pub adders: Vec<DriverKind>,
+}
+
+/// What a person did on the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Close,
+    /// Pressed on the background: the window follows the pointer.
+    Drag,
+    /// A tile, by its place in the model.
+    Tile(usize),
+    DriverInfo,
+    Repository,
+    DisplaySettings,
+    Sync,
+    Add,
+    /// The add button's menu of every installed driver.
+    AddMenu,
+    /// Shift and an arrow: the window goes to the next screen, or the one before.
+    Screen {
+        forward: bool,
+    },
+}
+
+pub fn show(ui: &mut Ui, textures: &Textures, model: &Model, actions: &mut Vec<Action>) {
+    let whole = Rect::from_min_size(Pos2::ZERO, SIZE);
+    // First, so everything after it is on top for the pointer.
+    let background = ui.interact(whole, ui.make_persistent_id("background"), Sense::drag());
+    if background.drag_started() {
+        actions.push(Action::Drag);
+    }
+    ui.painter()
+        .image(textures.background.id(), whole, WHOLE, Color32::WHITE);
+
+    if model.displays.is_empty() {
+        let hint = text(ui, t("t_hint_add_display_first"), 16.0, HINT);
+        // v1's label: 183 from the top, plus its padding.
+        let at = pos2((SIZE.x - hint.size().x) / 2.0, 183.0 + PADDING);
+        ui.painter().galley(at, hint, HINT);
+    }
+    let named = model
+        .displays
+        .iter()
+        .any(|display| display.driver != model.displays[0].driver);
+    for (at, (display, rect)) in model
+        .displays
+        .iter()
+        .zip(tile_rects(model.displays.len()))
+        .enumerate()
+    {
+        let response = tile(ui, rect, display, named, at);
+        if response.clicked() || response.secondary_clicked() {
+            actions.push(Action::Tile(at));
+        }
+    }
+
+    links(ui, textures, model, actions);
+    buttons(ui, textures, model, actions);
+
+    let close = ui.interact(CLOSE, ui.make_persistent_id("close"), Sense::click());
+    let fill = if close.is_pointer_button_down_on() {
+        white(8)
+    } else if close.hovered() {
+        white(4)
+    } else {
+        Color32::TRANSPARENT
+    };
+    let painter = ui.painter();
+    painter.rect_filled(CLOSE, 0.0, fill);
+    // v1's mark, a glyph 12 wide and 11 high, drawn as two strokes.
+    let (center, reach) = (pos2(775.75, 16.0), vec2(5.5, 5.0));
+    let stroke = Stroke::new(1.2, Color32::WHITE);
+    painter.line_segment([center - reach, center + reach], stroke);
+    let flipped = vec2(reach.x, -reach.y);
+    painter.line_segment([center - flipped, center + flipped], stroke);
+    if close.clicked() {
+        actions.push(Action::Close);
+    }
+
+    let screen = ui.input(|input| {
+        input.events.iter().find_map(|event| match event {
+            egui::Event::Key {
+                key,
+                pressed: true,
+                repeat: false,
+                modifiers,
+                ..
+            } if modifiers.shift => match key {
+                egui::Key::ArrowLeft => Some(false),
+                egui::Key::ArrowRight => Some(true),
+                _ => None,
+            },
+            _ => None,
+        })
+    });
+    if let Some(forward) = screen {
+        actions.push(Action::Screen { forward });
+    }
+}
+
+/// Where each of `count` tiles sits, as WPF's wrap panel put them: rows of
+/// as many as fit, the block centered, each row filled from its left.
+pub fn tile_rects(count: usize) -> Vec<Rect> {
+    let per_row = ((TILES.width() / TILE.x) as usize).max(1);
+    let columns = count.min(per_row);
+    let rows = count.div_ceil(per_row);
+    let left = TILES.left() + (TILES.width() - columns as f32 * TILE.x) / 2.0;
+    let top = (TILES.top() + (TILES.height() - rows as f32 * TILE.y) / 2.0).max(TILES.top());
+    (0..count)
+        .map(|at| {
+            let (row, column) = (at / per_row, at % per_row);
+            Rect::from_min_size(
+                pos2(left + column as f32 * TILE.x, top + row as f32 * TILE.y),
+                TILE,
+            )
+        })
+        .collect()
+}
+
+fn tile(ui: &Ui, rect: Rect, display: &VirtualDisplay, named: bool, at: usize) -> Response {
+    let response = ui.interact(rect, ui.make_persistent_id(("tile", at)), Sense::click());
+    let painter = ui.painter();
+    let border = rect.shrink(4.0);
+    let (fill, stroke) = if response.hovered() {
+        (white(3), white(0xA))
+    } else {
+        (white(1), white(8))
+    };
+    painter.rect(
+        border,
+        8.0,
+        fill,
+        Stroke::new(2.0, stroke),
+        StrokeKind::Inside,
+    );
+    let inner = border.shrink(2.0);
+
+    let number = match display.number {
+        0 => "?".to_string(),
+        number => number.to_string(),
+    };
+    let number = galley(
+        ui,
+        number,
+        FontId::new(24.0, FontFamily::Name(SEMIBOLD.into())),
+        Color32::WHITE,
+    );
+    // Centered above v1's bottom margin of 5; egui's line box sits 1.5
+    // lower than WPF's for this face.
+    let center = pos2(
+        inner.center().x,
+        (inner.top() + inner.bottom() - 5.0) / 2.0 - 1.5,
+    );
+    painter.galley(center - number.size() / 2.0, number, Color32::WHITE);
+
+    let mode = match (display.active, display.mode) {
+        (true, Some(mode)) => mode.to_string(),
+        (true, None) => String::new(),
+        (false, _) => "[offline]".to_string(),
+    };
+    let mode = text(ui, mode, 12.0, Color32::WHITE);
+    let at = pos2(
+        inner.center().x - mode.size().x / 2.0,
+        inner.bottom() - 8.0 - mode.size().y,
+    );
+    painter.galley(at, mode, Color32::WHITE);
+
+    // Top left: the driver when both drivers' tiles show, then how far the
+    // display is turned.
+    let mut corner = pos2(inner.left() + 8.0, inner.top() + 4.0);
+    if named {
+        let name = text(
+            ui,
+            format!("{} ", display.driver.name()),
+            12.0,
+            Color32::WHITE,
+        );
+        let width = name.size().x;
+        painter.galley(corner, name, Color32::WHITE);
+        corner.x += width;
+    }
+    let degrees = display.orientation.degrees();
+    if degrees != 0 {
+        let turned = text(ui, degrees.to_string(), 12.0, Color32::WHITE);
+        let right = corner.x + turned.size().x;
+        painter.galley(corner, turned, Color32::WHITE);
+        // The degree sign, drawn: a small ring by the digits' tops.
+        painter.circle_stroke(
+            pos2(right + 2.4, corner.y + 6.2),
+            1.6,
+            Stroke::new(1.0, Color32::WHITE),
+        );
+    }
+    if display.primary {
+        let primary = text(ui, "[P]", 12.0, Color32::WHITE);
+        let at = pos2(inner.right() - 8.0 - primary.size().x, inner.top() + 4.0);
+        painter.galley(at, primary, Color32::WHITE);
+    }
+    response
+}
+
+/// The driver's label and the repository's, bottom left, each after its icon.
+fn links(ui: &Ui, textures: &Textures, model: &Model, actions: &mut Vec<Action>) {
+    let rows = [
+        (
+            model.label.clone(),
+            textures.icon.id(),
+            vec2(18.0, 18.0),
+            Action::DriverInfo,
+        ),
+        (
+            "@github/parsec-vdd".to_string(),
+            textures.github.id(),
+            vec2(20.0, 20.0),
+            Action::Repository,
+        ),
+    ];
+    let galleys: Vec<_> = rows
+        .iter()
+        .map(|(label, ..)| text(ui, label.clone(), 14.0, Color32::WHITE))
+        .collect();
+    let heights: Vec<f32> = galleys
+        .iter()
+        .map(|galley| galley.size().y + 2.0 * PADDING)
+        .collect();
+    let mut top = LINKS_BOTTOM - heights.iter().sum::<f32>();
+    for ((label, icon, icon_size, action), (galley, height)) in
+        rows.into_iter().zip(galleys.into_iter().zip(heights))
+    {
+        let row = Rect::from_min_max(pos2(LINKS_LEFT, top), pos2(SIZE.x, top + height));
+        top += height;
+        // The icon's 20 wide box, the image centered in it.
+        let icon_rect = Rect::from_center_size(pos2(LINKS_LEFT + 10.0, row.center().y), icon_size);
+        ui.painter().image(icon, icon_rect, WHOLE, Color32::WHITE);
+        let text_left = LINKS_LEFT + 20.0 + 5.0;
+        let area = Rect::from_min_size(
+            pos2(text_left, row.top()),
+            vec2(galley.size().x + 2.0 * PADDING, height),
+        );
+        let response = ui
+            .interact(
+                area,
+                ui.make_persistent_id(("link", label.as_str())),
+                Sense::click(),
+            )
+            .on_hover_cursor(CursorIcon::PointingHand);
+        let color = if response.hovered() {
+            LINK_HOVER
+        } else {
+            Color32::WHITE
+        };
+        ui.painter().galley_with_override_text_color(
+            pos2(text_left + PADDING, row.top() + PADDING),
+            galley,
+            color,
+        );
+        if response.clicked() {
+            actions.push(action);
+        }
+    }
+}
+
+/// The buttons, bottom right: display settings, sync, custom and add.
+fn buttons(ui: &Ui, textures: &Textures, model: &Model, actions: &mut Vec<Action>) {
+    let place = |left: f32, width: f32| {
+        Rect::from_min_max(pos2(left, BUTTONS_TOP), pos2(left + width, BUTTONS_BOTTOM))
+    };
+    let settings = button(ui, place(426.0, 42.0), "settings", true);
+    picture(ui, settings.rect, textures.settings.id(), true);
+    if settings.clicked() {
+        actions.push(Action::DisplaySettings);
+    }
+    let sync = button(ui, place(478.0, 42.0), "sync", true);
+    picture(ui, sync.rect, textures.sync.id(), true);
+    if sync.clicked() {
+        actions.push(Action::Sync);
+    }
+    // The custom modes page comes with the drivers' settings pages.
+    let custom = button(ui, place(530.0, 100.0), "custom", false);
+    label(ui, custom.rect, t("t_custom"), false);
+    let add = button(ui, place(655.0, 120.0), "add", true);
+    label(ui, add.rect, t("t_add_display"), true);
+    if add.clicked() {
+        actions.push(Action::Add);
+    } else if add.secondary_clicked() && model.adders.len() > 1 {
+        actions.push(Action::AddMenu);
+    }
+}
+
+/// v1's button: a faint fill that brightens under the pointer and more when
+/// pressed, and half opacity when it's off.
+fn button(ui: &Ui, rect: Rect, id: &str, enabled: bool) -> Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let response = ui.interact(rect, ui.make_persistent_id(("button", id)), sense);
+    let fill = if !enabled {
+        white(1)
+    } else if response.is_pointer_button_down_on() {
+        white(4)
+    } else if response.hovered() {
+        white(2)
+    } else {
+        white(1)
+    };
+    let opacity = if enabled { 1.0 } else { 0.5 };
+    ui.painter().rect(
+        rect,
+        4.0,
+        fill.gamma_multiply(opacity),
+        Stroke::new(1.0, white(6).gamma_multiply(opacity)),
+        StrokeKind::Inside,
+    );
+    response
+}
+
+fn picture(ui: &Ui, rect: Rect, texture: TextureId, enabled: bool) {
+    let tint = if enabled {
+        Color32::WHITE
+    } else {
+        Color32::WHITE.gamma_multiply(0.5)
+    };
+    let at = Rect::from_center_size(rect.center(), vec2(24.0, 24.0));
+    ui.painter().image(texture, at, WHOLE, tint);
+}
+
+fn label(ui: &Ui, rect: Rect, words: String, enabled: bool) {
+    let color = if enabled {
+        Color32::WHITE
+    } else {
+        Color32::WHITE.gamma_multiply(0.5)
+    };
+    let galley = text(ui, words, 14.0, color);
+    ui.painter()
+        .galley(rect.center() - galley.size() / 2.0, galley, color);
+}
+
+fn text(ui: &Ui, words: impl Into<String>, size: f32, color: Color32) -> Arc<Galley> {
+    galley(ui, words.into(), FontId::proportional(size), color)
+}
+
+fn galley(ui: &Ui, words: String, font: FontId, color: Color32) -> Arc<Galley> {
+    ui.painter().layout_no_wrap(words, font, color)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lays_tiles_out_as_wpf_did() {
+        // One tile: centered both ways in v1's panel.
+        let one = tile_rects(1);
+        assert_eq!(one[0].min, pos2(310.0, 144.0));
+        // Four fill a row; a fifth starts the next row at the block's left.
+        let five = tile_rects(5);
+        assert_eq!(five[0].min, pos2(40.0, 89.0));
+        assert_eq!(five[3].min, pos2(580.0, 89.0));
+        assert_eq!(five[4].min, pos2(40.0, 199.0));
+        // Rows that don't fit start at the panel's top.
+        assert_eq!(tile_rects(16)[0].min.y, 0.0);
+        assert!(tile_rects(0).is_empty());
+    }
+
+    #[test]
+    fn reads_wpf_colors() {
+        assert_eq!(white(0xA), Color32::from_white_alpha(0xAA));
+        assert_eq!(white(1), Color32::from_white_alpha(0x11));
+    }
+}

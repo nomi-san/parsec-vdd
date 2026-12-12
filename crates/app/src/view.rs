@@ -1,41 +1,77 @@
 //! The window: made when opened and dropped, device and renderer with it,
 //! when closed. It draws only when egui asks.
+//!
+//! Like v1's, it has no frame of its own: the page draws its close mark,
+//! and dragging the page moves it.
 
 use std::time::Instant;
 
 use egui_directx11::Renderer;
-use winit::dpi::LogicalSize;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromPoint, MonitorFromWindow,
+};
+use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    DBT_DEVNODES_CHANGED, GetCursorPos, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
+    WM_DEVICECHANGE, WM_DISPLAYCHANGE,
+};
+use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::WindowEvent;
-use winit::event_loop::ActiveEventLoop;
-use winit::platform::windows::IconExtWindows;
+use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
+use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Icon, Window, WindowId};
 
+use crate::app::UserEvent;
+use crate::assets::Textures;
 use crate::gfx::Gfx;
+use crate::home::{SEMIBOLD, SIZE};
+
+/// The window subclass that hears display changes.
+const HOOK_ID: usize = 1;
 
 pub struct View {
     window: Window,
     state: egui_winit::State,
     gfx: Gfx,
     renderer: Renderer,
+    textures: Textures,
     /// When egui wants the next frame, if it does.
     repaint_at: Option<Instant>,
+    /// Shown once its first frame is drawn.
+    shown: bool,
+    /// Where the hook sends display changes; freed with the hook.
+    hook: *mut EventLoopProxy<UserEvent>,
 }
 
 impl View {
-    pub fn new(event_loop: &ActiveEventLoop) -> Result<Self, String> {
+    pub fn new(
+        event_loop: &ActiveEventLoop,
+        proxy: EventLoopProxy<UserEvent>,
+    ) -> Result<Self, String> {
+        let mut attributes = Window::default_attributes()
+            .with_title("ParsecDisplay")
+            .with_inner_size(LogicalSize::new(SIZE.x, SIZE.y))
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_visible(false)
+            .with_undecorated_shadow(true)
+            .with_window_icon(Icon::from_resource(1, None).ok());
+        // As v1's: centered on the screen under the pointer.
+        if let Some((x, y, ..)) = centered(cursor_monitor()) {
+            attributes = attributes.with_position(PhysicalPosition::new(x, y));
+        }
         let window = event_loop
-            .create_window(
-                Window::default_attributes()
-                    .with_title("ParsecDisplay")
-                    .with_inner_size(LogicalSize::new(800.0, 450.0))
-                    .with_window_icon(Icon::from_resource(1, None).ok()),
-            )
+            .create_window(attributes)
             .map_err(|error| error.to_string())?;
         let gfx = Gfx::new(windows::Win32::Foundation::HWND(hwnd(&window)))?;
         let renderer = Renderer::new(&gfx.device).map_err(|error| error.to_string())?;
         let ctx = egui::Context::default();
         ctx.set_fonts(system_fonts());
+        let textures = Textures::load(&ctx);
         let state = egui_winit::State::new(
             ctx,
             egui::ViewportId::ROOT,
@@ -44,13 +80,19 @@ impl View {
             None,
             Some(16384),
         );
-        window.request_redraw();
+        let hook = Box::into_raw(Box::new(proxy));
+        // SAFETY: a live window of this thread; `hook` lives until the hook
+        // is taken off, in `drop`.
+        unsafe { SetWindowSubclass(hwnd(&window), Some(on_message), HOOK_ID, hook as usize) };
         Ok(Self {
             window,
             state,
             gfx,
             renderer,
+            textures,
             repaint_at: None,
+            shown: false,
+            hook,
         })
     }
 
@@ -58,7 +100,7 @@ impl View {
         self.window.id()
     }
 
-    pub fn hwnd(&self) -> windows_sys::Win32::Foundation::HWND {
+    pub fn hwnd(&self) -> HWND {
         hwnd(&self.window)
     }
 
@@ -73,6 +115,62 @@ impl View {
 
     pub fn repaint_at(&self) -> Option<Instant> {
         self.repaint_at
+    }
+
+    /// Move the window with the pointer, the left button held.
+    pub fn drag(&mut self) {
+        let _ = self.window.drag_window();
+        // The move takes the button's release: egui hears it here instead,
+        // or it would think the button still held.
+        let at = self
+            .state
+            .egui_ctx()
+            .input(|input| input.pointer.latest_pos());
+        if let Some(pos) = at {
+            self.state
+                .egui_input_mut()
+                .events
+                .push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                });
+        }
+    }
+
+    /// Center the window on the next screen, or the one before, as v1's
+    /// Shift and arrow keys did.
+    pub fn move_to_screen(&self, forward: bool) {
+        let monitors = monitors();
+        // SAFETY: a live window.
+        let here = unsafe { MonitorFromWindow(self.hwnd(), MONITOR_DEFAULTTONEAREST) };
+        let Some(at) = monitors.iter().position(|monitor| *monitor == here) else {
+            return;
+        };
+        let count = monitors.len();
+        let next = if forward {
+            (at + 1) % count
+        } else {
+            (at + count - 1) % count
+        };
+        if next == at {
+            return;
+        }
+        if let Some((x, y, width, height)) = centered(monitors[next]) {
+            // SAFETY: a live window.
+            unsafe {
+                SetWindowPos(
+                    self.hwnd(),
+                    std::ptr::null_mut(),
+                    x,
+                    y,
+                    width,
+                    height,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                )
+            };
+        }
     }
 
     /// A window event other than a redraw; true when the window is to close.
@@ -91,11 +189,12 @@ impl View {
         false
     }
 
-    /// Draw a frame of `ui`.
-    pub fn draw(&mut self, ui: impl FnMut(&mut egui::Ui)) {
+    /// Draw a frame of `ui`; the first one shows the window.
+    pub fn draw(&mut self, mut ui: impl FnMut(&mut egui::Ui, &Textures)) {
         let input = self.state.take_egui_input(&self.window);
         let ctx = self.state.egui_ctx().clone();
-        let output = ctx.run_ui(input, ui);
+        let textures = &self.textures;
+        let output = ctx.run_ui(input, |root| ui(root, textures));
         let (output, platform, viewports) = egui_directx11::split_output(output);
         self.state.handle_platform_output(&self.window, platform);
         self.repaint_at = viewports
@@ -104,7 +203,7 @@ impl View {
         let Some(target) = self.gfx.target().cloned() else {
             return;
         };
-        self.gfx.clear([0.08, 0.08, 0.1, 1.0]);
+        self.gfx.clear([0.0, 0.0, 0.0, 1.0]);
         if let Err(error) = self
             .renderer
             .render(&self.gfx.context, &target, &ctx, output)
@@ -112,29 +211,145 @@ impl View {
             log::warn!("Drawing failed ({error})");
         }
         self.gfx.present();
+        if !self.shown {
+            self.shown = true;
+            self.window.set_visible(true);
+            self.window.focus_window();
+        }
     }
 }
 
-fn hwnd(window: &Window) -> windows_sys::Win32::Foundation::HWND {
+impl Drop for View {
+    fn drop(&mut self) {
+        // SAFETY: the window is still alive: its fields drop after this.
+        unsafe { RemoveWindowSubclass(self.hwnd(), Some(on_message), HOOK_ID) };
+        // SAFETY: made by `Box::into_raw` in `new`, and the hook that used
+        // it is off.
+        drop(unsafe { Box::from_raw(self.hook) });
+    }
+}
+
+/// Tell the app when displays come, go or change, as v1 heard it.
+unsafe extern "system" fn on_message(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _: usize,
+    data: usize,
+) -> LRESULT {
+    if message == WM_DISPLAYCHANGE
+        || (message == WM_DEVICECHANGE && wparam == DBT_DEVNODES_CHANGED as usize)
+    {
+        // SAFETY: the proxy `View::new` gave the hook, alive while it's on.
+        let proxy = unsafe { &*(data as *const EventLoopProxy<UserEvent>) };
+        let _ = proxy.send_event(UserEvent::DisplaysChanged);
+    }
+    // SAFETY: passing the message on, as a subclass must.
+    unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+}
+
+fn hwnd(window: &Window) -> HWND {
     match window.window_handle().map(|handle| handle.as_raw()) {
         Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get() as _,
         _ => std::ptr::null_mut(),
     }
 }
 
-/// Segoe UI from Windows' fonts: egui bundles none.
+fn cursor_monitor() -> HMONITOR {
+    let mut point = POINT { x: 0, y: 0 };
+    // SAFETY: `point` takes the answer.
+    unsafe {
+        GetCursorPos(&mut point);
+        MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST)
+    }
+}
+
+/// The screens, in the order Windows lists them.
+fn monitors() -> Vec<HMONITOR> {
+    unsafe extern "system" fn each(monitor: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> i32 {
+        // SAFETY: the list `monitors` passed, alive for the call.
+        unsafe { (*(data as *mut Vec<HMONITOR>)).push(monitor) };
+        1
+    }
+    let mut list: Vec<HMONITOR> = Vec::new();
+    // SAFETY: `each` only adds to `list`, which outlives the call.
+    unsafe {
+        EnumDisplayMonitors(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            Some(each),
+            &mut list as *mut _ as LPARAM,
+        )
+    };
+    list
+}
+
+/// The window's place and size, in pixels, centered in a screen's work
+/// area at the screen's scale.
+fn centered(monitor: HMONITOR) -> Option<(i32, i32, i32, i32)> {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        rcMonitor: RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        },
+        rcWork: RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        },
+        dwFlags: 0,
+    };
+    let (mut dpi_x, mut dpi_y) = (96, 96);
+    // SAFETY: `info` has its size set; the DPIs take the answer.
+    unsafe {
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
+            return None;
+        }
+        GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
+    }
+    let scale = dpi_x as f32 / 96.0;
+    let (width, height) = (
+        (SIZE.x * scale).round() as i32,
+        (SIZE.y * scale).round() as i32,
+    );
+    let work = info.rcWork;
+    Some((
+        work.left + (work.right - work.left - width) / 2,
+        work.top + (work.bottom - work.top - height) / 2,
+        width,
+        height,
+    ))
+}
+
+/// Segoe UI from Windows' fonts, egui bundles none; and its semibold, for
+/// the tiles' numbers.
 fn system_fonts() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::empty();
     let windows = std::env::var_os("WINDIR").unwrap_or_else(|| r"C:\Windows".into());
-    let path = std::path::Path::new(&windows).join(r"Fonts\segoeui.ttf");
-    if let Ok(bytes) = std::fs::read(path) {
+    let folder = std::path::Path::new(&windows).join("Fonts");
+    let mut load = |name: &str, file: &str| {
+        let bytes = std::fs::read(folder.join(file)).ok()?;
         fonts.font_data.insert(
-            "Segoe UI".into(),
+            name.into(),
             std::sync::Arc::new(egui::FontData::from_owned(bytes)),
         );
-        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-            fonts.families.insert(family, vec!["Segoe UI".into()]);
-        }
+        Some(name.to_string())
+    };
+    let regular: Vec<String> = load("Segoe UI", "segoeui.ttf").into_iter().collect();
+    let semibold: Vec<String> = load("Segoe UI Semibold", "seguisb.ttf")
+        .into_iter()
+        .chain(regular.iter().cloned())
+        .collect();
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        fonts.families.insert(family, regular.clone());
     }
+    fonts
+        .families
+        .insert(egui::FontFamily::Name(SEMIBOLD.into()), semibold);
     fonts
 }

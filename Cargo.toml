@@ -21,6 +21,7 @@ winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 egui-directx11 = { path = "crates/egui-directx11" }
 tray-icon = { version = "0.28", default-features = false }
 embed-resource = "3"
+png = "0.18"
 windows = "0.62"
 windows-sys = "0.61"
 # lowlat-idd's own controller and brand, pinned together:

@@ -1326,6 +1326,7 @@ dependencies = [
  "egui-winit",
  "embed-resource",
  "log",
+ "png",
  "tray-icon",
  "vdd-core",
  "vdd-lowlat",
