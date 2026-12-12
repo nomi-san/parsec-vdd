@@ -11,6 +11,8 @@ mod dialog;
 #[cfg(windows)]
 mod drivers;
 #[cfg(windows)]
+mod elevate;
+#[cfg(windows)]
 mod gfx;
 #[cfg(windows)]
 mod home;
@@ -22,6 +24,8 @@ mod instance;
 mod keeping;
 #[cfg(windows)]
 mod menus;
+#[cfg(windows)]
+mod page;
 #[cfg(windows)]
 mod prefs;
 #[cfg(windows)]

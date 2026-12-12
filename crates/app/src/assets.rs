@@ -3,6 +3,7 @@
 use egui::{ColorImage, Context, TextureHandle, TextureOptions};
 
 pub struct Textures {
+    pub admin: TextureHandle,
     pub background: TextureHandle,
     pub icon: TextureHandle,
     pub github: TextureHandle,
@@ -16,6 +17,7 @@ impl Textures {
             ctx.load_texture(name, decode(bytes), TextureOptions::LINEAR)
         };
         Self {
+            admin: load("admin", include_bytes!("../assets/admin.png")),
             background: load("background", include_bytes!("../assets/background.png")),
             icon: load("icon", include_bytes!("../assets/icon.png")),
             github: load("github", include_bytes!("../assets/github.png")),
@@ -63,6 +65,7 @@ mod tests {
     #[test]
     fn decodes_every_image() {
         for (bytes, size) in [
+            (&include_bytes!("../assets/admin.png")[..], [16, 16]),
             (&include_bytes!("../assets/background.png")[..], [1120, 630]),
             (&include_bytes!("../assets/icon.png")[..], [32, 32]),
             (&include_bytes!("../assets/github.png")[..], [24, 24]),

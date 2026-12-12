@@ -1,0 +1,667 @@
+//! The settings page, over the home page as v1's custom page was: Parsec
+//! VDD's five custom modes and parent GPU, laid out as v1's, and lowlat-idd's
+//! custom modes, GPU, pointer and EDID, each on its tab when both drivers
+//! are installed.
+
+use egui::{
+    Align2, Color32, CursorIcon, FontFamily, FontId, Pos2, Rect, Response, Sense, Stroke,
+    StrokeKind, TextEdit, Ui, pos2, vec2,
+};
+use vdd_core::parsec::{self, CustomMode};
+use vdd_core::{DriverKind, Mode};
+use vdd_lowlat::{GpuName, GpuSetting};
+
+use crate::assets::Textures;
+use crate::home::{self, SIZE};
+use crate::i18n::t;
+
+/// v1's `#C222`, over the home page.
+const SCRIM: Color32 = Color32::from_rgba_premultiplied(27, 27, 27, 204);
+/// WPF's text box border, and under the pointer, and with the keyboard.
+const BOX: Color32 = Color32::from_rgb(0xab, 0xad, 0xb3);
+const BOX_HOVER: Color32 = Color32::from_rgb(0x7e, 0xb4, 0xea);
+const BOX_FOCUS: Color32 = Color32::from_rgb(0x56, 0x9d, 0xe5);
+/// A combo box's fill, dark and nearly opaque: the home page's links lie
+/// under the parent GPU's, as under v1's.
+const COMBO_FILL: Color32 = Color32::from_rgba_premultiplied(27, 27, 27, 235);
+const COMBO_HOVER: Color32 = Color32::from_rgba_premultiplied(44, 44, 44, 235);
+const LABEL: Color32 = Color32::from_rgb(0xdd, 0xdd, 0xdd);
+const DIM: Color32 = Color32::from_rgb(0xaa, 0xaa, 0xaa);
+
+/// A slot row as v1 laid it out: the label, width, `x`, height, `@`, rate
+/// and `Hz`, by their left edges from the row's.
+const ROW_WIDTH: f32 = 334.0;
+const ROW_PITCH: f32 = 31.0;
+const BOX_HEIGHT: f32 = 26.0;
+/// The digits a field takes.
+const DIGITS: usize = 5;
+
+/// A slot's three fields, as typed.
+pub type Slot = [String; 3];
+
+/// Parsec VDD's settings, as v1's page held them.
+#[derive(Debug, Clone)]
+pub struct ParsecForm {
+    slots: [Slot; parsec::MAX_CUSTOM_MODES],
+    /// The parent GPU's vendor; none for Auto.
+    pub parent: Option<u32>,
+    saved_modes: Vec<CustomMode>,
+    saved_parent: Option<u32>,
+}
+
+impl ParsecForm {
+    pub fn load() -> Self {
+        let saved_modes = parsec::custom_modes();
+        let mut slots: [Slot; parsec::MAX_CUSTOM_MODES] = Default::default();
+        for (slot, mode) in slots.iter_mut().zip(&saved_modes) {
+            *slot = [
+                mode.width.to_string(),
+                mode.height.to_string(),
+                mode.hz.to_string(),
+            ];
+        }
+        let saved_parent = parsec::parent_gpu_vendor();
+        Self {
+            slots,
+            parent: saved_parent,
+            saved_modes,
+            saved_parent,
+        }
+    }
+
+    /// The words for `vdd` that save what changed; none when nothing did.
+    /// An error names the slot, from 1, that holds a mode out of bounds.
+    pub fn changes(&self) -> Result<Option<Vec<String>>, usize> {
+        let modes = slot_modes(&self.slots)?;
+        let modes: Vec<CustomMode> = modes
+            .into_iter()
+            .map(|mode| CustomMode {
+                width: mode.width,
+                height: mode.height,
+                hz: mode.hz,
+            })
+            .collect();
+        let mut words = vec!["custom".to_string()];
+        if modes != self.saved_modes {
+            if modes.is_empty() {
+                words.push("clear".into());
+            }
+            words.extend(
+                modes
+                    .iter()
+                    .map(|mode| format!("{}x{}@{}", mode.width, mode.height, mode.hz)),
+            );
+        }
+        if self.parent != self.saved_parent {
+            words.push("--parent".into());
+            words.push(parent_word(self.parent).into());
+        }
+        Ok((words.len() > 1).then_some(words))
+    }
+}
+
+/// lowlat-idd's settings.
+#[derive(Debug, Clone)]
+pub struct LowlatForm {
+    slots: [Slot; vdd_lowlat::MAX_CUSTOM_MODES],
+    pub gpu: GpuSetting,
+    pub gpus: Vec<GpuName>,
+    pub pointer_drawn: bool,
+    /// A dumped EDID; the driver's own when none.
+    pub edid: Option<Vec<u8>>,
+    /// The file it came from, when loaded on this page.
+    pub edid_file: Option<String>,
+    saved: vdd_lowlat::Settings,
+    /// Why the settings couldn't be read, if they couldn't.
+    pub unreadable: Option<String>,
+}
+
+impl LowlatForm {
+    pub fn load() -> Self {
+        let (saved, unreadable) = match vdd_lowlat::settings() {
+            Ok(settings) => (settings, None),
+            Err(error) => (vdd_lowlat::Settings::default(), Some(error.to_string())),
+        };
+        let mut slots: [Slot; vdd_lowlat::MAX_CUSTOM_MODES] = Default::default();
+        for (slot, mode) in slots.iter_mut().zip(&saved.modes) {
+            *slot = [
+                mode.width.to_string(),
+                mode.height.to_string(),
+                mode.hz.to_string(),
+            ];
+        }
+        Self {
+            slots,
+            gpu: saved.gpu,
+            gpus: vdd_lowlat::gpus(),
+            pointer_drawn: saved.pointer_drawn,
+            edid: saved.edid.clone(),
+            edid_file: None,
+            saved,
+            unreadable,
+        }
+    }
+
+    /// The settings to write; none when nothing changed. An error names the
+    /// slot, from 1, that holds a mode the driver won't take.
+    pub fn changes(&self) -> Result<Option<vdd_lowlat::Settings>, usize> {
+        let modes = slot_modes(&self.slots)?;
+        if let Some(at) = modes.iter().position(|mode| !vdd_lowlat::valid_mode(*mode)) {
+            // The slot it came from: modes skip only slots left unfilled.
+            let slot = self
+                .slots
+                .iter()
+                .enumerate()
+                .filter(|(_, slot)| slot_mode(slot).is_some())
+                .nth(at)
+                .map_or(at, |(slot, _)| slot);
+            return Err(slot + 1);
+        }
+        let wanted = vdd_lowlat::Settings {
+            modes,
+            gpu: self.gpu,
+            pointer_drawn: self.pointer_drawn,
+            edid: self.edid.clone(),
+        };
+        Ok((wanted != self.saved).then_some(wanted))
+    }
+
+    /// What the GPU field shows.
+    pub fn gpu_label(&self) -> String {
+        match self.gpu {
+            GpuSetting::Auto => t("t_gpu_auto"),
+            GpuSetting::PowerSaving => t("t_gpu_power_saving"),
+            GpuSetting::Maker(maker) => vdd_core::gpu::vendor::name(u32::from(maker))
+                .map_or_else(|| format!("{maker:04X}"), str::to_string),
+            GpuSetting::Exact { vendor, device } => self
+                .gpus
+                .iter()
+                .find(|gpu| gpu.vendor == vendor && gpu.device == device)
+                .map_or_else(
+                    || format!("{vendor:04X}:{device:04X}"),
+                    |gpu| gpu.name.clone(),
+                ),
+        }
+    }
+}
+
+/// The page.
+#[derive(Debug, Clone)]
+pub struct Page {
+    pub tab: DriverKind,
+    /// The installed drivers, each a tab; none or one shows no tabs.
+    pub tabs: Vec<DriverKind>,
+    pub preferred: DriverKind,
+    pub parsec: ParsecForm,
+    pub lowlat: LowlatForm,
+    /// Saving: Apply waits for it.
+    pub busy: bool,
+}
+
+/// What a person did on the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageAction {
+    Tab(DriverKind),
+    Prefer(DriverKind),
+    /// A combo's menu, under the combo: its bottom left, in points.
+    ParentMenu(Pos2),
+    GpuMenu(Pos2),
+    PointerMenu(Pos2),
+    LoadEdid,
+    ResetEdid,
+    Apply,
+}
+
+impl Page {
+    pub fn new(tabs: Vec<DriverKind>, preferred: DriverKind) -> Self {
+        let tab = if tabs.contains(&preferred) {
+            preferred
+        } else {
+            tabs.first().copied().unwrap_or(DriverKind::Parsec)
+        };
+        Self {
+            tab,
+            tabs,
+            preferred,
+            parsec: ParsecForm::load(),
+            lowlat: LowlatForm::load(),
+            busy: false,
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, textures: &Textures, actions: &mut Vec<PageAction>) {
+        let whole = Rect::from_min_size(Pos2::ZERO, SIZE);
+        ui.painter().rect_filled(whole, 0.0, SCRIM);
+        self.header(ui, actions);
+        match self.tab {
+            DriverKind::Parsec => self.parsec_tab(ui, actions),
+            DriverKind::Lowlat => self.lowlat_tab(ui, actions),
+        }
+        let apply = home::button(
+            ui,
+            Rect::from_min_max(pos2(655.0, 389.0), pos2(775.0, 425.0)),
+            "apply",
+            !self.busy,
+        );
+        let words = home::text(ui, t("t_apply"), 14.0, Color32::WHITE);
+        if self.tab == DriverKind::Parsec {
+            // v1's: the shield, then the word, as one group.
+            let shield = Rect::from_min_size(pos2(689.0, 399.0), vec2(16.0, 16.0));
+            ui.painter().image(
+                textures.admin.id(),
+                shield,
+                home::WHOLE,
+                opacity(!self.busy),
+            );
+            let at = pos2(711.0, apply.rect.center().y - words.size().y / 2.0);
+            ui.painter().galley(at, words, opacity(!self.busy));
+        } else {
+            ui.painter().galley(
+                apply.rect.center() - words.size() / 2.0,
+                words,
+                opacity(!self.busy),
+            );
+        }
+        if apply.clicked() {
+            actions.push(PageAction::Apply);
+        }
+    }
+
+    /// The tabs, or v1's title when there's one driver, and whether new
+    /// displays go on this tab's driver.
+    fn header(&self, ui: &Ui, actions: &mut Vec<PageAction>) {
+        if self.tabs.len() < 2 {
+            let title = home::text(ui, t("t_custom"), 12.0, Color32::WHITE);
+            ui.painter().galley(pos2(10.0, 10.0), title, Color32::WHITE);
+            return;
+        }
+        let mut left = 10.0;
+        for &kind in &self.tabs {
+            let name = home::text(ui, kind.name(), 12.0, Color32::WHITE);
+            let area = Rect::from_min_size(pos2(left - 4.0, 6.0), name.size() + vec2(8.0, 8.0));
+            let response = ui
+                .interact(
+                    area,
+                    ui.make_persistent_id(("tab", kind.id())),
+                    Sense::click_and_drag(),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand);
+            let color = if kind == self.tab || response.hovered() {
+                Color32::WHITE
+            } else {
+                DIM
+            };
+            let width = name.size().x;
+            ui.painter()
+                .galley_with_override_text_color(pos2(left, 10.0), name, color);
+            if kind == self.tab {
+                ui.painter().line_segment(
+                    [pos2(left, 29.0), pos2(left + width, 29.0)],
+                    Stroke::new(2.0, Color32::WHITE),
+                );
+            }
+            if response.clicked() && kind != self.tab {
+                actions.push(PageAction::Tab(kind));
+            }
+            left += width + 20.0;
+        }
+        // Whether this tab's driver takes new displays.
+        let checked = self.preferred == self.tab;
+        let words = home::text(ui, t("t_use_for_new_displays"), 12.0, LABEL);
+        let right = 740.0;
+        let text_left = right - words.size().x;
+        let check = Rect::from_min_size(pos2(text_left - 19.0, 11.0), vec2(13.0, 13.0));
+        let area = Rect::from_min_max(pos2(check.left() - 2.0, 6.0), pos2(right, 28.0));
+        let response = ui.interact(
+            area,
+            ui.make_persistent_id("prefer"),
+            if checked {
+                Sense::hover()
+            } else {
+                Sense::click_and_drag()
+            },
+        );
+        let border = if response.hovered() && !checked {
+            BOX_HOVER
+        } else {
+            BOX
+        };
+        ui.painter()
+            .rect_stroke(check, 0.0, Stroke::new(1.0, border), StrokeKind::Inside);
+        if checked {
+            let stroke = Stroke::new(1.6, Color32::WHITE);
+            ui.painter().line_segment(
+                [check.min + vec2(3.0, 6.5), check.min + vec2(5.5, 9.0)],
+                stroke,
+            );
+            ui.painter().line_segment(
+                [check.min + vec2(5.5, 9.0), check.min + vec2(10.0, 3.5)],
+                stroke,
+            );
+        }
+        let at = pos2(text_left, check.center().y - words.size().y / 2.0);
+        ui.painter().galley(at, words, LABEL);
+        if response.clicked() {
+            actions.push(PageAction::Prefer(self.tab));
+        }
+    }
+
+    /// v1's page: five slots, centered, and the parent GPU bottom left.
+    fn parsec_tab(&mut self, ui: &mut Ui, actions: &mut Vec<PageAction>) {
+        let left = (SIZE.x - ROW_WIDTH) / 2.0;
+        for (at, slot) in self.parsec.slots.iter_mut().enumerate() {
+            let top = 155.0 + at as f32 * ROW_PITCH;
+            slot_row(ui, pos2(left, top), at, slot, "parsec");
+        }
+        let label = galley_semibold(ui, &format!("{}:", t("t_parent_gpu")), 14.0);
+        let combo = Rect::from_min_size(pos2(111.0, 400.0), vec2(80.0, 25.0));
+        let at = pos2(26.0, combo.center().y - label.size().y / 2.0);
+        ui.painter().galley(at, label, Color32::WHITE);
+        let shown = match self.parsec.parent {
+            None => "Auto".to_string(),
+            Some(id) => {
+                vdd_core::gpu::vendor::name(id).map_or_else(|| format!("{id:04X}"), str::to_string)
+            }
+        };
+        if combo_box(ui, combo, "parent", &shown).clicked() {
+            actions.push(PageAction::ParentMenu(combo.left_bottom()));
+        }
+    }
+
+    /// lowlat-idd's: sixteen slots in two columns, the EDID, the GPU and
+    /// the pointer.
+    fn lowlat_tab(&mut self, ui: &mut Ui, actions: &mut Vec<PageAction>) {
+        let gap = 40.0;
+        let left = (SIZE.x - 2.0 * ROW_WIDTH - gap) / 2.0;
+        for (at, slot) in self.lowlat.slots.iter_mut().enumerate() {
+            let (column, row) = (at / 8, at % 8);
+            let top = 60.0 + row as f32 * ROW_PITCH;
+            let corner = pos2(left + column as f32 * (ROW_WIDTH + gap), top);
+            slot_row(ui, corner, at, slot, "lowlat");
+        }
+        if let Some(why) = &self.lowlat.unreadable {
+            let words = home::text(ui, why.clone(), 12.0, DIM);
+            ui.painter().galley(pos2(25.0, 310.0), words, DIM);
+        }
+
+        // The EDID: the driver's own, or a file loaded here.
+        let top = 340.0;
+        let label = galley_semibold(ui, "EDID:", 14.0);
+        let field = Rect::from_min_size(pos2(111.0, top), vec2(260.0, 25.0));
+        ui.painter().galley(
+            pos2(26.0, field.center().y - label.size().y / 2.0),
+            label,
+            Color32::WHITE,
+        );
+        let shown = match (&self.lowlat.edid, &self.lowlat.edid_file) {
+            (None, _) => t("t_edid_own"),
+            (Some(_), Some(file)) => file.clone(),
+            (Some(bytes), None) => format!("{} ({} bytes)", t("t_edid_custom"), bytes.len()),
+        };
+        ui.painter()
+            .rect_stroke(field, 0.0, Stroke::new(1.0, BOX), StrokeKind::Inside);
+        let words = home::text(ui, shown, 12.0, Color32::WHITE);
+        let words_at = pos2(field.left() + 6.0, field.center().y - words.size().y / 2.0);
+        ui.painter()
+            .with_clip_rect(field.shrink(1.0))
+            .galley(words_at, words, Color32::WHITE);
+        let load = home::button(
+            ui,
+            Rect::from_min_size(pos2(field.right() + 8.0, top), vec2(70.0, 25.0)),
+            "edid-load",
+            true,
+        );
+        centered(ui, load.rect, t("t_load"), true);
+        if load.clicked() {
+            actions.push(PageAction::LoadEdid);
+        }
+        let reset = home::button(
+            ui,
+            Rect::from_min_size(pos2(load.rect.right() + 8.0, top), vec2(70.0, 25.0)),
+            "edid-reset",
+            self.lowlat.edid.is_some(),
+        );
+        centered(ui, reset.rect, t("t_reset"), self.lowlat.edid.is_some());
+        if reset.clicked() {
+            actions.push(PageAction::ResetEdid);
+        }
+
+        // The GPU and the pointer, bottom left as v1's parent GPU.
+        let label = galley_semibold(ui, "GPU:", 14.0);
+        let gpu = Rect::from_min_size(pos2(111.0, 400.0), vec2(220.0, 25.0));
+        ui.painter().galley(
+            pos2(26.0, gpu.center().y - label.size().y / 2.0),
+            label,
+            Color32::WHITE,
+        );
+        if combo_box(ui, gpu, "gpu", &self.lowlat.gpu_label()).clicked() {
+            actions.push(PageAction::GpuMenu(gpu.left_bottom()));
+        }
+        let label = galley_semibold(ui, &format!("{}:", t("t_pointer")), 14.0);
+        let label_left = gpu.right() + 20.0;
+        let pointer = Rect::from_min_size(
+            pos2(label_left + label.size().x + 10.0, 400.0),
+            vec2(180.0, 25.0),
+        );
+        ui.painter().galley(
+            pos2(label_left, pointer.center().y - label.size().y / 2.0),
+            label,
+            Color32::WHITE,
+        );
+        let shown = if self.lowlat.pointer_drawn {
+            t("t_pointer_drawn")
+        } else {
+            t("t_pointer_hardware")
+        };
+        if combo_box(ui, pointer, "pointer", &shown).clicked() {
+            actions.push(PageAction::PointerMenu(pointer.left_bottom()));
+        }
+    }
+}
+
+/// A slot's mode, when its three fields are numbers.
+fn slot_mode(slot: &Slot) -> Option<Mode> {
+    Some(Mode {
+        width: slot[0].parse().ok()?,
+        height: slot[1].parse().ok()?,
+        hz: slot[2].parse().ok()?,
+    })
+}
+
+/// The modes the slots hold, as v1 read them: a slot whose fields aren't all
+/// numbers is skipped, and one out of v1's bounds (up to 8K, no zero) is an
+/// error naming the slot, from 1.
+fn slot_modes(slots: &[Slot]) -> Result<Vec<Mode>, usize> {
+    let mut modes = Vec::new();
+    for (at, slot) in slots.iter().enumerate() {
+        let Some(mode) = slot_mode(slot) else {
+            continue;
+        };
+        if !(1..=7680).contains(&mode.width) || !(1..=4320).contains(&mode.height) || mode.hz == 0 {
+            return Err(at + 1);
+        }
+        modes.push(mode);
+    }
+    Ok(modes)
+}
+
+/// `vdd custom --parent`'s word for a vendor.
+fn parent_word(vendor: Option<u32>) -> &'static str {
+    match vendor.and_then(vdd_core::gpu::vendor::name) {
+        Some("NVIDIA") => "nvidia",
+        Some("AMD") => "amd",
+        Some("Intel") => "intel",
+        _ => "auto",
+    }
+}
+
+/// One slot: `Slot #N [width] x [height] @ [rate] Hz`, at v1's spacing.
+fn slot_row(ui: &mut Ui, corner: Pos2, at: usize, slot: &mut Slot, salt: &str) {
+    let center_y = corner.y + BOX_HEIGHT / 2.0;
+    let label = |ui: &Ui, words: &str, left: f32| {
+        let galley = home::text(ui, words, 12.0, LABEL);
+        let at = pos2(left + 5.0, center_y - galley.size().y / 2.0);
+        ui.painter().galley(at, galley, LABEL);
+    };
+    label(ui, &format!("Slot #{}", at + 1), corner.x);
+    let fields = [(50.0, 80.0), (148.0, 80.0), (250.0, 60.0)];
+    for (field, ((offset, width), text)) in fields.into_iter().zip(slot.iter_mut()).enumerate() {
+        let rect = Rect::from_min_size(pos2(corner.x + offset, corner.y), vec2(width, BOX_HEIGHT));
+        text_box(ui, rect, ui.make_persistent_id((salt, at, field)), text);
+    }
+    label(ui, "x", corner.x + 130.0);
+    label(ui, "@", corner.x + 228.0);
+    label(ui, "Hz", corner.x + 310.0);
+}
+
+/// WPF's text box: a thin border that turns blue under the pointer and with
+/// the keyboard, white digits centered, nothing behind.
+fn text_box(ui: &mut Ui, rect: Rect, id: egui::Id, text: &mut String) {
+    let edit = TextEdit::singleline(text)
+        .id(id)
+        .frame(egui::Frame::NONE)
+        .align(Align2::CENTER_CENTER)
+        .font(FontId::proportional(12.0))
+        .text_color(Color32::WHITE)
+        .char_limit(DIGITS)
+        .desired_width(rect.width() - 4.0);
+    let response = ui.put(rect.shrink2(vec2(2.0, 1.0)), edit);
+    text.retain(|c| c.is_ascii_digit());
+    let border = if response.has_focus() {
+        BOX_FOCUS
+    } else if response.hovered() {
+        BOX_HOVER
+    } else {
+        BOX
+    };
+    ui.painter()
+        .rect_stroke(rect, 0.0, Stroke::new(1.0, border), StrokeKind::Inside);
+}
+
+/// A closed combo box, in the text boxes' style: v1's was WPF's light one,
+/// but egui draws dark words on light ground heavy, its glyphs tuned for
+/// light words on dark. A click opens its list as a native menu.
+fn combo_box(ui: &Ui, rect: Rect, id: &str, shown: &str) -> Response {
+    let response = ui
+        .interact(
+            rect,
+            ui.make_persistent_id(("combo", id)),
+            Sense::click_and_drag(),
+        )
+        .on_hover_cursor(CursorIcon::Default);
+    let fill = if response.hovered() {
+        COMBO_HOVER
+    } else {
+        COMBO_FILL
+    };
+    let border = if response.hovered() { BOX_HOVER } else { BOX };
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        0.0,
+        fill,
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    let words = home::text(ui, shown, 14.0, Color32::WHITE);
+    let at = pos2(rect.left() + 6.0, rect.center().y - words.size().y / 2.0);
+    // The words stop short of the chevron.
+    painter
+        .with_clip_rect(rect.shrink(1.0).with_max_x(rect.right() - 24.0))
+        .galley(at, words, Color32::WHITE);
+    // The chevron.
+    let tip = pos2(rect.right() - 10.0, rect.center().y + 2.0);
+    let stroke = Stroke::new(1.0, LABEL);
+    painter.line_segment([tip - vec2(3.5, 3.5), tip], stroke);
+    painter.line_segment([tip, tip + vec2(3.5, -3.5)], stroke);
+    response
+}
+
+fn centered(ui: &Ui, rect: Rect, words: String, enabled: bool) {
+    let galley = home::text(ui, words, 12.0, opacity(enabled));
+    ui.painter().galley(
+        rect.center() - galley.size() / 2.0,
+        galley,
+        opacity(enabled),
+    );
+}
+
+fn galley_semibold(ui: &Ui, words: &str, size: f32) -> std::sync::Arc<egui::Galley> {
+    ui.painter().layout_no_wrap(
+        words.to_string(),
+        FontId::new(size, FontFamily::Name(home::SEMIBOLD.into())),
+        Color32::WHITE,
+    )
+}
+
+fn opacity(enabled: bool) -> Color32 {
+    if enabled {
+        Color32::WHITE
+    } else {
+        Color32::WHITE.gamma_multiply(0.5)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn slot(width: &str, height: &str, hz: &str) -> Slot {
+        [width.into(), height.into(), hz.into()]
+    }
+
+    #[test]
+    fn reads_slots_as_v1_did() {
+        let slots = [
+            slot("2560", "1440", "144"),
+            slot("", "", ""),
+            slot("1920", "", "60"),
+            slot("3440", "1440", "100"),
+            slot("", "", ""),
+        ];
+        let modes = slot_modes(&slots).unwrap();
+        assert_eq!(modes.len(), 2);
+        assert_eq!(modes[1].width, 3440);
+        assert_eq!(slot_modes(&[slot("9000", "1080", "60")]), Err(1));
+        assert_eq!(
+            slot_modes(&[slot("1920", "1080", "60"), slot("0", "1080", "60")]),
+            Err(2)
+        );
+    }
+
+    #[test]
+    fn says_only_what_changed() {
+        let mut form = ParsecForm {
+            slots: Default::default(),
+            parent: None,
+            saved_modes: vec![CustomMode {
+                width: 1920,
+                height: 1080,
+                hz: 60,
+            }],
+            saved_parent: None,
+        };
+        form.slots[0] = slot("1920", "1080", "60");
+        assert_eq!(form.changes(), Ok(None));
+        form.parent = Some(0x10de);
+        assert_eq!(
+            form.changes(),
+            Ok(Some(vec![
+                "custom".into(),
+                "--parent".into(),
+                "nvidia".into()
+            ]))
+        );
+        form.parent = None;
+        form.slots[0] = slot("", "", "");
+        assert_eq!(
+            form.changes(),
+            Ok(Some(vec!["custom".into(), "clear".into()]))
+        );
+        form.slots[1] = slot("2560", "1440", "144");
+        assert_eq!(
+            form.changes(),
+            Ok(Some(vec!["custom".into(), "2560x1440@144".into()]))
+        );
+    }
+}

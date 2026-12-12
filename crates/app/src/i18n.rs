@@ -34,7 +34,8 @@ mod tests {
     #[test]
     fn has_every_v1_string() {
         let table = super::parse(super::EN);
-        assert_eq!(table.len(), 40);
+        // v1's 40, and the settings page's.
+        assert_eq!(table.len(), 52);
         assert_eq!(table["t_add_display"], "Add display");
         assert!(table["t_msg_prompt_leave_all"].contains('\n'));
         assert_eq!(

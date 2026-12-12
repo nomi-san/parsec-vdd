@@ -30,7 +30,8 @@ const LINKS_BOTTOM: f32 = 430.0;
 /// WPF's label padding, around each link's text.
 const PADDING: f32 = 5.0;
 
-const WHOLE: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+/// A whole texture.
+pub const WHOLE: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
 const LINK_HOVER: Color32 = Color32::from_rgb(0x66, 0xb3, 0xff);
 const HINT: Color32 = Color32::from_rgb(0xaa, 0xaa, 0xaa);
 
@@ -65,6 +66,8 @@ pub enum Action {
     Repository,
     DisplaySettings,
     Sync,
+    /// The settings page.
+    Custom,
     Add,
     /// The add button's menu of every installed driver.
     AddMenu,
@@ -74,7 +77,15 @@ pub enum Action {
     },
 }
 
-pub fn show(ui: &mut Ui, textures: &Textures, model: &Model, actions: &mut Vec<Action>) {
+/// The home page. `covered`, the settings page lies over it, as v1's did:
+/// the tiles and buttons go, and the links only show through.
+pub fn show(
+    ui: &mut Ui,
+    textures: &Textures,
+    model: &Model,
+    covered: bool,
+    actions: &mut Vec<Action>,
+) {
     let whole = Rect::from_min_size(Pos2::ZERO, SIZE);
     // First, so everything after it is on top for the pointer.
     let background = ui.interact(whole, ui.make_persistent_id("background"), Sense::drag());
@@ -89,6 +100,10 @@ pub fn show(ui: &mut Ui, textures: &Textures, model: &Model, actions: &mut Vec<A
         // v1's label: 183 from the top, plus its padding.
         let at = pos2((SIZE.x - hint.size().x) / 2.0, 183.0 + PADDING);
         ui.painter().galley(at, hint, HINT);
+    }
+    if covered {
+        links(ui, textures, model, false, actions);
+        return;
     }
     let named = model
         .displays
@@ -106,9 +121,12 @@ pub fn show(ui: &mut Ui, textures: &Textures, model: &Model, actions: &mut Vec<A
         }
     }
 
-    links(ui, textures, model, actions);
+    links(ui, textures, model, true, actions);
     buttons(ui, textures, model, actions);
+}
 
+/// The close mark, top right, over everything; and Shift with an arrow.
+pub fn close(ui: &mut Ui, actions: &mut Vec<Action>) {
     let close = ui.interact(
         CLOSE,
         ui.make_persistent_id("close"),
@@ -263,7 +281,7 @@ fn tile(ui: &Ui, rect: Rect, display: &VirtualDisplay, named: bool, at: usize) -
 }
 
 /// The driver's label and the repository's, bottom left, each after its icon.
-fn links(ui: &Ui, textures: &Textures, model: &Model, actions: &mut Vec<Action>) {
+fn links(ui: &Ui, textures: &Textures, model: &Model, live: bool, actions: &mut Vec<Action>) {
     let rows = [
         (
             model.label.clone(),
@@ -300,14 +318,17 @@ fn links(ui: &Ui, textures: &Textures, model: &Model, actions: &mut Vec<Action>)
             pos2(text_left, row.top()),
             vec2(galley.size().x + 2.0 * PADDING, height),
         );
-        let response = ui
-            .interact(
-                area,
-                ui.make_persistent_id(("link", label.as_str())),
-                Sense::click_and_drag(),
-            )
-            .on_hover_cursor(CursorIcon::PointingHand);
-        let color = if response.hovered() {
+        let sense = if live {
+            Sense::click_and_drag()
+        } else {
+            Sense::hover()
+        };
+        let mut response =
+            ui.interact(area, ui.make_persistent_id(("link", label.as_str())), sense);
+        if live {
+            response = response.on_hover_cursor(CursorIcon::PointingHand);
+        }
+        let color = if live && response.hovered() {
             LINK_HOVER
         } else {
             Color32::WHITE
@@ -338,9 +359,11 @@ fn buttons(ui: &Ui, textures: &Textures, model: &Model, actions: &mut Vec<Action
     if sync.clicked() {
         actions.push(Action::Sync);
     }
-    // The custom modes page comes with the drivers' settings pages.
-    let custom = button(ui, place(530.0, 100.0), "custom", false);
-    label(ui, custom.rect, t("t_custom"), false);
+    let custom = button(ui, place(530.0, 100.0), "custom", true);
+    label(ui, custom.rect, t("t_custom"), true);
+    if custom.clicked() {
+        actions.push(Action::Custom);
+    }
     let add = button(ui, place(655.0, 120.0), "add", true);
     label(ui, add.rect, t("t_add_display"), true);
     if add.clicked() {
@@ -353,7 +376,7 @@ fn buttons(ui: &Ui, textures: &Textures, model: &Model, actions: &mut Vec<Action
 /// v1's button: a faint fill that brightens under the pointer and more when
 /// pressed, and half opacity when it's off.
 /// It takes drags as well as clicks, so a press on it never moves the window.
-fn button(ui: &Ui, rect: Rect, id: &str, enabled: bool) -> Response {
+pub fn button(ui: &Ui, rect: Rect, id: &str, enabled: bool) -> Response {
     let sense = if enabled {
         Sense::click_and_drag()
     } else {
@@ -401,7 +424,7 @@ fn label(ui: &Ui, rect: Rect, words: String, enabled: bool) {
         .galley(rect.center() - galley.size() / 2.0, galley, color);
 }
 
-fn text(ui: &Ui, words: impl Into<String>, size: f32, color: Color32) -> Arc<Galley> {
+pub fn text(ui: &Ui, words: impl Into<String>, size: f32, color: Color32) -> Arc<Galley> {
     galley(ui, words.into(), FontId::proportional(size), color)
 }
 

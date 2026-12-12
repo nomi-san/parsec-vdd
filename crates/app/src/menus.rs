@@ -8,6 +8,7 @@ use tray_icon::menu::{
 use vdd_core::display::{self, ModeSet};
 use vdd_core::mode::Orientation;
 use vdd_core::{DriverKind, VirtualDisplay};
+use vdd_lowlat::{GpuName, GpuSetting};
 
 use crate::i18n::t;
 
@@ -27,6 +28,12 @@ pub enum Pick {
     Primary(Target),
     Remove(Target),
     Add(DriverKind),
+    /// The settings page's parent GPU: a vendor, or none for Auto.
+    Parent(Option<u32>),
+    /// The settings page's GPU for lowlat-idd.
+    Gpu(GpuSetting),
+    /// The settings page's pointer for lowlat-idd: drawn, or the hardware cursor.
+    Pointer(bool),
 }
 
 impl Pick {
@@ -36,6 +43,21 @@ impl Pick {
         let parts: Vec<&str> = id.as_ref().split('/').collect();
         match parts.as_slice() {
             ["add", driver] => Some(Self::Add(DriverKind::parse(driver)?)),
+            ["page", "parent", "auto"] => Some(Self::Parent(None)),
+            ["page", "parent", vendor] => {
+                Some(Self::Parent(Some(u32::from_str_radix(vendor, 16).ok()?)))
+            }
+            ["page", "gpu", "auto"] => Some(Self::Gpu(GpuSetting::Auto)),
+            ["page", "gpu", "igpu"] => Some(Self::Gpu(GpuSetting::PowerSaving)),
+            ["page", "gpu", "maker", maker] => Some(Self::Gpu(GpuSetting::Maker(
+                u16::from_str_radix(maker, 16).ok()?,
+            ))),
+            ["page", "gpu", "exact", vendor, device] => Some(Self::Gpu(GpuSetting::Exact {
+                vendor: u16::from_str_radix(vendor, 16).ok()?,
+                device: u16::from_str_radix(device, 16).ok()?,
+            })),
+            ["page", "pointer", "drawn"] => Some(Self::Pointer(true)),
+            ["page", "pointer", "hardware"] => Some(Self::Pointer(false)),
             ["tile", driver, index, verb, rest @ ..] => {
                 let target = Target {
                     driver: DriverKind::parse(driver)?,
@@ -226,11 +248,103 @@ pub fn adders(drivers: &[DriverKind]) -> Result<Menu, String> {
     Ok(menu)
 }
 
-/// Show `menu` at the pointer, over `hwnd`, until it closes; a pick comes
-/// as a menu event.
-pub fn show(menu: &Menu, hwnd: windows_sys::Win32::Foundation::HWND) {
+/// The parent GPU's list, as v1's: Auto, then each vendor.
+pub fn parent(current: Option<u32>) -> Result<Menu, String> {
+    let menu = Menu::new();
+    for (word, vendor) in [
+        ("auto", None),
+        ("10de", Some(0x10de)),
+        ("1002", Some(0x1002)),
+        ("8086", Some(0x8086)),
+    ] {
+        let label = vendor
+            .and_then(vdd_core::gpu::vendor::name)
+            .unwrap_or("Auto");
+        menu.append(&CheckMenuItem::with_id(
+            format!("page/parent/{word}"),
+            label,
+            true,
+            current == vendor,
+            None,
+        ))
+        .map_err(|error| error.to_string())?;
+    }
+    Ok(menu)
+}
+
+/// lowlat-idd's GPU list: the driver's pick, the power-saving GPU, then each
+/// GPU; a vendor saved by another tool shows too.
+pub fn lowlat_gpu(current: GpuSetting, gpus: &[GpuName]) -> Result<Menu, String> {
+    let failed = |error: tray_icon::menu::Error| error.to_string();
+    let menu = Menu::new();
+    let add = |id: String, label: String, setting: GpuSetting| {
+        menu.append(&CheckMenuItem::with_id(
+            id,
+            label,
+            true,
+            current == setting,
+            None,
+        ))
+    };
+    add("page/gpu/auto".into(), t("t_gpu_auto"), GpuSetting::Auto).map_err(failed)?;
+    add(
+        "page/gpu/igpu".into(),
+        t("t_gpu_power_saving"),
+        GpuSetting::PowerSaving,
+    )
+    .map_err(failed)?;
+    if let GpuSetting::Maker(maker) = current {
+        let name = vdd_core::gpu::vendor::name(u32::from(maker))
+            .map_or_else(|| format!("{maker:04X}"), str::to_string);
+        add(format!("page/gpu/maker/{maker:04x}"), name, current).map_err(failed)?;
+    }
+    menu.append(&PredefinedMenuItem::separator())
+        .map_err(failed)?;
+    for gpu in gpus {
+        let setting = GpuSetting::Exact {
+            vendor: gpu.vendor,
+            device: gpu.device,
+        };
+        add(
+            format!("page/gpu/exact/{:04x}/{:04x}", gpu.vendor, gpu.device),
+            gpu.name.clone(),
+            setting,
+        )
+        .map_err(failed)?;
+    }
+    Ok(menu)
+}
+
+/// lowlat-idd's pointer: the hardware cursor, or drawn into the pictures.
+pub fn pointer(drawn: bool) -> Result<Menu, String> {
+    let menu = Menu::new();
+    for (word, key, is_drawn) in [
+        ("hardware", "t_pointer_hardware", false),
+        ("drawn", "t_pointer_drawn", true),
+    ] {
+        menu.append(&CheckMenuItem::with_id(
+            format!("page/pointer/{word}"),
+            t(key),
+            true,
+            drawn == is_drawn,
+            None,
+        ))
+        .map_err(|error| error.to_string())?;
+    }
+    Ok(menu)
+}
+
+/// Show `menu` over `hwnd` until it closes, at `at` in the window's points,
+/// else at the pointer; a pick comes as a menu event.
+pub fn show(menu: &Menu, hwnd: windows_sys::Win32::Foundation::HWND, at: Option<egui::Pos2>) {
+    let at = at.map(|at| {
+        tray_icon::menu::dpi::Position::Logical(tray_icon::menu::dpi::LogicalPosition::new(
+            f64::from(at.x),
+            f64::from(at.y),
+        ))
+    });
     // SAFETY: the window is alive while its menu shows.
-    unsafe { menu.show_context_menu_for_hwnd(hwnd as isize, None) };
+    unsafe { menu.show_context_menu_for_hwnd(hwnd as isize, at) };
 }
 
 #[cfg(test)]
@@ -266,6 +380,29 @@ mod tests {
         assert_eq!(
             Pick::from_id(&id("add/parsec")),
             Some(Pick::Add(DriverKind::Parsec))
+        );
+        assert_eq!(
+            Pick::from_id(&id("page/parent/10de")),
+            Some(Pick::Parent(Some(0x10de)))
+        );
+        assert_eq!(
+            Pick::from_id(&id("page/parent/auto")),
+            Some(Pick::Parent(None))
+        );
+        assert_eq!(
+            Pick::from_id(&id("page/gpu/exact/1002/7590")),
+            Some(Pick::Gpu(GpuSetting::Exact {
+                vendor: 0x1002,
+                device: 0x7590
+            }))
+        );
+        assert_eq!(
+            Pick::from_id(&id("page/gpu/igpu")),
+            Some(Pick::Gpu(GpuSetting::PowerSaving))
+        );
+        assert_eq!(
+            Pick::from_id(&id("page/pointer/drawn")),
+            Some(Pick::Pointer(true))
         );
         for inert in [
             "tile/parsec/0/info",

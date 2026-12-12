@@ -41,3 +41,38 @@ pub fn ask(owner: Option<HWND>, text: &str, warning: bool) -> bool {
     };
     show(owner, text, CAPTION, MB_YESNO | icon) == IDYES
 }
+
+/// Ask for a file to open, with Windows' dialog; none when the person
+/// cancels. `filter` pairs a name with its patterns, such as
+/// `("EDID", "*.bin;*.edid")`.
+pub fn open_file(owner: Option<HWND>, filter: &[(&str, &str)]) -> Option<std::path::PathBuf> {
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST,
+        OPENFILENAMEW,
+    };
+    // Each pair NUL-separated, and the list NUL-terminated twice.
+    let mut filter_text: Vec<u16> = Vec::new();
+    for (name, patterns) in filter {
+        for part in [*name, *patterns] {
+            filter_text.extend(part.encode_utf16());
+            filter_text.push(0);
+        }
+    }
+    filter_text.push(0);
+    let mut file = vec![0u16; 1024];
+    let mut info = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: owner.unwrap_or(std::ptr::null_mut()),
+        lpstrFilter: filter_text.as_ptr(),
+        lpstrFile: file.as_mut_ptr(),
+        nMaxFile: file.len() as u32,
+        Flags: OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        ..Default::default()
+    };
+    // SAFETY: `info` is filled in; its buffers outlive the call.
+    if unsafe { GetOpenFileNameW(&mut info) } == 0 {
+        return None;
+    }
+    let len = file.iter().position(|&c| c == 0).unwrap_or(file.len());
+    Some(String::from_utf16_lossy(&file[..len]).into())
+}

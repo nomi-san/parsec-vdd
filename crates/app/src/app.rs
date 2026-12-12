@@ -14,10 +14,12 @@ use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::WindowId;
 
+use crate::elevate::{self, Elevated};
 use crate::home::{self, Action, Model};
 use crate::i18n::{t, t1};
 use crate::keeping::{self, Keeping};
 use crate::menus::{self, Pick, Target};
+use crate::page::{LowlatForm, Page, PageAction};
 use crate::tray::{Item, Tray};
 use crate::view::View;
 use crate::{dialog, drivers, instance, prefs, update};
@@ -42,6 +44,8 @@ pub enum UserEvent {
     Update(Result<Option<String>, String>),
     /// Windows says displays came, went or changed.
     DisplaysChanged,
+    /// `vdd custom`, run as administrator for the settings page, ended.
+    Applied(Elevated),
 }
 
 pub fn run() -> i32 {
@@ -94,6 +98,8 @@ struct App {
     service_at: Instant,
     model: Model,
     model_at: Instant,
+    /// The settings page, while it's open.
+    page: Option<Page>,
     checking: bool,
 }
 
@@ -108,6 +114,7 @@ impl App {
             service_at: Instant::now(),
             model: Model::default(),
             model_at: Instant::now(),
+            page: None,
             checking: false,
         }
     }
@@ -126,6 +133,17 @@ impl App {
                 self.view = Some(view);
                 self.model = model();
                 self.model_at = Instant::now() + MODEL_CHECK;
+                // Debug builds only: open the settings page, for screenshots.
+                #[cfg(debug_assertions)]
+                if let Some(tab) = std::env::var("PARSECDISPLAY_PAGE")
+                    .ok()
+                    .and_then(|name| DriverKind::parse(&name))
+                {
+                    self.on_action(event_loop, Action::Custom);
+                    if let Some(page) = &mut self.page {
+                        page.tab = tab;
+                    }
+                }
                 // The first frame shows the window.
                 self.redraw(event_loop);
             }
@@ -174,7 +192,13 @@ impl App {
     /// What the page asked for.
     fn on_action(&mut self, event_loop: &ActiveEventLoop, action: Action) {
         match action {
-            Action::Close => self.view = None,
+            // The page first, as v1's close mark did, then the window.
+            Action::Close => {
+                if self.page.take().is_none() {
+                    self.view = None;
+                }
+                self.request_redraw();
+            }
             Action::Drag => {
                 if let Some(view) = &mut self.view {
                     view.drag();
@@ -193,6 +217,14 @@ impl App {
             Action::Repository => open(REPOSITORY),
             Action::DisplaySettings => open("ms-settings:display"),
             Action::Sync => self.refresh_model(),
+            Action::Custom => {
+                let tabs = DriverKind::ALL
+                    .into_iter()
+                    .filter(|kind| self.model.adders.contains(kind))
+                    .collect();
+                self.page = Some(Page::new(tabs, drivers::preferred()));
+                self.request_redraw();
+            }
             Action::Add => self.act(event_loop, Item::Add),
             Action::AddMenu => match menus::adders(&self.model.adders) {
                 Ok(menu) => self.show_menu(&menu),
@@ -207,14 +239,177 @@ impl App {
     }
 
     fn show_menu(&self, menu: &tray_icon::menu::Menu) {
+        self.show_menu_at(menu, None);
+    }
+
+    fn show_menu_at(&self, menu: &tray_icon::menu::Menu, at: Option<egui::Pos2>) {
         if let Some(hwnd) = self.owner() {
-            menus::show(menu, hwnd);
+            menus::show(menu, hwnd, at);
         }
+    }
+
+    fn request_redraw(&self) {
+        if let Some(view) = &self.view {
+            view.request_redraw();
+        }
+    }
+
+    /// What the settings page asked for.
+    fn on_page_action(&mut self, action: PageAction) {
+        let owner = self.owner();
+        let Some(page) = &mut self.page else {
+            return;
+        };
+        let menu = match action {
+            PageAction::Tab(kind) => {
+                page.tab = kind;
+                None
+            }
+            PageAction::Prefer(kind) => {
+                match settings::set("driver", kind.id()) {
+                    Ok(()) => {
+                        info!("New displays go on {}", kind.name());
+                        page.preferred = kind;
+                    }
+                    Err(error) => {
+                        warn!("Can't save the driver ({error})");
+                        dialog::warn(owner, &format!("Could not save the setting: {error}."));
+                    }
+                }
+                None
+            }
+            PageAction::ParentMenu(at) => Some((menus::parent(page.parsec.parent), at)),
+            PageAction::GpuMenu(at) => {
+                Some((menus::lowlat_gpu(page.lowlat.gpu, &page.lowlat.gpus), at))
+            }
+            PageAction::PointerMenu(at) => Some((menus::pointer(page.lowlat.pointer_drawn), at)),
+            PageAction::LoadEdid => {
+                let filter = [("EDID", "*.bin;*.edid;*.dat;*.raw"), ("*.*", "*.*")];
+                if let Some(path) = dialog::open_file(owner, &filter) {
+                    match std::fs::read(&path) {
+                        Ok(bytes) if vdd_lowlat::valid_edid(&bytes) => {
+                            page.lowlat.edid = Some(bytes);
+                            page.lowlat.edid_file = path
+                                .file_name()
+                                .map(|name| name.to_string_lossy().into_owned());
+                        }
+                        Ok(_) => dialog::warn(owner, &t("t_msg_not_an_edid")),
+                        Err(error) => dialog::warn(owner, &error.to_string()),
+                    }
+                }
+                None
+            }
+            PageAction::ResetEdid => {
+                page.lowlat.edid = None;
+                page.lowlat.edid_file = None;
+                None
+            }
+            PageAction::Apply => {
+                self.apply_page();
+                None
+            }
+        };
+        if let Some((menu, at)) = menu {
+            match menu {
+                Ok(menu) => self.show_menu_at(&menu, Some(at)),
+                Err(error) => warn!("Can't make the menu ({error})"),
+            }
+        }
+        if matches!(action, PageAction::Prefer(_)) {
+            self.refresh_model();
+        }
+        self.request_redraw();
+    }
+
+    /// Save what changed on the page: lowlat-idd's settings here, at once;
+    /// Parsec VDD's through `vdd custom` as administrator, which answers
+    /// later. The page closes when all is saved, as v1's did.
+    fn apply_page(&mut self) {
+        let owner = self.owner();
+        let Some(page) = &mut self.page else {
+            return;
+        };
+        if page.busy {
+            return;
+        }
+        let lowlat = match page.lowlat.changes() {
+            Ok(changes) => changes,
+            Err(slot) => {
+                page.tab = DriverKind::Lowlat;
+                dialog::warn(owner, &t1("t_msg_custom_invalid_slot", slot));
+                return;
+            }
+        };
+        let parsec = match page.parsec.changes() {
+            Ok(changes) => changes,
+            Err(slot) => {
+                page.tab = DriverKind::Parsec;
+                dialog::warn(owner, &t1("t_msg_custom_invalid_slot", slot));
+                return;
+            }
+        };
+        if let Some(settings) = lowlat {
+            if let Err(error) = vdd_lowlat::change_settings(&settings) {
+                warn!("Can't save lowlat-idd's settings ({error})");
+                dialog::warn(owner, &error.to_string());
+                return;
+            }
+            info!("Saved lowlat-idd's settings");
+            page.lowlat = LowlatForm::load();
+        }
+        let Some(words) = parsec else {
+            self.page = None;
+            return;
+        };
+        info!("Saving Parsec VDD's settings: vdd {}", words.join(" "));
+        page.busy = true;
+        let proxy = self.proxy.clone();
+        let owner = owner.map_or(0, |hwnd| hwnd as usize);
+        thread::spawn(move || {
+            let _ = proxy.send_event(UserEvent::Applied(elevate::run_vdd(&words, owner)));
+        });
+    }
+
+    /// `vdd custom` ended.
+    fn applied(&mut self, ended: Elevated) {
+        let owner = self.owner();
+        if let Some(page) = &mut self.page {
+            page.busy = false;
+        }
+        match ended {
+            Elevated::Ran(0) => {
+                info!("Saved Parsec VDD's settings");
+                self.page = None;
+            }
+            Elevated::Ran(code) => {
+                warn!("vdd custom exited with {code}");
+                dialog::warn(owner, &t("t_msg_settings_failed"));
+            }
+            Elevated::Declined => dialog::warn(owner, &t("t_msg_custom_access_denied")),
+            Elevated::Failed(why) => {
+                warn!("Can't run vdd custom ({why})");
+                dialog::warn(owner, &format!("{} ({why})", t("t_msg_settings_failed")));
+            }
+        }
+        self.refresh_model();
+        self.request_redraw();
     }
 
     /// A pick in a tile's menu or the add button's.
     fn pick(&mut self, pick: Pick) {
+        if let Some(page) = &mut self.page {
+            match pick {
+                Pick::Parent(vendor) => page.parsec.parent = vendor,
+                Pick::Gpu(gpu) => page.lowlat.gpu = gpu,
+                Pick::Pointer(drawn) => page.lowlat.pointer_drawn = drawn,
+                _ => {}
+            }
+        }
         match pick {
+            Pick::Parent(_) | Pick::Gpu(_) | Pick::Pointer(_) => {
+                self.request_redraw();
+                return;
+            }
             Pick::Add(kind) => self.add_display(kind),
             Pick::Remove(target) => self.remove_display(target),
             Pick::Size(target, width, height) => {
@@ -374,9 +569,20 @@ impl App {
             return;
         };
         let mut actions = Vec::new();
+        let mut page_actions = Vec::new();
         let model = &self.model;
-        view.draw(|ui, textures| home::show(ui, textures, model, &mut actions));
+        let page = &mut self.page;
+        view.draw(|ui, textures| {
+            home::show(ui, textures, model, page.is_some(), &mut actions);
+            if let Some(page) = page.as_mut() {
+                page.show(ui, textures, &mut page_actions);
+            }
+            home::close(ui, &mut actions);
+        });
         self.view = Some(view);
+        for action in page_actions {
+            self.on_page_action(action);
+        }
         for action in actions {
             self.on_action(event_loop, action);
         }
@@ -420,6 +626,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::DisplaysChanged => {
                 self.model_at = self.model_at.min(Instant::now() + SETTLE);
             }
+            UserEvent::Applied(ended) => self.applied(ended),
         }
     }
 
@@ -436,6 +643,7 @@ impl ApplicationHandler<UserEvent> for App {
         if self.view.as_mut().is_some_and(|view| view.on_event(&event)) {
             // Closing drops the window, its device and its renderer.
             self.view = None;
+            self.page = None;
         }
     }
 
