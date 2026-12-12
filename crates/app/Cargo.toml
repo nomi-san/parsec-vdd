@@ -1,0 +1,47 @@
+[package]
+name = "parsec-display"
+description = "ParsecDisplay: the tray and window for Parsec VDD and lowlat-idd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "ParsecDisplay"
+path = "src/main.rs"
+
+[target.'cfg(windows)'.dependencies]
+vdd-core.workspace = true
+vdd-lowlat.workspace = true
+egui-directx11.workspace = true
+egui.workspace = true
+egui-winit.workspace = true
+winit.workspace = true
+tray-icon.workspace = true
+log.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+] }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinHttp",
+    "Win32_Security",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_System_Services",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+embed-resource.workspace = true
+
+[lints]
+workspace = true

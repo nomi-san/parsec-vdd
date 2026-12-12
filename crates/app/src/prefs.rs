@@ -1,0 +1,181 @@
+//! The per-user settings, in v1's key `HKCU\SOFTWARE\ParsecDisplay` so they
+//! carry over, and starting with Windows through the Run key, as v1 did.
+//! Restore and the fallback display are shared, in `vdd_core::settings`.
+
+use std::ptr::null_mut;
+
+use log::info;
+use vdd_core::settings;
+use windows_sys::Win32::System::Power::{
+    ES_CONTINUOUS, ES_DISPLAY_REQUIRED, SetThreadExecutionState,
+};
+use windows_sys::Win32::System::Registry::{
+    HKEY_CURRENT_USER, REG_DWORD, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegDeleteKeyValueW,
+    RegGetValueW, RegSetKeyValueW,
+};
+
+use crate::wide::wide;
+
+const KEY: &str = r"SOFTWARE\ParsecDisplay";
+const RUN: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
+const NAME: &str = "ParsecDisplay";
+
+fn get_u32(key: &str, name: &str) -> Option<u32> {
+    let (key, name) = (wide(key), wide(name));
+    let mut value = 0u32;
+    let mut size = size_of::<u32>() as u32;
+    // SAFETY: NUL-terminated names; `value` holds the size given.
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            (&raw mut value).cast(),
+            &mut size,
+        )
+    };
+    (read == 0).then_some(value)
+}
+
+fn get_string(key: &str, name: &str) -> Option<String> {
+    let (key, name) = (wide(key), wide(name));
+    let mut size = 0u32;
+    // SAFETY: asks only for the size.
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_SZ,
+            null_mut(),
+            null_mut(),
+            &mut size,
+        )
+    };
+    if read != 0 {
+        return None;
+    }
+    let mut buffer = vec![0u16; (size as usize).div_ceil(2)];
+    // SAFETY: a buffer of the size asked for.
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_SZ,
+            null_mut(),
+            buffer.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    (read == 0).then(|| {
+        let end = buffer
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(buffer.len());
+        String::from_utf16_lossy(&buffer[..end])
+    })
+}
+
+fn set_u32(key: &str, name: &str, value: u32) {
+    let (key, name) = (wide(key), wide(name));
+    // SAFETY: NUL-terminated names and four bytes of data.
+    unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            REG_DWORD,
+            (&raw const value).cast(),
+            size_of::<u32>() as u32,
+        )
+    };
+}
+
+fn set_string(key: &str, name: &str, value: &str) {
+    let (key, name, value) = (wide(key), wide(name), wide(value));
+    // SAFETY: NUL-terminated names and a NUL-terminated value, its size in bytes.
+    unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            REG_SZ,
+            value.as_ptr().cast(),
+            (value.len() * 2) as u32,
+        )
+    };
+}
+
+fn delete(key: &str, name: &str) {
+    let (key, name) = (wide(key), wide(name));
+    // SAFETY: NUL-terminated names.
+    unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) };
+}
+
+pub fn keep_screen_on() -> bool {
+    get_u32(KEY, "KeepScreenOn").is_some_and(|value| value != 0)
+}
+
+pub fn set_keep_screen_on(on: bool) {
+    set_u32(KEY, "KeepScreenOn", u32::from(on));
+    apply_keep_screen_on();
+}
+
+/// Keep the screen on, or let it go, from the calling thread: the app's own,
+/// which lives as long as the app.
+pub fn apply_keep_screen_on() {
+    let flags = ES_CONTINUOUS
+        | if keep_screen_on() {
+            ES_DISPLAY_REQUIRED
+        } else {
+            0
+        };
+    // SAFETY: plain flags.
+    unsafe { SetThreadExecutionState(flags) };
+}
+
+pub fn run_on_startup() -> bool {
+    get_string(RUN, NAME).is_some()
+}
+
+pub fn set_run_on_startup(on: bool) {
+    if on {
+        set_string(RUN, NAME, &startup_command());
+    } else {
+        delete(RUN, NAME);
+    }
+}
+
+/// Point startup at this exe, in case it moved.
+pub fn refresh_run_on_startup() {
+    if run_on_startup() {
+        set_string(RUN, NAME, &startup_command());
+    }
+}
+
+fn startup_command() -> String {
+    let exe = std::env::current_exe().unwrap_or_default();
+    format!("\"{}\" -silent", exe.display())
+}
+
+/// v1 kept restore and the fallback display per user; v2 shares them. Carry
+/// v1's over where the shared file says nothing of them.
+pub fn carry_over_v1() {
+    for (v1, key) in [
+        ("RestoreDisplays", "restore"),
+        ("FallbackDisplay", "fallback"),
+    ] {
+        if settings::is_set(key) {
+            continue;
+        }
+        if let Some(value) = get_u32(KEY, v1) {
+            let value = settings::on_off(value != 0);
+            if settings::set(key, value).is_ok() {
+                info!("Carried over v1's {v1}: {key} = {value}");
+            }
+        }
+    }
+}

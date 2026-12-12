@@ -77,6 +77,70 @@ pub fn preferred_driver() -> Option<DriverKind> {
     Settings::load().driver
 }
 
+/// Whether the settings file sets `key`.
+pub fn is_set(key: &str) -> bool {
+    file()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .is_some_and(|text| value(&text, key).is_some())
+}
+
+/// Set `key` to `value` in the settings file, keeping its other lines; the
+/// folder is made when there's none.
+pub fn set(key: &str, value: &str) -> io::Result<()> {
+    let folder = folder().ok_or_else(|| io::Error::other("ProgramData isn't set"))?;
+    std::fs::create_dir_all(&folder)?;
+    let path = folder.join("settings.conf");
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    write_aside(&folder, &path, &with_value(&text, key, value))
+}
+
+/// Whether a switch is on, as the settings file writes it.
+pub fn on_off(value: bool) -> &'static str {
+    if value { "on" } else { "off" }
+}
+
+/// `text` with `key` set to `value`: its last line for the key changed, the
+/// others for it dropped, or a line added.
+fn with_value(text: &str, key: &str, value: &str) -> String {
+    let line = format!("{key} = {value}");
+    let mut lines: Vec<String> = Vec::new();
+    let mut set = false;
+    for existing in text.lines().rev() {
+        let named = existing
+            .split_once('=')
+            .is_some_and(|(name, _)| name.trim() == key);
+        if !named {
+            lines.push(existing.to_string());
+        } else if !set {
+            lines.push(line.clone());
+            set = true;
+        }
+    }
+    lines.reverse();
+    if !set {
+        lines.push(line);
+    }
+    lines.join("\n") + "\n"
+}
+
+/// Write `text` beside `path` and move it into place, so the file is never
+/// half written, nor written through a link left in its place.
+fn write_aside(folder: &Path, path: &Path, text: &str) -> io::Result<()> {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let aside = folder.join(format!("{name}.new"));
+    let _ = std::fs::remove_file(&aside);
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&aside)?;
+    file.write_all(text.as_bytes())?;
+    drop(file);
+    std::fs::rename(&aside, path)
+}
+
 const STATE: &str = "state.conf";
 
 /// The Parsec VDD displays recorded in `folder`'s `state.conf`, by index.
@@ -96,18 +160,11 @@ pub fn record(folder: &Path, displays: &BTreeSet<u32>) -> io::Result<()> {
         .map(u32::to_string)
         .collect::<Vec<_>>()
         .join(", ");
-    let aside = folder.join("state.conf.new");
-    let _ = std::fs::remove_file(&aside);
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&aside)?;
-    write!(
-        file,
-        "# The Parsec VDD displays to bring back, by index.\ndisplays = {list}\n"
-    )?;
-    drop(file);
-    std::fs::rename(&aside, folder.join(STATE))
+    write_aside(
+        folder,
+        &folder.join(STATE),
+        &format!("# The Parsec VDD displays to bring back, by index.\ndisplays = {list}\n"),
+    )
 }
 
 /// `0, 2` as the indices 0 and 2; Parsec VDD's run 0 to 15.
@@ -161,6 +218,23 @@ mod tests {
 
         // A value it can't read keeps the default.
         assert!(Settings::parse("restore = maybe").restore);
+    }
+
+    #[test]
+    fn sets_a_value_keeping_the_rest() {
+        let text = "# shared\ndriver = parsec\nrestore = on\nrestore=off\n";
+        assert_eq!(
+            super::with_value(text, "restore", "on"),
+            "# shared\ndriver = parsec\nrestore = on\n"
+        );
+        assert_eq!(
+            super::with_value(text, "fallback", "on"),
+            "# shared\ndriver = parsec\nrestore = on\nrestore=off\nfallback = on\n"
+        );
+        assert_eq!(
+            super::with_value("", "driver", "lowlat"),
+            "driver = lowlat\n"
+        );
     }
 
     #[test]

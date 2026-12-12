@@ -1,0 +1,35 @@
+//! ParsecDisplay: the tray and the window, for Parsec VDD and lowlat-idd.
+
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+#[cfg(windows)]
+mod app;
+#[cfg(windows)]
+mod dialog;
+#[cfg(windows)]
+mod drivers;
+#[cfg(windows)]
+mod gfx;
+#[cfg(windows)]
+mod i18n;
+#[cfg(windows)]
+mod instance;
+#[cfg(windows)]
+mod keeping;
+#[cfg(windows)]
+mod prefs;
+#[cfg(windows)]
+mod tray;
+#[cfg(windows)]
+mod update;
+#[cfg(windows)]
+mod view;
+#[cfg(windows)]
+mod wide;
+
+fn main() {
+    #[cfg(windows)]
+    std::process::exit(app::run());
+    #[cfg(not(windows))]
+    eprintln!("ParsecDisplay runs on Windows only for now.");
+}
