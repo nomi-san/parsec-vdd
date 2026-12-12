@@ -9,6 +9,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use log::{info, warn};
+use vdd_core::standby::{self, Standby, Subscription};
 use vdd_core::upkeep::{Control, Options, Upkeep};
 use windows_sys::Win32::System::Power::{
     DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, PowerRegisterSuspendResumeNotification,
@@ -33,6 +34,9 @@ static CONTROL: Mutex<Option<Control>> = Mutex::new(None);
 pub struct Keeping {
     upkeep: Option<Upkeep>,
     registered: bool,
+    /// Modern standby as the System log tells it, as the service hears it:
+    /// the sleep and wake notices alone don't match it on Windows 10.
+    standby: Option<Subscription>,
 }
 
 impl Keeping {
@@ -57,6 +61,18 @@ impl Keeping {
         }) {
             Ok(upkeep) => {
                 *CONTROL.lock().unwrap_or_else(PoisonError::into_inner) = Some(upkeep.control());
+                let control = upkeep.control();
+                match standby::subscribe(move |edge, at| {
+                    match edge {
+                        Standby::Enter => info!("Entering modern standby"),
+                        Standby::Exit => info!("Leaving modern standby"),
+                        Standby::ExitToSleep => info!("Leaving modern standby to sleep"),
+                    }
+                    control.standby(edge, at);
+                }) {
+                    Ok(subscription) => self.standby = Some(subscription),
+                    Err(error) => warn!("Can't hear modern standby in the System log ({error})"),
+                }
                 self.upkeep = Some(upkeep);
                 self.register();
                 info!("No service runs: the app keeps Parsec VDD's displays");
@@ -68,6 +84,7 @@ impl Keeping {
     /// Stop keeping; with `unplug` the displays go first, newest first.
     pub fn stop(&mut self, unplug: bool) {
         *CONTROL.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.standby = None;
         if let Some(upkeep) = self.upkeep.take() {
             upkeep.stop(unplug);
         }

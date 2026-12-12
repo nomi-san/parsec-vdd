@@ -48,6 +48,11 @@ const TRIES: u32 = 5;
 /// enters and leaves it within a second at times, as when power is plugged
 /// in.
 const SETTLE_STANDBY: Duration = Duration::from_secs(2);
+/// How long a wake must hold before the displays come back: Windows sends a
+/// wake notice and a new sleep notice within milliseconds at times, as
+/// Windows 10 does in modern standby and on its way from standby to
+/// hibernate, and plugging back between them leaves a display in for sleep.
+const SETTLE_WAKE: Duration = Duration::from_secs(2);
 /// The arrival of a display this worker added that the device tree doesn't
 /// show yet: newer than any.
 const JUST_ADDED: u64 = u64::MAX;
@@ -255,6 +260,11 @@ struct Worker {
     slept_at: u64,
     /// When modern standby began, until it has lasted [`SETTLE_STANDBY`].
     entering: Option<Instant>,
+    /// When a wake notice came, until it has held for [`SETTLE_WAKE`].
+    waking: Option<Instant>,
+    /// Inside modern standby, as the System log tells: Windows 10 sends
+    /// wake and sleep notices in it that don't end it.
+    in_standby: bool,
     /// Adds that failed in a row.
     failures: u32,
     /// The last warning, so a lasting fault is told once.
@@ -292,6 +302,8 @@ impl Worker {
             removed: BTreeMap::new(),
             slept_at: 0,
             entering: None,
+            waking: None,
+            in_standby: false,
             failures: 0,
             warned: String::new(),
         }
@@ -338,9 +350,13 @@ impl Worker {
         if self.step() {
             return ControlFlow::Continue(());
         }
-        let wait = self.entering.map_or(TICK, |since| {
-            SETTLE_STANDBY.saturating_sub(since.elapsed()).min(TICK)
-        });
+        let mut wait = TICK;
+        if let Some(since) = self.entering {
+            wait = wait.min(SETTLE_STANDBY.saturating_sub(since.elapsed()));
+        }
+        if let Some(since) = self.waking {
+            wait = wait.min(SETTLE_WAKE.saturating_sub(since.elapsed()));
+        }
         match self.inbox.recv_timeout(wait) {
             Ok(command) => self.handle(command),
             Err(RecvTimeoutError::Timeout) => ControlFlow::Continue(()),
@@ -353,6 +369,9 @@ impl Worker {
             Command::Suspend(waiter) => {
                 self.slept_at = standby::system_time();
                 self.entering = None;
+                if self.waking.take().is_some() {
+                    info!("Asleep again before plugging back: the displays stay out");
+                }
                 self.suspend();
                 if let Some(waiter) = waiter {
                     if matches!(self.phase, Phase::Unplugging { .. }) {
@@ -362,11 +381,23 @@ impl Worker {
                     }
                 }
             }
-            Command::Resume => self.resume(),
+            Command::Resume => {
+                if self.in_standby {
+                    info!(
+                        "A wake notice inside modern standby: the displays stay out until it ends"
+                    );
+                } else {
+                    self.resume();
+                }
+            }
             Command::Standby {
                 edge: Standby::Enter,
                 ..
             } => {
+                self.in_standby = true;
+                if self.waking.take().is_some() {
+                    info!("Back in modern standby before plugging back: the displays stay out");
+                }
                 if !matches!(self.phase, Phase::Unplugging { .. } | Phase::Asleep { .. }) {
                     self.entering.get_or_insert_with(Instant::now);
                 }
@@ -375,6 +406,7 @@ impl Worker {
                 edge: Standby::Exit,
                 at,
             } => {
+                self.in_standby = false;
                 if self.entering.take().is_some() {
                     info!("Standby ended at once: nothing to do");
                 } else if at < self.slept_at {
@@ -386,7 +418,10 @@ impl Worker {
             Command::Standby {
                 edge: Standby::ExitToSleep,
                 ..
-            } => info!("Leaving standby to sleep, hibernate or shut down; the displays stay out"),
+            } => {
+                self.in_standby = false;
+                info!("Leaving standby to sleep, hibernate or shut down; the displays stay out");
+            }
             Command::Stop { unplug } => return ControlFlow::Break(unplug),
         }
         ControlFlow::Continue(())
@@ -406,7 +441,32 @@ impl Worker {
         self.phase = Phase::Unplugging { saved };
     }
 
+    /// A wake: the displays come back once it has held for [`SETTLE_WAKE`].
     fn resume(&mut self) {
+        if matches!(self.phase, Phase::Unplugging { .. } | Phase::Asleep { .. })
+            && self.waking.is_none()
+        {
+            info!(
+                "Woke: plugging back in {} s unless sleep comes again",
+                SETTLE_WAKE.as_secs()
+            );
+            self.waking = Some(Instant::now());
+        }
+    }
+
+    /// Plug back once the displays are out and the wake has held.
+    fn settle_wake(&mut self) {
+        if matches!(self.phase, Phase::Asleep { .. })
+            && self
+                .waking
+                .is_some_and(|since| since.elapsed() >= SETTLE_WAKE)
+        {
+            self.waking = None;
+            self.plug_back();
+        }
+    }
+
+    fn plug_back(&mut self) {
         let saved = match &mut self.phase {
             Phase::Unplugging { saved } | Phase::Asleep { saved } => mem::take(saved),
             _ => return,
@@ -433,6 +493,7 @@ impl Worker {
             self.entering = None;
             self.suspend();
         }
+        self.settle_wake();
         match self.phase {
             Phase::Opening { .. } => self.open(),
             Phase::Plugging { .. } => self.plug(),
@@ -1039,7 +1100,82 @@ mod tests {
             edge: Standby::Exit,
             at: standby::system_time() + 10_000,
         });
+        assert!(worker.waking.is_some());
+        held(&mut worker);
         assert!(matches!(worker.phase, Phase::Plugging { ref target, .. } if target.len() == 2));
+    }
+
+    /// The wake as if it had held for long enough.
+    fn held(worker: &mut super::Worker) {
+        worker.waking = worker
+            .waking
+            .map(|_| std::time::Instant::now() - super::SETTLE_WAKE);
+        worker.settle_wake();
+    }
+
+    #[test]
+    fn plugs_back_once_a_wake_holds() {
+        use super::{Command, Phase};
+        let mut worker = asleep();
+        let _ = worker.handle(Command::Resume);
+        worker.settle_wake();
+        assert!(matches!(worker.phase, Phase::Asleep { .. }));
+        held(&mut worker);
+        assert!(matches!(worker.phase, Phase::Plugging { ref target, .. } if target.len() == 2));
+    }
+
+    /// Windows 10 sends a wake notice inside modern standby that nothing
+    /// follows for a minute: the displays wait for standby's end.
+    #[test]
+    fn a_wake_notice_inside_standby_waits_for_its_end() {
+        use super::{Command, Phase, Standby, standby};
+        let mut worker = asleep();
+        let _ = worker.handle(Command::Standby {
+            edge: Standby::Enter,
+            at: standby::system_time(),
+        });
+        let _ = worker.handle(Command::Resume);
+        assert!(worker.waking.is_none());
+        held(&mut worker);
+        assert!(matches!(worker.phase, Phase::Asleep { .. }));
+        let _ = worker.handle(Command::Standby {
+            edge: Standby::Exit,
+            at: standby::system_time() + 10_000,
+        });
+        held(&mut worker);
+        assert!(matches!(worker.phase, Phase::Plugging { .. }));
+    }
+
+    /// Windows 10 leaves modern standby and enters it again 1 ms later.
+    #[test]
+    fn standby_again_cancels_a_plug_back() {
+        use super::{Command, Phase, Standby, standby};
+        let mut worker = asleep();
+        let _ = worker.handle(Command::Resume);
+        assert!(worker.waking.is_some());
+        let _ = worker.handle(Command::Standby {
+            edge: Standby::Enter,
+            at: standby::system_time(),
+        });
+        assert!(worker.waking.is_none());
+        held(&mut worker);
+        assert!(matches!(worker.phase, Phase::Asleep { .. }));
+    }
+
+    /// Windows 10 in modern standby: a wake notice, then a new sleep notice
+    /// 47 ms after it.
+    #[test]
+    fn a_sleep_right_after_a_wake_keeps_the_displays_out() {
+        use super::{Command, Phase};
+        let mut worker = asleep();
+        let _ = worker.handle(Command::Resume);
+        let (done, answered) = std::sync::mpsc::sync_channel(1);
+        let _ = worker.handle(Command::Suspend(Some(done)));
+        assert!(worker.waking.is_none());
+        // Answered at once: the displays never came back.
+        assert!(answered.try_recv().is_ok());
+        held(&mut worker);
+        assert!(matches!(worker.phase, Phase::Asleep { .. }));
     }
 
     #[test]
