@@ -109,7 +109,11 @@ pub fn show(ui: &mut Ui, textures: &Textures, model: &Model, actions: &mut Vec<A
     links(ui, textures, model, actions);
     buttons(ui, textures, model, actions);
 
-    let close = ui.interact(CLOSE, ui.make_persistent_id("close"), Sense::click());
+    let close = ui.interact(
+        CLOSE,
+        ui.make_persistent_id("close"),
+        Sense::click_and_drag(),
+    );
     let fill = if close.is_pointer_button_down_on() {
         white(8)
     } else if close.hovered() {
@@ -170,7 +174,14 @@ pub fn tile_rects(count: usize) -> Vec<Rect> {
 }
 
 fn tile(ui: &Ui, rect: Rect, display: &VirtualDisplay, named: bool, at: usize) -> Response {
-    let response = ui.interact(rect, ui.make_persistent_id(("tile", at)), Sense::click());
+    // Clicks, and drags too: a press on a tile is the tile's, as v1's took
+    // the mouse; else egui hands its drag to the background below, and the
+    // window starts moving.
+    let response = ui.interact(
+        rect,
+        ui.make_persistent_id(("tile", at)),
+        Sense::click_and_drag(),
+    );
     let painter = ui.painter();
     let border = rect.shrink(4.0);
     let (fill, stroke) = if response.hovered() {
@@ -293,7 +304,7 @@ fn links(ui: &Ui, textures: &Textures, model: &Model, actions: &mut Vec<Action>)
             .interact(
                 area,
                 ui.make_persistent_id(("link", label.as_str())),
-                Sense::click(),
+                Sense::click_and_drag(),
             )
             .on_hover_cursor(CursorIcon::PointingHand);
         let color = if response.hovered() {
@@ -341,9 +352,10 @@ fn buttons(ui: &Ui, textures: &Textures, model: &Model, actions: &mut Vec<Action
 
 /// v1's button: a faint fill that brightens under the pointer and more when
 /// pressed, and half opacity when it's off.
+/// It takes drags as well as clicks, so a press on it never moves the window.
 fn button(ui: &Ui, rect: Rect, id: &str, enabled: bool) -> Response {
     let sense = if enabled {
-        Sense::click()
+        Sense::click_and_drag()
     } else {
         Sense::hover()
     };

@@ -120,7 +120,13 @@ impl View {
     /// Move the window with the pointer, the left button held. winit hands
     /// the button's release back when the move ends.
     pub fn drag(&mut self) {
-        let _ = self.window.drag_window();
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_LBUTTON};
+        // Only while the button is down: a move asked for after it's up
+        // never starts, and winit then refuses every later one.
+        // SAFETY: a plain query of this thread's input state.
+        if unsafe { GetKeyState(i32::from(VK_LBUTTON)) } < 0 {
+            let _ = self.window.drag_window();
+        }
     }
 
     /// Center the window on the next screen, or the one before, as v1's
