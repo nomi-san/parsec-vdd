@@ -142,6 +142,36 @@ pub fn all(virtual_ids: &[&str]) -> Vec<DisplayInfo> {
     displays
 }
 
+/// A monitor in the device tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Monitor {
+    /// Its maker's code, such as `PSCCDD0`.
+    pub monitor_id: String,
+    /// The UID its adapter gave its connector; Parsec VDD's is 0x100 plus
+    /// the display's index.
+    pub address: u32,
+    /// When it last arrived, as a FILETIME; 0 when unknown.
+    pub arrival: u64,
+}
+
+/// Every present monitor in the device tree, which, unlike GDI, shows the
+/// console's monitors to any session, session 0 included.
+pub fn present_monitors() -> Vec<Monitor> {
+    pnp::class_devices(&pnp::MONITOR_CLASS)
+        .into_iter()
+        .map(|device| Monitor {
+            monitor_id: device
+                .instance_id
+                .split('\\')
+                .nth(1)
+                .unwrap_or_default()
+                .to_string(),
+            address: uid(&device.instance_id),
+            arrival: pnp::last_arrival(device.devinst),
+        })
+        .collect()
+}
+
 /// The display's current mode, orientation and position.
 pub fn current(device_name: &str) -> Option<(Mode, Orientation, (i32, i32))> {
     let mode = settings(device_name)?;
