@@ -1,7 +1,8 @@
 //! Keeping Parsec VDD's displays: pinging the driver, unplugging the
 //! displays before the machine sleeps and plugging them back after it wakes,
-//! bringing back the recorded displays when keeping starts, and the fallback
-//! display. The service runs this, and the app in the portable build.
+//! bringing back the recorded displays when keeping starts and the ones the
+//! driver takes out when it misses the pings, and the fallback display. The
+//! service runs this, and the app in the portable build.
 //!
 //! One worker does every add and remove, a step at a time, and takes the
 //! next command between steps: the driver holds each add and remove about
@@ -56,6 +57,15 @@ const SETTLE_WAKE: Duration = Duration::from_secs(2);
 /// The arrival of a display this worker added that the device tree doesn't
 /// show yet: newer than any.
 const JUST_ADDED: u64 = u64::MAX;
+/// How long the driver's watchdog waits for a ping.
+const WATCHDOG: Duration = Duration::from_secs(1);
+/// The watchdog takes out a display every 3 s: when none went for this long,
+/// it isn't at it.
+const TAKING: Duration = Duration::from_secs(5);
+/// How often to look while it may be.
+const TAKING_TICK: Duration = Duration::from_millis(500);
+/// A loss this long after the one before isn't one of a row.
+const LOSS_ROW: Duration = Duration::from_secs(60);
 
 /// How to keep.
 #[derive(Debug, Clone, Default)]
@@ -82,6 +92,9 @@ enum Command {
         edge: Standby,
         at: u64,
     },
+    /// From the pinger: the driver heard no ping for this long, more than
+    /// [`WATCHDOG`].
+    Unheard(Duration),
     Stop {
         unplug: bool,
     },
@@ -126,9 +139,10 @@ impl Upkeep {
     /// say so.
     pub fn start(options: Options) -> io::Result<Self> {
         let (commands, inbox) = mpsc::channel();
+        let pinger = commands.clone();
         let worker = thread::Builder::new()
             .name("upkeep".into())
-            .spawn(move || Worker::new(options, inbox).run())?;
+            .spawn(move || Worker::new(options, inbox).run(pinger))?;
         Ok(Self {
             control: Control { commands },
             worker: Some(worker),
@@ -186,23 +200,36 @@ impl Shared {
 }
 
 /// Ping every [`PING_INTERVAL`] while pinging is on, on a timer the system
-/// neither coarsens nor stretches.
-fn ping(shared: &Shared) {
+/// neither coarsens nor stretches. The driver hears nothing while Windows
+/// rearranges its displays, however long that takes: the worker is told when
+/// it was too long.
+fn ping(shared: &Shared, worker: &Sender<Command>) {
     keep_timers_honoured();
     // SAFETY: this thread's pseudo-handle.
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
     let ticker = Ticker::new(PING_INTERVAL)
         .inspect_err(|error| warn!("No waitable timer ({error}); pinging on sleeps"))
         .ok();
+    // When the last ping that was answered was sent.
+    let mut heard: Option<Instant> = None;
     while !shared.stop.load(Ordering::Relaxed) {
         if shared.pinging.load(Ordering::Relaxed)
             && let Some(vdd) = shared.vdd()
         {
+            let sent = Instant::now();
             if vdd.ping().is_ok() {
                 shared.failures.store(0, Ordering::Relaxed);
+                let gap = heard
+                    .replace(sent)
+                    .map_or(Duration::ZERO, |at| at.elapsed());
+                if gap > WATCHDOG {
+                    let _ = worker.send(Command::Unheard(gap));
+                }
             } else {
                 shared.failures.fetch_add(1, Ordering::Relaxed);
             }
+        } else {
+            heard = None;
         }
         match &ticker {
             Some(ticker) => ticker.wait(),
@@ -229,6 +256,46 @@ enum Phase {
     Unplugging { saved: BTreeSet<u32> },
     /// Out for sleep.
     Asleep { saved: BTreeSet<u32> },
+}
+
+/// Displays the driver's watchdog may be taking out: past [`WATCHDOG`] with
+/// no ping it takes out every one, whatever pings come after.
+#[derive(Debug)]
+struct Losing {
+    /// What to bring back.
+    saved: BTreeSet<u32>,
+    /// How many were there last, and since when.
+    left: usize,
+    since: Instant,
+}
+
+/// What the watchdog has done so far.
+#[derive(Debug, PartialEq, Eq)]
+enum Loss {
+    /// It may still be at it.
+    Unsure,
+    /// Every display is out.
+    All,
+    /// It isn't at it, or is done.
+    Over,
+}
+
+impl Losing {
+    /// With `present` displays there now.
+    fn look(&mut self, present: usize) -> Loss {
+        if present == 0 && !self.saved.is_empty() {
+            return Loss::All;
+        }
+        if present != self.left {
+            self.left = present;
+            self.since = Instant::now();
+        }
+        if self.since.elapsed() < TAKING {
+            Loss::Unsure
+        } else {
+            Loss::Over
+        }
+    }
 }
 
 struct Worker {
@@ -265,6 +332,10 @@ struct Worker {
     /// Inside modern standby, as the System log tells: Windows 10 sends
     /// wake and sleep notices in it that don't end it.
     in_standby: bool,
+    losing: Option<Losing>,
+    /// How many times in a row the watchdog took the displays, and when last.
+    losses: u32,
+    lost_at: Option<Instant>,
     /// Adds that failed in a row.
     failures: u32,
     /// The last warning, so a lasting fault is told once.
@@ -304,19 +375,22 @@ impl Worker {
             entering: None,
             waking: None,
             in_standby: false,
+            losing: None,
+            losses: 0,
+            lost_at: None,
             failures: 0,
             warned: String::new(),
         }
     }
 
-    fn run(mut self) {
+    fn run(mut self, pings: Sender<Command>) {
         let mark = Mark::hold()
             .inspect_err(|error| warn!("Can't mark that something keeps the displays ({error})"))
             .ok();
         let shared = self.shared.clone();
         let pinger = thread::Builder::new()
             .name("ping".into())
-            .spawn(move || ping(&shared))
+            .spawn(move || ping(&shared, &pings))
             .inspect_err(|error| warn!("Can't start pinging ({error})"))
             .ok();
         info!(
@@ -356,6 +430,9 @@ impl Worker {
         }
         if let Some(since) = self.waking {
             wait = wait.min(SETTLE_WAKE.saturating_sub(since.elapsed()));
+        }
+        if self.losing.is_some() {
+            wait = wait.min(TAKING_TICK);
         }
         match self.inbox.recv_timeout(wait) {
             Ok(command) => self.handle(command),
@@ -422,16 +499,39 @@ impl Worker {
                 self.in_standby = false;
                 info!("Leaving standby to sleep, hibernate or shut down; the displays stay out");
             }
+            Command::Unheard(gap) => self.unheard(gap),
             Command::Stop { unplug } => return ControlFlow::Break(unplug),
         }
         ControlFlow::Continue(())
     }
 
+    /// The driver heard no ping in time, so its watchdog may be taking the
+    /// displays out: what's there and what's recorded comes back after it.
+    fn unheard(&mut self, gap: Duration) {
+        let users = self.users();
+        let mut saved = match &self.phase {
+            Phase::Awake => &self.record | &users,
+            Phase::Plugging { target, fillers } => target | &(&users - fillers),
+            _ => return,
+        };
+        // Each display that goes is another change to wait out.
+        saved.extend(self.losing.take().into_iter().flat_map(|it| it.saved));
+        info!("Parsec VDD heard no ping for {:.1} s", gap.as_secs_f32());
+        self.losing = Some(Losing {
+            saved,
+            left: self.known.len(),
+            since: Instant::now(),
+        });
+    }
+
     fn suspend(&mut self) {
+        let losing = self.losing.take();
         let saved = match &mut self.phase {
             Phase::Awake => {
                 self.look(true);
-                self.users()
+                let mut saved = self.users();
+                saved.extend(losing.into_iter().flat_map(|it| it.saved));
+                saved
             }
             Phase::Plugging { target, .. } => mem::take(target),
             // Nothing is plugged by this worker yet, or it's out already.
@@ -531,6 +631,7 @@ impl Worker {
         warn!("Parsec VDD stopped answering; its displays are gone");
         self.shared.set_vdd(None);
         self.fallback = None;
+        self.losing = None;
         self.known.clear();
         self.phase = match mem::replace(&mut self.phase, Phase::Awake) {
             Phase::Awake if self.settings.restore => Phase::Opening {
@@ -681,8 +782,38 @@ impl Worker {
             info!("The fallback display {index} was removed");
             self.fallback = None;
         }
+        match self.losing.as_mut().map(|it| it.look(self.known.len())) {
+            Some(Loss::Unsure) => return false,
+            Some(Loss::All) => return self.bring_back(),
+            Some(Loss::Over) | None => self.losing = None,
+        }
         self.record_users();
         self.run_fallback()
+    }
+
+    /// The watchdog took every display out, which is no one's choice.
+    fn bring_back(&mut self) -> bool {
+        let Some(Losing { saved, .. }) = self.losing.take() else {
+            return false;
+        };
+        if self.lost_at.is_none_or(|at| at.elapsed() > LOSS_ROW) {
+            self.losses = 0;
+        }
+        self.lost_at = Some(Instant::now());
+        self.losses += 1;
+        if self.losses > TRIES {
+            warn!("Parsec VDD keeps missing the pings: leaving its displays out");
+            return true;
+        }
+        warn!(
+            "Parsec VDD took its displays out for it: bringing back {}",
+            list(&saved)
+        );
+        self.phase = Phase::Plugging {
+            target: saved,
+            fillers: BTreeSet::new(),
+        };
+        true
     }
 
     /// Record the displays when a new set is seen twice in a row from a
@@ -1205,6 +1336,96 @@ mod tests {
         });
         assert!(worker.entering.is_none());
         assert!(matches!(worker.phase, Phase::Awake));
+    }
+
+    fn awake(record: &[u32], known: &[u32]) -> super::Worker {
+        let mut worker = asleep();
+        worker.phase = super::Phase::Awake;
+        worker.record = record.iter().copied().collect();
+        worker.known = known.iter().map(|index| (*index, 1)).collect();
+        worker
+    }
+
+    const GAP: std::time::Duration = std::time::Duration::from_millis(1300);
+
+    /// Display 1 was just added and isn't recorded yet. The driver takes 0,
+    /// then, 3 s later, 1.
+    #[test]
+    fn brings_back_what_the_driver_takes_out_for_want_of_pings() {
+        use super::{Command, Loss, Phase};
+        let mut worker = awake(&[0], &[0, 1]);
+        let _ = worker.handle(Command::Unheard(GAP));
+        let losing = worker.losing.as_mut().unwrap();
+        assert_eq!(losing.look(2), Loss::Unsure);
+        assert_eq!(losing.look(1), Loss::Unsure);
+        // That made another gap, with only display 1 left.
+        worker.known.remove(&0);
+        worker.record.clear();
+        let _ = worker.handle(Command::Unheard(GAP));
+        assert_eq!(worker.losing.as_mut().unwrap().look(0), Loss::All);
+        assert!(worker.bring_back());
+        assert!(
+            matches!(worker.phase, Phase::Plugging { ref target, .. } if target.iter().eq(&[0, 1]))
+        );
+        assert!(worker.losing.is_none());
+    }
+
+    #[test]
+    fn takes_a_gap_for_harmless_when_nothing_goes() {
+        use super::{Command, Loss, TAKING};
+        let mut worker = awake(&[0, 1], &[0, 1]);
+        let _ = worker.handle(Command::Unheard(GAP));
+        let losing = worker.losing.as_mut().unwrap();
+        losing.since -= TAKING;
+        assert_eq!(losing.look(2), Loss::Over);
+        // One went just now: more may follow.
+        assert_eq!(losing.look(1), Loss::Unsure);
+        losing.since -= TAKING;
+        assert_eq!(losing.look(1), Loss::Over);
+    }
+
+    #[test]
+    fn a_gap_matters_only_while_the_displays_are_in() {
+        use super::{Command, Phase};
+        let mut worker = asleep();
+        let _ = worker.handle(Command::Unheard(GAP));
+        assert!(worker.losing.is_none());
+        // On the way to display 2 a filler is at 1.
+        worker.phase = Phase::Plugging {
+            target: [0, 2].into_iter().collect(),
+            fillers: [1].into_iter().collect(),
+        };
+        worker.known = [(0, 1), (1, JUST_ADDED)].into_iter().collect();
+        let _ = worker.handle(Command::Unheard(GAP));
+        assert!(worker.losing.as_ref().unwrap().saved.iter().eq(&[0, 2]));
+        // Sleep first: they come back after it.
+        let mut worker = awake(&[0, 1], &[0, 1]);
+        let _ = worker.handle(Command::Unheard(GAP));
+        worker.suspend();
+        assert!(worker.losing.is_none());
+        assert!(
+            matches!(worker.phase, Phase::Unplugging { ref saved } if saved.is_superset(&[0, 1].into()))
+        );
+    }
+
+    #[test]
+    fn gives_up_on_a_driver_that_keeps_missing_the_pings() {
+        use super::{Command, Phase, TRIES};
+        let mut worker = awake(&[0], &[0]);
+        for _ in 0..TRIES {
+            let _ = worker.handle(Command::Unheard(GAP));
+            assert!(worker.bring_back());
+            assert!(matches!(worker.phase, Phase::Plugging { .. }));
+            worker.phase = Phase::Awake;
+        }
+        let _ = worker.handle(Command::Unheard(GAP));
+        assert!(worker.bring_back());
+        assert!(matches!(worker.phase, Phase::Awake));
+        // Long after, it's a new row.
+        worker.lost_at = worker.lost_at.map(|at| at - super::LOSS_ROW * 2);
+        let _ = worker.handle(Command::Unheard(GAP));
+        assert!(worker.bring_back());
+        assert!(matches!(worker.phase, Phase::Plugging { .. }));
     }
 
     #[test]
