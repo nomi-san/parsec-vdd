@@ -693,6 +693,11 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // Leaving takes a while, and the checks due by then would start
+        // keeping again and plug the displays back.
+        if event_loop.exiting() {
+            return;
+        }
         let now = Instant::now();
         if now >= self.service_at {
             self.keeping.check();
