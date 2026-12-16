@@ -47,17 +47,20 @@ pub mod vendor {
 }
 
 #[cfg(windows)]
-pub use list::list;
+pub use list::{list, show_true_outputs};
 
 #[cfg(windows)]
 mod list {
     use std::ffi::c_void;
-    use std::mem::{size_of, zeroed};
+    use std::mem::{size_of, transmute, zeroed};
+    use std::sync::Once;
 
     use windows::Win32::Graphics::Dxgi::{
         CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter1, IDXGIFactory1,
     };
     use windows_sys::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW};
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+    use windows_sys::s;
 
     use super::Gpu;
     use crate::wide::from_wide;
@@ -65,6 +68,7 @@ mod list {
     /// The GPUs that render, in DXGI's order, each marked if a display whose
     /// monitor ID contains `monitor_id` is listed under it.
     pub fn list(monitor_id: &str) -> Vec<Gpu> {
+        show_true_outputs();
         let mut gpus = Vec::new();
         // SAFETY: a plain factory, released when dropped.
         let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
@@ -124,6 +128,63 @@ mod list {
         }
         false
     }
+
+    /// Have DXGI list each output under the GPU it's on, whatever GPU the
+    /// person chose for this program in Windows' graphics settings. With a
+    /// choice, DXGI lists every output under the chosen GPU instead, which
+    /// doesn't render the displays there and can't duplicate them. It counts
+    /// only before the process first uses DXGI, so a program that draws calls
+    /// it as it starts.
+    pub fn show_true_outputs() {
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| {
+            // SAFETY: gdi32 is loaded for as long as the process lives; its
+            // export, missing before Windows 10 1803 as the choice is, takes
+            // one `D3DKMT_HYBRID_LIST`, as d3dkmthk.h declares it.
+            let store: StoreChoice = unsafe {
+                match GetProcAddress(
+                    GetModuleHandleA(s!("gdi32.dll")),
+                    s!("D3DKMTCacheHybridQueryValue"),
+                ) {
+                    Some(store) => {
+                        transmute::<unsafe extern "system" fn() -> isize, StoreChoice>(store)
+                    }
+                    None => return,
+                }
+            };
+            for kind in [USER_PREFERENCE, DIRECTX_DATABASE] {
+                let mut choice = HybridList {
+                    state: UNSPECIFIED,
+                    luid_low: 0,
+                    luid_high: 0,
+                    user: i32::from(kind == USER_PREFERENCE),
+                    kind,
+                };
+                // SAFETY: `choice` is ours and alive for the call.
+                unsafe { store(&mut choice) };
+            }
+        });
+    }
+
+    type StoreChoice = unsafe extern "system" fn(*mut HybridList) -> i32;
+
+    /// `D3DKMT_HYBRID_LIST`: a process's GPU choice, kept for it by the kernel.
+    #[repr(C)]
+    struct HybridList {
+        state: i32,
+        luid_low: u32,
+        luid_high: i32,
+        /// What older Windows reads in place of `kind`.
+        user: i32,
+        kind: i32,
+    }
+
+    /// `D3DKMT_GPU_PREFERENCE_STATE_UNSPECIFIED`.
+    const UNSPECIFIED: i32 = 3;
+    /// `D3DKMT_GPU_PREFERENCE_TYPE_DX_DATABASE`.
+    const DIRECTX_DATABASE: i32 = 1;
+    /// `D3DKMT_GPU_PREFERENCE_TYPE_USER_PREFERENCE`.
+    const USER_PREFERENCE: i32 = 2;
 
     #[repr(C)]
     struct OpenAdapterFromLuid {

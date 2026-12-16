@@ -50,6 +50,8 @@ pub enum UserEvent {
 }
 
 pub fn run() -> i32 {
+    // Before anything draws.
+    vdd_core::gpu::show_true_outputs();
     #[cfg(debug_assertions)]
     {
         let args: Vec<String> = std::env::args().collect();
