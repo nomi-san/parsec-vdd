@@ -117,6 +117,7 @@ void VddUpdate(HANDLE vdd);
 ```
 
 - **Must** be called every ~100 ms (no longer than ~200 ms apart) to keep displays alive. This is the driver's watchdog for hosts that crash: about 1 second after the last ping it removes the first display, then one more every ~3 seconds. Either run a dedicated thread or schedule a timer.
+- The driver hears no ping while Windows rearranges the displays. Where that takes over a second, as when a second display arrives on a slow GPU, it removes every display although the pings go on. Section 6 of [PARSEC_VDD_RE.md](PARSEC_VDD_RE.md) has a way to hold it off.
 
 #### Add Virtual Display
 

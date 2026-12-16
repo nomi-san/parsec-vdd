@@ -110,7 +110,8 @@ Measured on driver 0.45.0.0, one process, pings sent from a separate thread:
 | ADD while the driver is idle | Completes in under 1 ms; the monitor appears in the display configuration ~30 to 40 ms later. |
 | REMOVE of a settled monitor | Completes in 6 to 14 ms; the monitor is gone within a few ms. |
 | ADD or REMOVE within ~3 s of a previous ADD or REMOVE | Waits until ~3.0 s after the previous one (3010 to 3017 ms measured). |
-| REMOVE of an index that isn't present | Succeeds at once, once the driver is settled. |
+| REMOVE of an index that isn't present | Succeeds at once, once the driver is settled. An index past 15 fails with `ERROR_INVALID_PARAMETER`. |
+| A sixth ADD or REMOVE while five wait, the one being worked on included | Fails at once with `ERROR_GEN_FAILURE` (31). |
 | REMOVE that times out and is cancelled with `CancelIoEx` | **Lost**: the monitor stays. |
 
 Give ADD and REMOVE a timeout longer than the 3-second hold (4 s or more).
@@ -203,6 +204,35 @@ pings had already stopped lasted 3.0 s. Closing the device handle does not
 remove monitors by itself; this watchdog is what cleans up after a host that
 exits or crashes without removing them. Any re-implementation must keep up the
 cadence (a dedicated thread or 100 ms timer is the standard pattern).
+
+### In the driver
+
+Read from `mm.dll` 0.45 (the watchdog at `0x1800025D0`, the worker at
+`0x180004550`) and measured on a Windows 10 laptop with an integrated GPU:
+
+- The watchdog looks every 100 ms. When the last ping is over 1000 ms old and
+  nothing waits in the request queue, it sets a flag and queues a job.
+- One worker takes the ADD and REMOVE requests from that queue and sleeps 3 s
+  after each, which is the hold. The queue has five places.
+- With the flag set, the worker removes **every** monitor, index 0 first, 3 s
+  apart. Pings that come back meanwhile change nothing.
+
+**A healthy host can lose its monitors too.** Windows calls the driver one
+callback at a time, IOCTLs included, and whenever Windows gives a monitor a
+swap chain the driver makes a new DXGI factory and D3D11 device inside the
+callback (`0x1800032C0`, `0x1800056D0`). Until Windows has rearranged its
+displays, no ping gets in. On that laptop most changes took 0.2 to 0.5 s, and
+the arrival of a second monitor 1.0 to 1.4 s: both were then removed in 6 of 7
+tries, with a ping sent every 100 ms.
+
+**Holding it off.** Send a REMOVE of an index past 15 right behind each ADD or
+REMOVE: it waits in the queue through the hold, so the watchdog doesn't fire,
+and it's refused after. Cancelled as soon as the driver has it (a ping sent
+after it is answered after it), it keeps its place in the queue and adds no
+hold of its own. With it, no monitor was lost in any of 11 tries. Outside of a
+hold nothing keeps the watchdog off, so a host should also notice a long gap
+between its answered pings, wait until every monitor is out, and add them
+again.
 
 ---
 
