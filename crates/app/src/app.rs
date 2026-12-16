@@ -33,8 +33,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// How often the app asks whether the service runs.
 const SERVICE_CHECK: Duration = Duration::from_secs(5);
 /// How often the open window looks at the drivers again, besides when
-/// Windows says displays changed.
-const MODEL_CHECK: Duration = Duration::from_secs(2);
+/// Windows says displays changed: listing them takes Windows 10 some 20 ms.
+const MODEL_CHECK: Duration = Duration::from_secs(10);
 /// How long a burst of display changes settles before the window looks.
 const SETTLE: Duration = Duration::from_millis(150);
 /// How long leaving waits for the mirrors' threads.
