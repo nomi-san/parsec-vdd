@@ -4,14 +4,20 @@
 //! the app waits for holds the picture up.
 
 use std::path::PathBuf;
+use std::ptr::null_mut;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use log::{debug, info};
 use vdd_core::VirtualDisplay;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXDOUBLECLK};
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetSystemMetrics, GetWindowRect, SM_CXDOUBLECLK, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    SetWindowPos, WM_DISPLAYCHANGE, WM_NCDESTROY,
+};
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
@@ -47,6 +53,8 @@ const RESIZING: (u32, Duration) = (8, Duration::from_millis(500));
 /// Windows loses some while displays change: it's then drawn again, or the
 /// mirror would wait for good.
 const TAKEN: Duration = Duration::from_millis(500);
+/// The window subclass that hears display changes.
+const HOOK_ID: usize = 1;
 
 /// What the window asks of its thread.
 enum Ask {
@@ -104,6 +112,8 @@ impl Mirror {
                     .with_window_icon(Icon::from_resource(1, None).ok()),
             )
             .map_err(|error| error.to_string())?;
+        // SAFETY: a live window of this thread; the hook has no data.
+        unsafe { SetWindowSubclass(view::hwnd(&window), Some(on_message), HOOK_ID, 0) };
         let outer = window.outer_size();
         let step = ((others % 8) as f32 * STEP * screen.scale) as i32;
         window.set_outer_position(PhysicalPosition::new(
@@ -247,6 +257,34 @@ impl Mirror {
         self.pressed = (!second).then_some((now, here));
         second
     }
+}
+
+/// Windows 10 loses where the picture goes in a window whenever displays
+/// change, and draws it from the frame's corner, cut off. Moving the window
+/// puts it right, and a pixel over and back at once goes unseen.
+unsafe extern "system" fn on_message(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _: usize,
+    _: usize,
+) -> LRESULT {
+    let mut at = RECT::default();
+    // SAFETY: the window this message is for; `at` takes its place.
+    unsafe {
+        if message == WM_DISPLAYCHANGE && GetWindowRect(hwnd, &mut at) != 0 {
+            let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+            for left in [at.left + 1, at.left] {
+                SetWindowPos(hwnd, null_mut(), left, at.top, 0, 0, flags);
+            }
+        }
+        if message == WM_NCDESTROY {
+            RemoveWindowSubclass(hwnd, Some(on_message), HOOK_ID);
+        }
+    }
+    // SAFETY: passing the message on, as a subclass must.
+    unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
 }
 
 /// v1's title.
