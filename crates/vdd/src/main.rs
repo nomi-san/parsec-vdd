@@ -23,7 +23,9 @@ mod cli {
 
     use vdd_core::gpu::{self, vendor};
     use vdd_core::parsec::{self as parsec, CustomMode};
-    use vdd_core::{DeviceState, Driver, DriverKind, Error, GpuTarget, ModeChange, settings};
+    use vdd_core::{
+        DeviceState, Driver, DriverKind, Error, GpuTarget, ModeChange, settings, topology,
+    };
 
     const HELP: &str = "\
 vdd [--driver parsec|lowlat] command [args...]
@@ -131,8 +133,12 @@ vdd [--driver parsec|lowlat] command [args...]
     }
 
     fn add(flag: Option<DriverKind>) -> Result<i32, String> {
+        let before = topology::before_add();
         let index = chosen(flag).add().map_err(text)?;
         println!("Added a virtual display with index {index}.");
+        if let Some(Err(error)) = before.map(topology::Before::extend_copies) {
+            println!("Warning: could not extend the desktop ({error}).");
+        }
         Ok(index as i32)
     }
 

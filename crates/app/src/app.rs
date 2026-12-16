@@ -3,14 +3,14 @@
 //! service runs.
 
 use std::path::PathBuf;
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use log::{info, warn};
 use tray_icon::menu::MenuId;
 use tray_icon::{MouseButton, TrayIconEvent};
 use vdd_core::settings::{self, Settings};
-use vdd_core::{DriverKind, logfile};
+use vdd_core::{DriverKind, logfile, topology};
 use winit::application::ApplicationHandler;
 use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
@@ -128,6 +128,8 @@ struct App {
     /// The settings page, while it's open.
     page: Option<Page>,
     checking: bool,
+    /// Puts the desktop right after the last add.
+    extending: Option<JoinHandle<()>>,
 }
 
 impl App {
@@ -145,6 +147,7 @@ impl App {
             model_at: Instant::now(),
             page: None,
             checking: false,
+            extending: None,
         }
     }
 
@@ -609,8 +612,17 @@ impl App {
 
     fn add_display(&mut self, kind: DriverKind) {
         let driver = drivers::driver(kind);
+        // The last add's copies aren't someone's choice: let them go first.
+        if let Some(extending) = self.extending.take() {
+            let _ = extending.join();
+        }
+        let before = topology::before_add();
         match driver.add() {
-            Ok(index) => info!("Added {} display {index}", driver.kind().name()),
+            Ok(index) => {
+                info!("Added {} display {index}", driver.kind().name());
+                self.extending =
+                    before.map(|before| thread::spawn(move || extended(before.extend_copies())));
+            }
             Err(error) => dialog::warn(self.owner(), &drivers::message(&*driver, &error, true)),
         }
     }
@@ -910,6 +922,14 @@ pub(crate) fn find(target: Target) -> Option<vdd_core::VirtualDisplay> {
         .ok()?
         .into_iter()
         .find(|display| display.index == target.index && !display.device_name.is_empty())
+}
+
+fn extended(result: std::io::Result<bool>) {
+    match result {
+        Ok(true) => info!("The add made a monitor a copy of another: extended the desktop"),
+        Ok(false) => {}
+        Err(error) => warn!("Can't extend the desktop ({error})"),
+    }
 }
 
 fn changed(display: &vdd_core::VirtualDisplay, done: bool) {
