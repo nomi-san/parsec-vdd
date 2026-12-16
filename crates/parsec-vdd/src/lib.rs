@@ -3,9 +3,9 @@
 //! when its adapter starts. `docs/PARSEC_VDD_RE.md` describes the protocol.
 //!
 //! The driver's monitors belong to no handle: one ping from anyone keeps them
-//! all, and about 1 s without one the driver starts removing them, then one
-//! about every 3 s. Whoever adds displays must make sure something pings
-//! every [`PING_INTERVAL`].
+//! all, and about 1 s without one the driver starts removing them, one about
+//! every 3 s, every one of them whatever pings come after. Whoever adds
+//! displays must make sure something pings every [`PING_INTERVAL`].
 
 use std::time::Duration;
 
