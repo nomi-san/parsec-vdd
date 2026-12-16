@@ -321,6 +321,15 @@ takes ~130 ms (a 100 ms stop-event wait plus a 30 ms sleep):
 The thread also calls `MM_query_adapter_status`, which only checks that the
 device can still be opened.
 
+**What the extend is for.** Windows 10 can make an added monitor, or one that's
+already there, a copy of another. On a laptop, each time a second virtual
+monitor arrived, the first one and the panel showed the same picture at
+1920x1080. The call above gives each its own again, and Windows remembers it
+for that set of monitors. It's for all of them, though, so copies made on
+purpose end too. While a virtual monitor is a copy, Windows 10 lists it as a
+target of the other monitor's adapter, with `0x3000000` added to its ID, so it
+can't be taken out of the copy on its own.
+
 **Privacy mode** (every pass, for the whole session): if any active path is
 off the virtual adapter, it supplies N paths to the virtual targets
 (`0x100 + i`) and calls `SetDisplayConfig(0x90)` (`SDC_TOPOLOGY_SUPPLIED |
