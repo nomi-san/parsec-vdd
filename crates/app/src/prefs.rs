@@ -151,6 +151,12 @@ pub fn set_language(code: &str) {
     }
 }
 
+/// The most pictures a second a mirror draws, where v1's setting says: v1
+/// drew 30 without it, a mirror now as many as the display has.
+pub fn mirroring_fps() -> Option<u32> {
+    get_u32(KEY, "MirroringFPS").filter(|fps| *fps > 0)
+}
+
 pub fn run_on_startup() -> bool {
     get_string(RUN, NAME).is_some()
 }

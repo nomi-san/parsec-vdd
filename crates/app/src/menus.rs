@@ -26,6 +26,8 @@ pub enum Pick {
     Rate(Target, u32),
     Turn(Target, Orientation),
     Primary(Target),
+    Screenshot(Target),
+    Mirror(Target),
     Remove(Target),
     Add(DriverKind),
     /// The settings page's parent GPU: a vendor, or none for Auto.
@@ -78,6 +80,8 @@ impl Pick {
                         Orientation::from_raw(turn.parse().ok()?),
                     )),
                     ("primary", []) => Some(Self::Primary(target)),
+                    ("screenshot", []) => Some(Self::Screenshot(target)),
+                    ("mirror", []) => Some(Self::Mirror(target)),
                     ("remove", []) => Some(Self::Remove(target)),
                     _ => None,
                 }
@@ -217,9 +221,13 @@ pub fn tile(display: &VirtualDisplay) -> Result<Menu, String> {
         &rate,
         &orientation,
         &PredefinedMenuItem::separator(),
-        // Screenshots and mirroring come with desktop duplication.
-        &MenuItem::with_id(id("screenshot".into()), t("t_take_screenshot"), false, None),
-        &MenuItem::with_id(id("mirror".into()), t("t_mirror_screen"), false, None),
+        &MenuItem::with_id(
+            id("screenshot".into()),
+            t("t_take_screenshot"),
+            active,
+            None,
+        ),
+        &MenuItem::with_id(id("mirror".into()), t("t_mirror_screen"), active, None),
         &MenuItem::with_id(
             id("primary".into()),
             t("t_set_primary"),
@@ -378,6 +386,14 @@ mod tests {
             Some(Pick::Remove(target))
         );
         assert_eq!(
+            Pick::from_id(&id("tile/lowlat/3/mirror")),
+            Some(Pick::Mirror(target))
+        );
+        assert_eq!(
+            Pick::from_id(&id("tile/lowlat/3/screenshot")),
+            Some(Pick::Screenshot(target))
+        );
+        assert_eq!(
             Pick::from_id(&id("add/parsec")),
             Some(Pick::Add(DriverKind::Parsec))
         );
@@ -406,7 +422,7 @@ mod tests {
         );
         for inert in [
             "tile/parsec/0/info",
-            "tile/parsec/0/mirror",
+            "tile/parsec/0/mirror/1",
             "exit",
             "add/nope",
         ] {

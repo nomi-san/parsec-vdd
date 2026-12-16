@@ -9,8 +9,8 @@ use std::time::Instant;
 use egui_directx11::Renderer;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromPoint, MonitorFromWindow,
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST,
+    MONITOR_DEFAULTTOPRIMARY, MONITORINFOEXW, MonitorFromPoint, MonitorFromWindow,
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
@@ -278,14 +278,19 @@ fn drop_shadow(hwnd: HWND) {
     }
 }
 
-fn hwnd(window: &Window) -> HWND {
+pub(crate) fn hwnd(window: &Window) -> HWND {
     match window.window_handle().map(|handle| handle.as_raw()) {
         Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get() as _,
         _ => std::ptr::null_mut(),
     }
 }
 
-fn cursor_monitor() -> HMONITOR {
+pub(crate) fn primary_monitor() -> HMONITOR {
+    // SAFETY: a plain query; the primary screen is at the origin.
+    unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) }
+}
+
+pub(crate) fn cursor_monitor() -> HMONITOR {
     let mut point = POINT { x: 0, y: 0 };
     // SAFETY: `point` takes the answer.
     unsafe {
@@ -295,7 +300,7 @@ fn cursor_monitor() -> HMONITOR {
 }
 
 /// The screens, in the order Windows lists them.
-fn monitors() -> Vec<HMONITOR> {
+pub(crate) fn monitors() -> Vec<HMONITOR> {
     unsafe extern "system" fn each(monitor: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> i32 {
         // SAFETY: the list `monitors` passed, alive for the call.
         unsafe { (*(data as *mut Vec<HMONITOR>)).push(monitor) };
@@ -314,39 +319,43 @@ fn monitors() -> Vec<HMONITOR> {
     list
 }
 
-/// The window's place and size, in pixels, centered in a screen's work
-/// area at the screen's scale.
-fn centered(monitor: HMONITOR) -> Option<(i32, i32, i32, i32)> {
-    let mut info = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        rcMonitor: RECT {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
-        },
-        rcWork: RECT {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
-        },
-        dwFlags: 0,
-    };
+/// A screen a window can open on.
+pub(crate) struct Place {
+    /// `\\.\DISPLAYn`.
+    pub name: String,
+    /// The screen without its taskbar, in the desktop's pixels.
+    pub work: RECT,
+    /// 1 at 100%.
+    pub scale: f32,
+}
+
+pub(crate) fn place(monitor: HMONITOR) -> Option<Place> {
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
     let (mut dpi_x, mut dpi_y) = (96, 96);
     // SAFETY: `info` has its size set; the DPIs take the answer.
     unsafe {
-        if GetMonitorInfoW(monitor, &mut info) == 0 {
+        if GetMonitorInfoW(monitor, (&raw mut info).cast()) == 0 {
             return None;
         }
         GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
     }
-    let scale = dpi_x as f32 / 96.0;
+    let end = info.szDevice.iter().position(|unit| *unit == 0);
+    Some(Place {
+        name: String::from_utf16_lossy(&info.szDevice[..end.unwrap_or(info.szDevice.len())]),
+        work: info.monitorInfo.rcWork,
+        scale: dpi_x as f32 / 96.0,
+    })
+}
+
+/// The window's place and size, in pixels, centered in a screen's work
+/// area at the screen's scale.
+fn centered(monitor: HMONITOR) -> Option<(i32, i32, i32, i32)> {
+    let Place { work, scale, .. } = place(monitor)?;
     let (width, height) = (
         (SIZE.x * scale).round() as i32,
         (SIZE.y * scale).round() as i32,
     );
-    let work = info.rcWork;
     Some((
         work.left + (work.right - work.left - width) / 2,
         work.top + (work.bottom - work.top - height) / 2,

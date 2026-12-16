@@ -28,6 +28,8 @@ windows = { workspace = true, features = [
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Threading",
 ] }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
@@ -39,6 +41,7 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Power",
     "Win32_System_Registry",
     "Win32_System_Services",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_UI_Controls",
     "Win32_UI_Controls_Dialogs",

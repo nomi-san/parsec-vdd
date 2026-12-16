@@ -7,6 +7,8 @@ mod app;
 #[cfg(windows)]
 mod assets;
 #[cfg(windows)]
+mod capture;
+#[cfg(windows)]
 mod dialog;
 #[cfg(windows)]
 mod drivers;
@@ -27,9 +29,15 @@ mod keeping;
 #[cfg(windows)]
 mod menus;
 #[cfg(windows)]
+mod mirror;
+#[cfg(windows)]
 mod page;
 #[cfg(windows)]
+mod painter;
+#[cfg(windows)]
 mod prefs;
+#[cfg(windows)]
+mod screenshot;
 #[cfg(all(windows, debug_assertions))]
 mod snapshot;
 #[cfg(windows)]

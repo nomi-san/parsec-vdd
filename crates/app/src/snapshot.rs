@@ -90,14 +90,6 @@ fn snapshot(args: &[String]) -> Result<String, String> {
             .map_err(|error| error.to_string())?;
     }
 
-    let rgba = gfx.read()?;
-    let out = std::fs::File::create(&file).map_err(|error| error.to_string())?;
-    let mut encoder = png::Encoder::new(std::io::BufWriter::new(out), width, height);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder
-        .write_header()
-        .and_then(|mut writer| writer.write_image_data(&rgba))
-        .map_err(|error| error.to_string())?;
+    crate::screenshot::save(file.as_ref(), width, height, &gfx.read()?)?;
     Ok(file)
 }

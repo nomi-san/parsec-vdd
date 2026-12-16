@@ -1,6 +1,8 @@
 //! The app: one event loop for the life of the process, holding the tray,
-//! the window while it's open, and the keeper while no service runs.
+//! the window and the mirrors while they're open, and the keeper while no
+//! service runs.
 
+use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -20,10 +22,11 @@ use crate::home::{self, Action, Model};
 use crate::i18n::{t, t1};
 use crate::keeping::{self, Keeping};
 use crate::menus::{self, Pick, Target};
+use crate::mirror::{Mirror, News};
 use crate::page::{LowlatForm, Page, PageAction};
 use crate::tray::{Item, Tray};
 use crate::view::View;
-use crate::{dialog, drivers, instance, prefs, update};
+use crate::{dialog, drivers, instance, prefs, screenshot, update};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -34,6 +37,8 @@ const SERVICE_CHECK: Duration = Duration::from_secs(5);
 const MODEL_CHECK: Duration = Duration::from_secs(2);
 /// How long a burst of display changes settles before the window looks.
 const SETTLE: Duration = Duration::from_millis(150);
+/// How long leaving waits for the mirrors' threads.
+const MIRRORS_END: Duration = Duration::from_secs(1);
 const REPOSITORY: &str = "https://github.com/nomi-san/parsec-vdd";
 
 #[derive(Debug)]
@@ -47,6 +52,10 @@ pub enum UserEvent {
     DisplaysChanged,
     /// `vdd custom`, run as administrator for the settings page, ended.
     Applied(Elevated),
+    /// A mirror's thread has news, the mirror named by its window.
+    Mirror(WindowId, News),
+    /// A screenshot is saved, or why it isn't.
+    Shot(Result<PathBuf, String>),
 }
 
 pub fn run() -> i32 {
@@ -91,6 +100,8 @@ pub fn run() -> i32 {
         let _ = show.send_event(UserEvent::Show);
     });
     crate::tray::forward(proxy.clone());
+    #[cfg(debug_assertions)]
+    pick_by_the_clock(&proxy);
     let mut app = App::new(proxy, open);
     if let Err(error) = event_loop.run_app(&mut app) {
         warn!("The event loop ended ({error})");
@@ -106,6 +117,8 @@ struct App {
     open_at_start: bool,
     tray: Option<Tray>,
     view: Option<View>,
+    /// Open whether the window is or not.
+    mirrors: Vec<Mirror>,
     keeping: Keeping,
     /// lowlat-idd's fallback display, run by the app.
     fallback: Fallback,
@@ -124,6 +137,7 @@ impl App {
             open_at_start,
             tray: None,
             view: None,
+            mirrors: Vec::new(),
             keeping: Keeping::default(),
             fallback: Fallback::default(),
             service_at: Instant::now(),
@@ -416,7 +430,7 @@ impl App {
     }
 
     /// A pick in a tile's menu or the add button's.
-    fn pick(&mut self, pick: Pick) {
+    fn pick(&mut self, event_loop: &ActiveEventLoop, pick: Pick) {
         if let Some(page) = &mut self.page {
             match pick {
                 Pick::Parent(vendor) => page.parsec.parent = vendor,
@@ -432,6 +446,8 @@ impl App {
             }
             Pick::Add(kind) => self.add_display(kind),
             Pick::Remove(target) => self.remove_display(target),
+            Pick::Screenshot(target) => self.screenshot(target),
+            Pick::Mirror(target) => self.mirror(event_loop, target),
             Pick::Size(target, width, height) => {
                 if let Some(display) = find(target) {
                     let sets = vdd_core::display::supported(&display.device_name);
@@ -489,6 +505,77 @@ impl App {
         self.refresh_model();
     }
 
+    /// Show the display's mirror: the one it has, or a new one.
+    fn mirror(&mut self, event_loop: &ActiveEventLoop, target: Target) {
+        if let Some(mirror) = self.mirrors.iter().find(|mirror| mirror.shows(target)) {
+            mirror.focus();
+            return;
+        }
+        let Some(display) = find(target) else {
+            return;
+        };
+        let others = self.mirrors.len();
+        match Mirror::open(event_loop, self.proxy.clone(), target, &display, others) {
+            Ok(mirror) => self.mirrors.push(mirror),
+            Err(why) => self.cannot("mirror the display", &why),
+        }
+    }
+
+    fn mirror_news(&mut self, id: WindowId, news: News) {
+        let Some(at) = self.mirrors.iter().position(|mirror| mirror.id() == id) else {
+            return;
+        };
+        match news {
+            News::Drawn => self.mirrors[at].show(),
+            News::Named(device_name) => self.mirrors[at].rename(&device_name),
+            News::Ended(why) => {
+                self.mirrors.remove(at);
+                if let Some(why) = why {
+                    self.cannot("mirror the display", &why);
+                }
+            }
+        }
+    }
+
+    /// Close the mirrors `which` names, each gone once its thread is.
+    fn close_mirrors(&mut self, which: impl Fn(&Mirror) -> bool) {
+        self.mirrors
+            .retain_mut(|mirror| !which(mirror) || !mirror.close());
+    }
+
+    /// Save what the display shows and open it. The display's mirror takes
+    /// it where there is one: Windows lets one program watch a display once.
+    fn screenshot(&self, target: Target) {
+        let Some(display) = find(target) else {
+            return;
+        };
+        let path = screenshot::path(display.number);
+        if let Some(mirror) = self.mirrors.iter().find(|mirror| mirror.shows(target)) {
+            mirror.shoot(path);
+            return;
+        }
+        let proxy = self.proxy.clone();
+        thread::spawn(move || {
+            let taken = screenshot::take(&display.device_name, &path).map(|()| path);
+            let _ = proxy.send_event(UserEvent::Shot(taken));
+        });
+    }
+
+    fn shot(&self, taken: Result<PathBuf, String>) {
+        match taken {
+            Ok(path) => {
+                info!("Saved {}", path.display());
+                open(&path.to_string_lossy());
+            }
+            Err(why) => self.cannot("take the screenshot", &why),
+        }
+    }
+
+    fn cannot(&self, what: &str, why: &str) {
+        warn!("Can't {what} ({why})");
+        dialog::warn(self.owner(), &format!("Could not {what}: {why}."));
+    }
+
     /// Use a language, save it as v1 did, and say everything in it.
     fn set_language(&mut self, code: &str) {
         info!("Language: {code}");
@@ -531,7 +618,10 @@ impl App {
     fn remove_display(&mut self, target: Target) {
         let driver = drivers::driver(target.driver);
         match driver.remove(target.index) {
-            Ok(()) => info!("Removed {} display {}", driver.kind().name(), target.index),
+            Ok(()) => {
+                info!("Removed {} display {}", driver.kind().name(), target.index);
+                self.close_mirrors(|mirror| mirror.target == target);
+            }
             Err(error) => dialog::warn(self.owner(), &drivers::message(&*driver, &error, false)),
         }
     }
@@ -545,10 +635,10 @@ impl App {
         else {
             return;
         };
-        match driver.remove(last.index) {
-            Ok(()) => info!("Removed {} display {}", driver.kind().name(), last.index),
-            Err(error) => dialog::warn(self.owner(), &drivers::message(&*driver, &error, false)),
-        }
+        self.remove_display(Target {
+            driver: driver.kind(),
+            index: last.index,
+        });
     }
 
     fn check_update(&mut self) {
@@ -603,6 +693,13 @@ impl App {
             self.keeping.stop(true);
         }
         self.fallback.stop();
+        // The mirrors' threads draw on their windows until they end.
+        self.close_mirrors(|_| true);
+        let until = Instant::now() + MIRRORS_END;
+        while self.mirrors.iter().any(Mirror::is_running) && Instant::now() < until {
+            thread::sleep(Duration::from_millis(5));
+        }
+        self.mirrors.clear();
         self.view = None;
         self.tray = None;
         event_loop.exit();
@@ -664,7 +761,7 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some(item) = Item::from_id(&id) {
                     self.act(event_loop, item);
                 } else if let Some(pick) = Pick::from_id(&id) {
-                    self.pick(pick);
+                    self.pick(event_loop, pick);
                 }
             }
             UserEvent::Update(result) => self.update_checked(result),
@@ -672,10 +769,18 @@ impl ApplicationHandler<UserEvent> for App {
                 self.model_at = self.model_at.min(Instant::now() + SETTLE);
             }
             UserEvent::Applied(ended) => self.applied(ended),
+            UserEvent::Mirror(id, news) => self.mirror_news(id, news),
+            UserEvent::Shot(taken) => self.shot(taken),
         }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if let Some(mirror) = self.mirrors.iter_mut().find(|mirror| mirror.id() == id) {
+            if mirror.on_event(&event) {
+                self.close_mirrors(|mirror| mirror.id() == id);
+            }
+            return;
+        }
         if self.view.as_ref().is_none_or(|view| view.id() != id) {
             return;
         }
@@ -799,7 +904,7 @@ pub(crate) fn model() -> Model {
 }
 
 /// The display a menu was made for, as it is now.
-fn find(target: Target) -> Option<vdd_core::VirtualDisplay> {
+pub(crate) fn find(target: Target) -> Option<vdd_core::VirtualDisplay> {
     drivers::driver(target.driver)
         .displays()
         .ok()?
@@ -810,5 +915,27 @@ fn find(target: Target) -> Option<vdd_core::VirtualDisplay> {
 fn changed(display: &vdd_core::VirtualDisplay, done: bool) {
     if !done {
         warn!("{} refused the change", display.device_name);
+    }
+}
+
+/// Debug builds only: menu picks by the clock, in seconds, to check what they
+/// do: `PARSECDISPLAY_PICKS=0 tile/parsec/0/mirror;5 tile/parsec/0/screenshot`.
+#[cfg(debug_assertions)]
+fn pick_by_the_clock(proxy: &EventLoopProxy<UserEvent>) {
+    for pick in std::env::var("PARSECDISPLAY_PICKS")
+        .iter()
+        .flat_map(|picks| picks.split(';'))
+    {
+        let Some((at, id)) = pick.split_once(' ') else {
+            continue;
+        };
+        let (Ok(at), id) = (at.parse(), MenuId::new(id)) else {
+            continue;
+        };
+        let proxy = proxy.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs_f32(at));
+            let _ = proxy.send_event(UserEvent::Menu(id));
+        });
     }
 }
