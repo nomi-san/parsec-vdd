@@ -23,7 +23,8 @@ use parsec_idd_proto::modes::Mode;
 use parsec_idd_proto::settings::Settings;
 
 use crate::device::Device;
-use crate::{display, file};
+use crate::display::{self, Layout};
+use crate::file;
 
 /// How long a call waits for the system.
 const BOUND: Duration = Duration::from_secs(3);
@@ -153,6 +154,7 @@ impl Controller {
             return Err(Error::Argument);
         }
         let deadline = Instant::now() + BOUND;
+        let before = display::layout();
         let plugged = self.device.plug(Plug {
             mode,
             lifetime,
@@ -179,6 +181,7 @@ impl Controller {
             plugged.os_target_id,
             Some(mode),
             kept,
+            before.as_ref(),
             deadline,
         );
         if let Err(refused @ Error::Display(_)) = shown {
@@ -201,7 +204,12 @@ impl Controller {
 
     /// Wait for the system to show the monitor at `slot`, making it active
     /// when the system does not, then put it at `mode` -- which a saved
-    /// arrangement may have overruled.
+    /// arrangement may have overruled. `before` is the layout it was plugged
+    /// to, when it was just now.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one monitor, what it's to be put at, and what beside"
+    )]
     fn show(
         &self,
         slot: u8,
@@ -209,13 +217,19 @@ impl Controller {
         target: u32,
         mode: Option<Mode>,
         kept: bool,
+        before: Option<&Layout>,
         deadline: Instant,
     ) -> Result<(), Error> {
         let own = (Instant::now() + THE_SYSTEMS_OWN).min(deadline);
-        let mut shown = wait(own, || display::shown(adapter, target));
+        // A copy of another monitor isn't shown: no use waiting on.
+        let mut shown = wait(own, || match display::shown(adapter, target) {
+            None if display::is_copy(adapter, target) => Some(None),
+            shown => shown.map(Some),
+        })
+        .flatten();
         if shown.is_none() {
             let save = kept && display::others_active(adapter);
-            display::activate(adapter, target, save)
+            display::activate(adapter, target, before, save)
                 .map_err(|code| Error::Display(i32::try_from(code).unwrap_or(i32::MAX)))?;
             shown = wait(deadline, || display::shown(adapter, target));
         }
@@ -301,13 +315,14 @@ impl Controller {
         }
         let (adapter, target) = (entry.os_adapter_luid, entry.os_target_id);
         // Shown first, so the system can be asked what it offers.
-        self.show(slot, adapter, target, None, kept, deadline)?;
+        self.show(slot, adapter, target, None, kept, None, deadline)?;
         let name = display::shown(adapter, target)
             .ok_or(Error::NotReady(slot))?
             .name;
         if display::offers(&name, mode) {
-            self.show(slot, adapter, target, Some(mode), kept, deadline)?;
+            self.show(slot, adapter, target, Some(mode), kept, None, deadline)?;
         } else {
+            let before = display::layout();
             let plugged = self.device.replug(slot, mode)?;
             self.show(
                 slot,
@@ -315,6 +330,7 @@ impl Controller {
                 plugged.os_target_id,
                 Some(mode),
                 kept,
+                before.as_ref(),
                 deadline,
             )?;
         }

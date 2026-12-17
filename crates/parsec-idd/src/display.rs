@@ -9,14 +9,15 @@
 use parsec_idd_proto::modes::Mode;
 use vdd_core::gpu::is_indirect;
 use windows_sys::Win32::Devices::Display::{
-    DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_MODE_INFO,
-    DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_VIRTUAL,
+    DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+    DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
+    DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_VIRTUAL,
     DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_WIRED, DISPLAYCONFIG_PATH_INFO,
     DISPLAYCONFIG_ROTATION_IDENTITY, DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_SOURCE_MODE,
-    DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY, DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes,
-    QDC_ALL_PATHS, QDC_ONLY_ACTIVE_PATHS, QUERY_DISPLAY_CONFIG_FLAGS, QueryDisplayConfig,
-    SDC_ALLOW_CHANGES, SDC_APPLY, SDC_SAVE_TO_DATABASE, SDC_USE_SUPPLIED_DISPLAY_CONFIG,
-    SetDisplayConfig,
+    DISPLAYCONFIG_TARGET_DEVICE_NAME, DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY,
+    DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ALL_PATHS, QDC_ONLY_ACTIVE_PATHS,
+    QUERY_DISPLAY_CONFIG_FLAGS, QueryDisplayConfig, SDC_ALLOW_CHANGES, SDC_APPLY,
+    SDC_SAVE_TO_DATABASE, SDC_USE_SUPPLIED_DISPLAY_CONFIG, SetDisplayConfig,
 };
 use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, LUID};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -43,6 +44,7 @@ pub(crate) struct Shown {
 }
 
 /// The configuration, as asked.
+#[derive(Clone)]
 struct Config {
     paths: Vec<DISPLAYCONFIG_PATH_INFO>,
     modes: Vec<DISPLAYCONFIG_MODE_INFO>,
@@ -200,15 +202,75 @@ pub(crate) fn others_active(adapter: u64) -> bool {
     lit().into_iter().any(|path| real_beside(path, adapter))
 }
 
-/// Make the monitor active beside what is: the active paths and one more,
-/// from a source of its adapter no active path uses, the system choosing the
-/// modes and the place. Saved to the system's store only when asked.
-pub(crate) fn activate(adapter: u64, target: u32, save: bool) -> Result<(), u32> {
-    let active = query(QDC_ONLY_ACTIVE_PATHS).ok_or(1u32)?;
-    let all = query(QDC_ALL_PATHS).ok_or(1u32)?;
-    let used = |source: u32| {
-        active
+/// The monitors that are on and their modes, to light another beside.
+#[derive(Clone)]
+pub(crate) struct Layout(Config);
+
+/// The layout now; none where this session can't see the desktop.
+pub(crate) fn layout() -> Option<Layout> {
+    query(QDC_ONLY_ACTIVE_PATHS).map(Layout)
+}
+
+/// Whether the monitor at `adapter`'s `target` is lit as a copy of another,
+/// as Windows 10 does with one it hasn't seen beside the others. It's then a
+/// monitor of the GPU's adapter, known by its device alone.
+pub(crate) fn is_copy(adapter: u64, target: u32) -> bool {
+    let Some(ours) = connected(adapter, target).and_then(|path| device(&path)) else {
+        return false;
+    };
+    query(QDC_ONLY_ACTIVE_PATHS).is_some_and(|config| {
+        config
             .paths
+            .iter()
+            .any(|path| !targets(path, adapter, target) && device(path).as_ref() == Some(&ours))
+    })
+}
+
+/// A path that could show the monitor at `adapter`'s `target`.
+fn connected(adapter: u64, target: u32) -> Option<DISPLAYCONFIG_PATH_INFO> {
+    let all = query(QDC_ALL_PATHS)?;
+    all.paths
+        .into_iter()
+        .find(|path| targets(path, adapter, target) && path.targetInfo.targetAvailable != 0)
+}
+
+/// The monitor's device, the same whichever adapter's path it is on.
+fn device(path: &DISPLAYCONFIG_PATH_INFO) -> Option<Vec<u16>> {
+    // SAFETY: plain data, for which zero is a value.
+    let mut name: DISPLAYCONFIG_TARGET_DEVICE_NAME = unsafe { core::mem::zeroed() };
+    name.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+    name.header.size = u32::try_from(size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>()).unwrap_or(0);
+    name.header.adapterId = path.targetInfo.adapterId;
+    name.header.id = path.targetInfo.id;
+    // SAFETY: a request of the size it says.
+    if unsafe { DisplayConfigGetDeviceInfo(&raw mut name.header) } != 0 {
+        return None;
+    }
+    let end = name.monitorDevicePath.iter().position(|&c| c == 0)?;
+    (end > 0).then(|| name.monitorDevicePath[..end].to_vec())
+}
+
+/// Make the monitor active beside `before`, the layout it arrived to, or
+/// beside what is on now: those paths and one more, from a source of its
+/// adapter none of them uses, the system choosing its mode and place. Where
+/// it's a copy of another monitor, it's one no longer, and the other is as it
+/// was `before`. Saved to the system's store only when asked.
+pub(crate) fn activate(
+    adapter: u64,
+    target: u32,
+    before: Option<&Layout>,
+    save: bool,
+) -> Result<(), u32> {
+    let all = query(QDC_ALL_PATHS).ok_or(1u32)?;
+    let Config { mut paths, modes } = match before {
+        Some(layout) => layout.0.clone(),
+        None => query(QDC_ONLY_ACTIVE_PATHS).ok_or(1u32)?,
+    };
+    let ours = connected(adapter, target).and_then(|path| device(&path));
+    paths
+        .retain(|path| !targets(path, adapter, target) && (ours.is_none() || device(path) != ours));
+    let used = |source: u32| {
+        paths
             .iter()
             .any(|p| value(p.sourceInfo.adapterId) == adapter && p.sourceInfo.id == source)
     };
@@ -222,20 +284,19 @@ pub(crate) fn activate(adapter: u64, target: u32, save: bool) -> Result<(), u32>
     path.flags = DISPLAYCONFIG_PATH_ACTIVE;
     path.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
     path.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-    let mut paths = active.paths;
     paths.push(path);
     let mut flags = SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES;
     if save {
         flags |= SDC_SAVE_TO_DATABASE;
     }
     // SAFETY: the paths and modes of one query, and the path added from
-    // another of the same moment.
+    // another, its modes left to the system.
     let status = unsafe {
         SetDisplayConfig(
             u32::try_from(paths.len()).unwrap_or(0),
             paths.as_ptr(),
-            u32::try_from(active.modes.len()).unwrap_or(0),
-            active.modes.as_ptr(),
+            u32::try_from(modes.len()).unwrap_or(0),
+            modes.as_ptr(),
             flags,
         )
     };
