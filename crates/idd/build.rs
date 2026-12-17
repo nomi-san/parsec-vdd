@@ -64,7 +64,7 @@ BEGIN
     BLOCK "040904B0"
     BEGIN
       VALUE "CompanyName", "nomi-san"
-      VALUE "FileDescription", "Parsec Display, indirect display driver"
+      VALUE "FileDescription", "Open Parsec Display, indirect display driver"
       VALUE "FileVersion", "{version}"
       VALUE "InternalName", "parsec-idd"
       VALUE "OriginalFilename", "parsec_idd.dll"

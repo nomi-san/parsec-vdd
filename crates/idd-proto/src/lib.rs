@@ -44,13 +44,15 @@ pub struct Guid {
     pub data4: [u8; 8],
 }
 
+/// The adapter's name in the device list, which people read and nothing is
+/// found by.
+pub const DEVICE: &str = "Open Parsec Display Adapter";
+/// The driver's provider and the adapter's maker.
+pub const PROVIDER: &str = "nomi-san";
+
 // The driver's identity. **None of it ever changes**: Windows knows the
 // driver, its monitors and where each was on the desktop by these.
 
-/// The adapter's name in the device list.
-pub const DEVICE: &str = "Parsec Display";
-/// The driver's provider and the adapter's maker.
-pub const PROVIDER: &str = "nomi-san";
 pub const HARDWARE_ID: &str = r"Root\parsec-idd";
 /// The driver's name in its log's lines.
 pub const LOG: &str = "parsec-idd";

@@ -1,9 +1,9 @@
 ;
-; Parsec Display: parsec-idd, a user-mode indirect display driver.
+; Open Parsec Display: parsec-idd, a user-mode indirect display driver.
 ;
 ; scripts/package-idd.sh stamps the driver's version and the framework's into
-; it, and catalogues the package. The names are the driver's identity, the same
-; in crates/idd-proto/src/lib.rs, and never change.
+; it, and catalogues the package. The names are the same in
+; crates/idd-proto/src/lib.rs, and but for the device's never change.
 ;
 
 [Version]
@@ -76,8 +76,8 @@ UmdfExtensions=IddCx0102
 
 [Strings]
 ProviderName="nomi-san"
-DiskName="Parsec Display"
+DiskName="Open Parsec Display"
 WudfRdDisplayName="Windows Driver Foundation - User-mode Driver Framework Reflector"
-DeviceName="Parsec Display"
+DeviceName="Open Parsec Display Adapter"
 REG_MULTI_SZ=0x00010000
 REG_SZ=0x00000000
