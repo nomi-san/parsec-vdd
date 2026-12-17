@@ -47,7 +47,7 @@ pub mod vendor {
 }
 
 #[cfg(windows)]
-pub use list::{list, show_true_outputs};
+pub use list::{Order, in_order, is_indirect, list, show_true_outputs};
 
 #[cfg(windows)]
 mod list {
@@ -56,7 +56,8 @@ mod list {
     use std::sync::Once;
 
     use windows::Win32::Graphics::Dxgi::{
-        CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter1, IDXGIFactory1,
+        CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+        DXGI_GPU_PREFERENCE_MINIMUM_POWER, IDXGIAdapter1, IDXGIFactory1, IDXGIFactory6,
     };
     use windows_sys::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW};
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
@@ -79,25 +80,66 @@ mod list {
             let Ok(adapter) = (unsafe { factory.EnumAdapters1(index) }) else {
                 break;
             };
-            // SAFETY: the adapter just listed.
-            let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
-                continue;
-            };
-            let luid =
-                (i64::from(desc.AdapterLuid.HighPart) << 32) | i64::from(desc.AdapterLuid.LowPart);
-            if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 || !renders(luid) {
-                continue;
+            if let Some(gpu) = describe(&adapter, gpus.len()) {
+                gpus.push(Gpu {
+                    renders: lists(&adapter, monitor_id),
+                    ..gpu
+                });
             }
-            gpus.push(Gpu {
-                index: gpus.len(),
-                name: from_wide(&desc.Description),
-                vendor_id: desc.VendorId,
-                device_id: desc.DeviceId,
-                luid,
-                renders: lists(&adapter, monitor_id),
-            });
         }
         gpus
+    }
+
+    /// An order Windows lists the GPUs in.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Order {
+        /// The fastest first.
+        Performance,
+        /// The power-saving one first: the integrated GPU where there is one.
+        Power,
+    }
+
+    /// The GPUs that render, in Windows' own order for `order`; what they list
+    /// isn't asked. None before Windows 10 1803, which has no such orders.
+    pub fn in_order(order: Order) -> Vec<Gpu> {
+        let preference = match order {
+            Order::Performance => DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+            Order::Power => DXGI_GPU_PREFERENCE_MINIMUM_POWER,
+        };
+        let mut gpus = Vec::new();
+        // SAFETY: a plain factory, released when dropped.
+        let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory6>() }) else {
+            return gpus;
+        };
+        for index in 0.. {
+            // SAFETY: the factory above; the end of the list is an error.
+            let Ok(adapter) =
+                (unsafe { factory.EnumAdapterByGpuPreference::<IDXGIAdapter1>(index, preference) })
+            else {
+                break;
+            };
+            gpus.extend(describe(&adapter, gpus.len()));
+        }
+        gpus
+    }
+
+    /// The adapter as a GPU; none for one that doesn't render.
+    fn describe(adapter: &IDXGIAdapter1, index: usize) -> Option<Gpu> {
+        // SAFETY: a live adapter.
+        let desc = unsafe { adapter.GetDesc1() }.ok()?;
+        let luid =
+            (i64::from(desc.AdapterLuid.HighPart) << 32) | i64::from(desc.AdapterLuid.LowPart);
+        if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 || !renders(luid) {
+            return None;
+        }
+        Some(Gpu {
+            index,
+            name: from_wide(&desc.Description),
+            vendor_id: desc.VendorId,
+            device_id: desc.DeviceId,
+            luid,
+            renders: false,
+        })
     }
 
     /// An output of `adapter` shows a monitor whose ID contains `monitor_id`.
@@ -222,6 +264,19 @@ mod list {
     /// The kernel calls the adapter a GPU that renders, not an indirect display
     /// adapter or a software one. Kept when the kernel can't tell.
     fn renders(luid: i64) -> bool {
+        kind(luid).is_none_or(|bits| {
+            bits & RENDER_SUPPORTED != 0 && bits & (SOFTWARE_DEVICE | INDIRECT_DISPLAY_DEVICE) == 0
+        })
+    }
+
+    /// Whether an adapter is an indirect display's, whatever connection its
+    /// driver reports; none when the kernel can't tell.
+    pub fn is_indirect(luid: i64) -> Option<bool> {
+        kind(luid).map(|bits| bits & INDIRECT_DISPLAY_DEVICE != 0)
+    }
+
+    /// The kernel's bits for an adapter's kind.
+    fn kind(luid: i64) -> Option<u32> {
         let mut open = OpenAdapterFromLuid {
             luid_low: luid as u32,
             luid_high: (luid >> 32) as i32,
@@ -229,7 +284,7 @@ mod list {
         };
         // SAFETY: `open` is ours; the call fills in the handle.
         if unsafe { D3DKMTOpenAdapterFromLuid(&mut open) } != 0 {
-            return true;
+            return None;
         }
         let mut bits = 0u32;
         let query = QueryAdapterInfo {
@@ -246,8 +301,6 @@ mod list {
                 adapter: open.adapter,
             })
         };
-        !known
-            || (bits & RENDER_SUPPORTED != 0
-                && bits & (SOFTWARE_DEVICE | INDIRECT_DISPLAY_DEVICE) == 0)
+        known.then_some(bits)
     }
 }
