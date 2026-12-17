@@ -9,17 +9,17 @@ use crate::mode::{Mode, ModeChange, Orientation};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DriverKind {
     Parsec,
-    Lowlat,
+    Idd,
 }
 
 impl DriverKind {
-    pub const ALL: [Self; 2] = [Self::Parsec, Self::Lowlat];
+    pub const ALL: [Self; 2] = [Self::Parsec, Self::Idd];
 
     /// The name `--driver` and the settings take.
     pub fn parse(text: &str) -> Option<Self> {
         match text.trim().to_ascii_lowercase().as_str() {
             "parsec" | "parsec-vdd" => Some(Self::Parsec),
-            "lowlat" | "lowlat-idd" => Some(Self::Lowlat),
+            "idd" | "parsec-idd" => Some(Self::Idd),
             _ => None,
         }
     }
@@ -27,7 +27,7 @@ impl DriverKind {
     pub fn id(self) -> &'static str {
         match self {
             Self::Parsec => "parsec",
-            Self::Lowlat => "lowlat",
+            Self::Idd => "idd",
         }
     }
 
@@ -35,7 +35,7 @@ impl DriverKind {
     pub fn name(self) -> &'static str {
         match self {
             Self::Parsec => "Parsec VDD",
-            Self::Lowlat => "lowlat-idd",
+            Self::Idd => "parsec-idd",
         }
     }
 }
@@ -82,7 +82,7 @@ pub struct DriverStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VirtualDisplay {
     pub driver: DriverKind,
-    /// Parsec VDD's index, or lowlat-idd's slot.
+    /// Parsec VDD's index, or parsec-idd's slot.
     pub index: u32,
     /// `\\.\DISPLAYn`; empty when this session's desktop doesn't show it.
     pub device_name: String,

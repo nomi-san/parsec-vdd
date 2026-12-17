@@ -1,6 +1,7 @@
 //! The native menus the window opens: a tile's, as v1's, and the add
 //! button's, with every installed driver.
 
+use parsec_idd::{GpuName, GpuSetting};
 use tray_icon::menu::{
     CheckMenuItem, ContextMenu, Icon, IconMenuItem, IsMenuItem, Menu, MenuId, MenuItem,
     PredefinedMenuItem, Submenu,
@@ -8,7 +9,6 @@ use tray_icon::menu::{
 use vdd_core::display::{self, ModeSet};
 use vdd_core::mode::Orientation;
 use vdd_core::{DriverKind, VirtualDisplay};
-use vdd_lowlat::{GpuName, GpuSetting};
 
 use crate::i18n::t;
 
@@ -32,9 +32,9 @@ pub enum Pick {
     Add(DriverKind),
     /// The settings page's parent GPU: a vendor, or none for Auto.
     Parent(Option<u32>),
-    /// The settings page's GPU for lowlat-idd.
+    /// The settings page's GPU for parsec-idd.
     Gpu(GpuSetting),
-    /// The settings page's pointer for lowlat-idd: drawn, or the hardware cursor.
+    /// The settings page's pointer for parsec-idd: drawn, or the hardware cursor.
     Pointer(bool),
 }
 
@@ -280,9 +280,9 @@ pub fn parent(current: Option<u32>) -> Result<Menu, String> {
     Ok(menu)
 }
 
-/// lowlat-idd's GPU list: the driver's pick, the power-saving GPU, then each
+/// parsec-idd's GPU list: the driver's pick, the power-saving GPU, then each
 /// GPU; a vendor saved by another tool shows too.
-pub fn lowlat_gpu(current: GpuSetting, gpus: &[GpuName]) -> Result<Menu, String> {
+pub fn idd_gpu(current: GpuSetting, gpus: &[GpuName]) -> Result<Menu, String> {
     let failed = |error: tray_icon::menu::Error| error.to_string();
     let menu = Menu::new();
     let add = |id: String, label: String, setting: GpuSetting| {
@@ -323,7 +323,7 @@ pub fn lowlat_gpu(current: GpuSetting, gpus: &[GpuName]) -> Result<Menu, String>
     Ok(menu)
 }
 
-/// lowlat-idd's pointer: the hardware cursor, or drawn into the pictures.
+/// parsec-idd's pointer: the hardware cursor, or drawn into the pictures.
 pub fn pointer(drawn: bool) -> Result<Menu, String> {
     let menu = Menu::new();
     for (word, key, is_drawn) in [
@@ -366,31 +366,31 @@ mod tests {
     #[test]
     fn reads_its_ids() {
         let target = Target {
-            driver: DriverKind::Lowlat,
+            driver: DriverKind::Idd,
             index: 3,
         };
         assert_eq!(
-            Pick::from_id(&id("tile/lowlat/3/size/2560x1440")),
+            Pick::from_id(&id("tile/idd/3/size/2560x1440")),
             Some(Pick::Size(target, 2560, 1440))
         );
         assert_eq!(
-            Pick::from_id(&id("tile/lowlat/3/rate/144")),
+            Pick::from_id(&id("tile/idd/3/rate/144")),
             Some(Pick::Rate(target, 144))
         );
         assert_eq!(
-            Pick::from_id(&id("tile/lowlat/3/turn/1")),
+            Pick::from_id(&id("tile/idd/3/turn/1")),
             Some(Pick::Turn(target, Orientation::Portrait))
         );
         assert_eq!(
-            Pick::from_id(&id("tile/lowlat/3/remove")),
+            Pick::from_id(&id("tile/idd/3/remove")),
             Some(Pick::Remove(target))
         );
         assert_eq!(
-            Pick::from_id(&id("tile/lowlat/3/mirror")),
+            Pick::from_id(&id("tile/idd/3/mirror")),
             Some(Pick::Mirror(target))
         );
         assert_eq!(
-            Pick::from_id(&id("tile/lowlat/3/screenshot")),
+            Pick::from_id(&id("tile/idd/3/screenshot")),
             Some(Pick::Screenshot(target))
         );
         assert_eq!(

@@ -7,7 +7,7 @@ default-members = [
     "crates/core",
     "crates/egui-directx11",
     "crates/idd-proto",
-    "crates/lowlat",
+    "crates/parsec-idd",
     "crates/parsec-vdd",
     "crates/vdd",
 ]
@@ -23,7 +23,7 @@ publish = false
 [workspace.dependencies]
 parsec-vdd = { path = "crates/parsec-vdd" }
 vdd-core = { path = "crates/core" }
-vdd-lowlat = { path = "crates/lowlat" }
+parsec-idd = { path = "crates/parsec-idd" }
 parsec-idd-proto = { path = "crates/idd-proto" }
 log = "0.4"
 egui = "0.38"
@@ -35,10 +35,6 @@ embed-resource = "3"
 png = "0.18"
 windows = "0.62"
 windows-sys = "0.61"
-# lowlat-idd's own controller and brand, pinned together:
-# the driver and its controller must speak the same protocol.
-lowlat-vdd-ctl = { git = "https://github.com/nomi-san/lowlat", rev = "870350cb453a621ba44b6a94158477c257cde01d" }
-lowlat-brand = { git = "https://github.com/nomi-san/lowlat", rev = "870350cb453a621ba44b6a94158477c257cde01d" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

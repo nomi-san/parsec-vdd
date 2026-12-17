@@ -1,6 +1,6 @@
 [package]
 name = "parsec-display"
-description = "ParsecDisplay: the tray and window for Parsec VDD and lowlat-idd"
+description = "ParsecDisplay: the tray and window for Parsec VDD and parsec-idd"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,7 +14,7 @@ path = "src/main.rs"
 
 [target.'cfg(windows)'.dependencies]
 vdd-core.workspace = true
-vdd-lowlat.workspace = true
+parsec-idd.workspace = true
 egui-directx11.workspace = true
 egui.workspace = true
 egui-winit.workspace = true

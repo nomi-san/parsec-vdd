@@ -3,7 +3,7 @@
 
 fn main() {
     #[cfg(windows)]
-    match vdd_lowlat::Bound::plug() {
+    match parsec_idd::Bound::plug() {
         Ok(display) => {
             println!("Plugged a bound display at slot {}", display.slot());
             std::thread::sleep(std::time::Duration::from_secs(3));

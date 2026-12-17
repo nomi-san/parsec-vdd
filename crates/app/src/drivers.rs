@@ -7,7 +7,7 @@ use crate::i18n::{t, t1};
 pub fn driver(kind: DriverKind) -> Box<dyn Driver> {
     match kind {
         DriverKind::Parsec => Box::new(vdd_core::parsec::Parsec),
-        DriverKind::Lowlat => Box::new(vdd_lowlat::Lowlat::new()),
+        DriverKind::Idd => Box::new(parsec_idd::Idd),
     }
 }
 
@@ -18,8 +18,8 @@ pub fn installed(kind: DriverKind) -> bool {
 /// The preferred driver, else the only one installed, else Parsec VDD.
 pub fn preferred() -> DriverKind {
     settings::preferred_driver().unwrap_or_else(|| {
-        if !installed(DriverKind::Parsec) && installed(DriverKind::Lowlat) {
-            DriverKind::Lowlat
+        if !installed(DriverKind::Parsec) && installed(DriverKind::Idd) {
+            DriverKind::Idd
         } else {
             DriverKind::Parsec
         }

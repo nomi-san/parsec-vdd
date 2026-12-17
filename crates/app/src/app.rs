@@ -23,7 +23,7 @@ use crate::i18n::{t, t1};
 use crate::keeping::{self, Keeping};
 use crate::menus::{self, Pick, Target};
 use crate::mirror::{Answer, Mirror, News};
-use crate::page::{LowlatForm, Page, PageAction};
+use crate::page::{IddForm, Page, PageAction};
 use crate::pointer::{self, Hotkey, Jump};
 use crate::tray::{Item, Tray};
 use crate::view::View;
@@ -128,7 +128,7 @@ struct App {
     /// The pointer, on its way to a display or back.
     jump: Option<Jump>,
     keeping: Keeping,
-    /// lowlat-idd's fallback display, run by the app.
+    /// parsec-idd's fallback display, run by the app.
     fallback: Fallback,
     service_at: Instant,
     model: Model,
@@ -325,17 +325,15 @@ impl App {
                 None
             }
             PageAction::ParentMenu(at) => Some((menus::parent(page.parsec.parent), at)),
-            PageAction::GpuMenu(at) => {
-                Some((menus::lowlat_gpu(page.lowlat.gpu, &page.lowlat.gpus), at))
-            }
-            PageAction::PointerMenu(at) => Some((menus::pointer(page.lowlat.pointer_drawn), at)),
+            PageAction::GpuMenu(at) => Some((menus::idd_gpu(page.idd.gpu, &page.idd.gpus), at)),
+            PageAction::PointerMenu(at) => Some((menus::pointer(page.idd.pointer_drawn), at)),
             PageAction::LoadEdid => {
                 let filter = [("EDID", "*.bin;*.edid;*.dat;*.raw"), ("*.*", "*.*")];
                 if let Some(path) = dialog::open_file(owner, &filter) {
                     match std::fs::read(&path) {
-                        Ok(bytes) if vdd_lowlat::valid_edid(&bytes) => {
-                            page.lowlat.edid = Some(bytes);
-                            page.lowlat.edid_file = path
+                        Ok(bytes) if parsec_idd::valid_edid(&bytes) => {
+                            page.idd.edid = Some(bytes);
+                            page.idd.edid_file = path
                                 .file_name()
                                 .map(|name| name.to_string_lossy().into_owned());
                         }
@@ -346,8 +344,8 @@ impl App {
                 None
             }
             PageAction::ResetEdid => {
-                page.lowlat.edid = None;
-                page.lowlat.edid_file = None;
+                page.idd.edid = None;
+                page.idd.edid_file = None;
                 None
             }
             PageAction::Apply => {
@@ -368,7 +366,7 @@ impl App {
         self.request_redraw();
     }
 
-    /// Save what changed on the page: lowlat-idd's settings here, at once;
+    /// Save what changed on the page: parsec-idd's settings here, at once;
     /// Parsec VDD's through `vdd custom` as administrator, which answers
     /// later. The page closes when all is saved, as v1's did.
     fn apply_page(&mut self) {
@@ -379,10 +377,10 @@ impl App {
         if page.busy {
             return;
         }
-        let lowlat = match page.lowlat.changes() {
+        let idd = match page.idd.changes() {
             Ok(changes) => changes,
             Err(slot) => {
-                page.tab = DriverKind::Lowlat;
+                page.tab = DriverKind::Idd;
                 dialog::warn(owner, &t1("t_msg_custom_invalid_slot", slot));
                 return;
             }
@@ -395,14 +393,14 @@ impl App {
                 return;
             }
         };
-        if let Some(settings) = lowlat {
-            if let Err(error) = vdd_lowlat::change_settings(&settings) {
-                warn!("Can't save lowlat-idd's settings ({error})");
+        if let Some(settings) = idd {
+            if let Err(error) = parsec_idd::change_settings(&settings) {
+                warn!("Can't save parsec-idd's settings ({error})");
                 dialog::warn(owner, &error.to_string());
                 return;
             }
-            info!("Saved lowlat-idd's settings");
-            page.lowlat = LowlatForm::load();
+            info!("Saved parsec-idd's settings");
+            page.idd = IddForm::load();
         }
         let Some(words) = parsec else {
             self.page = None;
@@ -447,8 +445,8 @@ impl App {
         if let Some(page) = &mut self.page {
             match pick {
                 Pick::Parent(vendor) => page.parsec.parent = vendor,
-                Pick::Gpu(gpu) => page.lowlat.gpu = gpu,
-                Pick::Pointer(drawn) => page.lowlat.pointer_drawn = drawn,
+                Pick::Gpu(gpu) => page.idd.gpu = gpu,
+                Pick::Pointer(drawn) => page.idd.pointer_drawn = drawn,
                 _ => {}
             }
         }
@@ -640,13 +638,13 @@ impl App {
         self.hint_mirrors();
     }
 
-    /// lowlat-idd's fallback display: wanted while the setting is on and
-    /// lowlat-idd takes new displays; Parsec VDD's is the service's, or the
+    /// parsec-idd's fallback display: wanted while the setting is on and
+    /// parsec-idd takes new displays; Parsec VDD's is the service's, or the
     /// portable keeper's.
     fn check_fallback(&mut self) {
         let wanted = Settings::load().fallback
-            && drivers::preferred() == DriverKind::Lowlat
-            && drivers::installed(DriverKind::Lowlat);
+            && drivers::preferred() == DriverKind::Idd
+            && drivers::installed(DriverKind::Idd);
         self.fallback.check(wanted);
     }
 

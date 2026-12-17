@@ -1,5 +1,4 @@
-//! lowlat-idd as a [`Driver`], through lowlat's own controller
-//! (`lowlat-vdd-ctl`), pinned with lowlat's brand in the workspace.
+//! parsec-idd, our own display driver (`crates/idd`), as a [`Driver`].
 //!
 //! Its monitors need no pings: the ones added here are kept, owned by no
 //! handle, and live until removed or until the driver stops. The GPU is a
@@ -7,21 +6,27 @@
 
 #![cfg(windows)]
 
-use lowlat_vdd_ctl::{
-    Controller, Edid, Error as Refusal, Gpu as FileGpu, GpuChoice, Lifetime, Monitor, Pointer,
-};
-use vdd_core::display;
-use vdd_core::gpu::vendor;
+mod controller;
+mod device;
+mod display;
+mod file;
+
+use controller::{Controller, Error as Refusal, Monitor};
+use parsec_idd_proto::control::Lifetime;
+use parsec_idd_proto::edid::Edid;
+use parsec_idd_proto::modes::Mode as DriverMode;
+use parsec_idd_proto::settings::{Gpu as FileGpu, GpuChoice, Pointer};
+use parsec_idd_proto::{MAX_MONITORS, MONITOR_ID};
+use vdd_core::gpu::{Order, in_order, vendor};
 use vdd_core::{
     DeviceState, Driver, DriverKind, DriverStatus, Error, Gpu, GpuApplied, GpuTarget, Mode,
     ModeChange, VirtualDisplay,
 };
 
-/// The adapter's name in the device list, from lowlat's brand.
-pub const ADAPTER_NAME: &str = lowlat_brand::display::DEVICE;
+/// The adapter's name in the device list.
+pub const ADAPTER_NAME: &str = parsec_idd_proto::DEVICE;
 
-/// The adapter's hardware ID, from lowlat's brand.
-pub const HARDWARE_ID: &str = lowlat_brand::display::HARDWARE_ID;
+pub use parsec_idd_proto::HARDWARE_ID;
 
 /// The mode a display is added at.
 pub const ADD_MODE: Mode = Mode {
@@ -31,9 +36,9 @@ pub const ADD_MODE: Mode = Mode {
 };
 
 /// How many custom modes the driver's settings file takes.
-pub const MAX_CUSTOM_MODES: usize = 16;
+pub const MAX_CUSTOM_MODES: usize = parsec_idd_proto::modes::MAX_CUSTOM;
 
-/// The settings a person changes on lowlat-idd's settings page.
+/// The settings a person changes on the driver's settings page.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
     /// Custom modes every display added after lists.
@@ -70,7 +75,7 @@ pub struct GpuName {
 
 /// The settings in the driver's file.
 pub fn settings() -> Result<Settings, Error> {
-    let file = lowlat_vdd_ctl::settings().map_err(refused)?;
+    let file = file::read().map_err(refused)?;
     Ok(Settings {
         modes: file
             .modes()
@@ -97,7 +102,7 @@ pub fn settings() -> Result<Settings, Error> {
 
 /// Whether a display of this driver may be `mode`.
 pub fn valid_mode(mode: Mode) -> bool {
-    lowlat_vdd_ctl::Mode::new(mode.width, mode.height, mode.hz).is_valid()
+    DriverMode::new(mode.width, mode.height, mode.hz).is_valid()
 }
 
 /// Whether `bytes` are an EDID the driver takes: one block or two, each
@@ -126,10 +131,10 @@ pub fn change_settings(wanted: &Settings) -> Result<(), Error> {
         ),
         None => None,
     };
-    let modes: Vec<lowlat_vdd_ctl::Mode> = wanted
+    let modes: Vec<DriverMode> = wanted
         .modes
         .iter()
-        .map(|mode| lowlat_vdd_ctl::Mode::new(mode.width, mode.height, mode.hz))
+        .map(|mode| DriverMode::new(mode.width, mode.height, mode.hz))
         .collect();
     let gpu = match wanted.gpu {
         GpuSetting::Auto => None,
@@ -159,14 +164,23 @@ pub fn change_settings(wanted: &Settings) -> Result<(), Error> {
 
 /// The GPUs the settings may name, in the system's high-performance order.
 pub fn gpus() -> Vec<GpuName> {
-    lowlat_vdd_ctl::gpus()
-        .into_iter()
-        .map(|info| GpuName {
-            name: info.name,
-            vendor: info.gpu.vendor,
-            device: info.gpu.device,
+    named_gpus()
+        .map(|(name, gpu)| GpuName {
+            name,
+            vendor: gpu.vendor,
+            device: gpu.device,
         })
         .collect()
+}
+
+fn named_gpus() -> impl Iterator<Item = (String, FileGpu)> {
+    in_order(Order::Performance).into_iter().filter_map(|gpu| {
+        let numbers = FileGpu {
+            vendor: u16::try_from(gpu.vendor_id).ok()?,
+            device: u16::try_from(gpu.device_id).ok()?,
+        };
+        Some((gpu.name, numbers))
+    })
 }
 
 /// A display bound to a handle of its own: it goes when the handle does,
@@ -181,7 +195,7 @@ impl Bound {
     /// Plug a display at [`ADD_MODE`].
     pub fn plug() -> Result<Self, Error> {
         let mut controller = open()?;
-        let mode = lowlat_vdd_ctl::Mode::new(ADD_MODE.width, ADD_MODE.height, ADD_MODE.hz);
+        let mode = DriverMode::new(ADD_MODE.width, ADD_MODE.height, ADD_MODE.hz);
         let monitor = controller
             .plug(mode, Lifetime::Bound, false, None)
             .map_err(refused)?;
@@ -202,29 +216,13 @@ impl Bound {
     }
 }
 
-/// lowlat-idd.
-#[derive(Debug, Clone)]
-pub struct Lowlat {
-    monitor_id: String,
-}
+/// parsec-idd.
+#[derive(Debug, Clone, Copy)]
+pub struct Idd;
 
-impl Default for Lowlat {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Lowlat {
-    pub fn new() -> Self {
-        Self {
-            monitor_id: monitor_id(lowlat_brand::display::EDID),
-        }
-    }
-}
-
-impl Driver for Lowlat {
+impl Driver for Idd {
     fn kind(&self) -> DriverKind {
-        DriverKind::Lowlat
+        DriverKind::Idd
     }
 
     fn adapter_name(&self) -> &str {
@@ -232,7 +230,7 @@ impl Driver for Lowlat {
     }
 
     fn monitor_id(&self) -> &str {
-        &self.monitor_id
+        MONITOR_ID
     }
 
     fn status(&self) -> DriverStatus {
@@ -240,12 +238,12 @@ impl Driver for Lowlat {
     }
 
     fn max_displays(&self) -> usize {
-        lowlat_vdd_ctl::MAX_MONITORS
+        MAX_MONITORS
     }
 
     fn displays(&self) -> Result<Vec<VirtualDisplay>, Error> {
         let monitors = open()?.list().map_err(refused)?;
-        let desktop = display::all(&[]);
+        let desktop = vdd_core::display::all(&[]);
         Ok(monitors
             .iter()
             .map(|monitor| {
@@ -253,11 +251,11 @@ impl Driver for Lowlat {
                     !monitor.name.is_empty() && d.device_name.eq_ignore_ascii_case(&monitor.name)
                 });
                 VirtualDisplay {
-                    driver: DriverKind::Lowlat,
+                    driver: DriverKind::Idd,
                     index: u32::from(monitor.slot),
                     device_name: monitor.name.clone(),
                     number: shown.map_or(0, |d| d.number),
-                    monitor_id: self.monitor_id.clone(),
+                    monitor_id: MONITOR_ID.into(),
                     active: monitor.active,
                     primary: shown.is_some_and(|d| d.primary),
                     mode: shown.and_then(|d| d.mode).or(Some(mode_of(monitor))),
@@ -268,7 +266,7 @@ impl Driver for Lowlat {
     }
 
     fn add(&self) -> Result<u32, Error> {
-        let mode = lowlat_vdd_ctl::Mode::new(ADD_MODE.width, ADD_MODE.height, ADD_MODE.hz);
+        let mode = DriverMode::new(ADD_MODE.width, ADD_MODE.height, ADD_MODE.hz);
         let monitor = open()?
             .plug(mode, Lifetime::Kept, false, None)
             .map_err(refused)?;
@@ -291,7 +289,7 @@ impl Driver for Lowlat {
             (wanted.width, wanted.height)
         };
         open()?
-            .set_mode(slot, lowlat_vdd_ctl::Mode::new(width, height, wanted.hz))
+            .set_mode(slot, DriverMode::new(width, height, wanted.hz))
             .map(drop)
             .map_err(|refusal| match refusal {
                 Refusal::Mode | Refusal::Display(_) => Error::ModeRefused,
@@ -300,7 +298,7 @@ impl Driver for Lowlat {
     }
 
     fn saved_gpu(&self) -> String {
-        let choice = match lowlat_vdd_ctl::settings() {
+        let choice = match file::read() {
             Ok(settings) => describe(settings.gpu),
             Err(refusal) => format!("unreadable ({})", refused(refusal)),
         };
@@ -353,12 +351,11 @@ fn describe(choice: Option<GpuChoice>) -> String {
             vendor::name(u32::from(maker)).map_or_else(|| format!("{maker:04X}"), str::to_string)
         }
         Some(GpuChoice::PowerSaving) => "the power-saving GPU".into(),
-        Some(GpuChoice::Exact(gpu)) => lowlat_vdd_ctl::gpus()
-            .into_iter()
-            .find(|info| info.gpu == gpu)
+        Some(GpuChoice::Exact(gpu)) => named_gpus()
+            .find(|(_, numbers)| *numbers == gpu)
             .map_or_else(
                 || format!("{:04X}:{:04X}", gpu.vendor, gpu.device),
-                |info| info.name,
+                |(name, _)| name,
             ),
     }
 }
@@ -366,7 +363,7 @@ fn describe(choice: Option<GpuChoice>) -> String {
 /// What the controller refused, as a person reads it.
 fn refused(refusal: Refusal) -> Error {
     let text = match refusal {
-        Refusal::Full => return Error::Full(lowlat_vdd_ctl::MAX_MONITORS),
+        Refusal::Full => return Error::Full(MAX_MONITORS),
         Refusal::NoMonitor => "No display at that slot.".into(),
         Refusal::Absent => "The driver is not installed or not started.".into(),
         Refusal::Version(version) => {
@@ -387,22 +384,4 @@ fn refused(refusal: Refusal) -> Error {
         Refusal::Io(code) => format!("The driver answered error {code}."),
     };
     Error::Failed(text)
-}
-
-/// The code in the monitors' hardware IDs: the EDID's maker, three letters
-/// of five bits each in bytes 8 and 9, and its product code, bytes 10 and 11
-/// little-endian, as Windows writes them: `LWL0001` for lowlat's own.
-fn monitor_id(edid: &[u8]) -> String {
-    let maker = u16::from_be_bytes([edid[8], edid[9]]);
-    let letter = |shift: u16| char::from(b'A' - 1 + ((maker >> shift) & 0x1F) as u8);
-    let product = u16::from_le_bytes([edid[10], edid[11]]);
-    format!("{}{}{}{product:04X}", letter(10), letter(5), letter(0))
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn names_lowlats_own_monitors() {
-        assert_eq!(super::monitor_id(lowlat_brand::display::EDID), "LWL0001");
-    }
 }

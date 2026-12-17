@@ -1,6 +1,6 @@
 [package]
 name = "vdd"
-description = "ParsecDisplay's command line for Parsec VDD and lowlat-idd"
+description = "ParsecDisplay's command line for Parsec VDD and parsec-idd"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,7 +15,7 @@ path = "src/main.rs"
 # The commands are Windows-only until the Linux backends arrive.
 [target.'cfg(windows)'.dependencies]
 vdd-core.workspace = true
-vdd-lowlat.workspace = true
+parsec-idd.workspace = true
 log.workspace = true
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",

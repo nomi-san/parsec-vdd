@@ -844,7 +844,7 @@ impl Worker {
 
     /// A display while no other monitor is connected, removed when one is.
     fn run_fallback(&mut self) -> bool {
-        let wanted = self.settings.fallback && self.settings.driver != Some(DriverKind::Lowlat);
+        let wanted = self.settings.fallback && self.settings.driver != Some(DriverKind::Idd);
         let Some(vdd) = self.shared.vdd() else {
             return false;
         };

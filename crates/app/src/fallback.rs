@@ -1,15 +1,15 @@
-//! lowlat-idd's fallback display, which the app runs after sign-in where
-//! lowlat-idd takes new displays: a display while no monitor of any kind is
+//! parsec-idd's fallback display, which the app runs after sign-in where
+//! parsec-idd takes new displays: a display while no monitor of any kind is
 //! connected, removed once one is, as the service runs Parsec VDD's. It's
 //! bound to the app, so it goes with the app and never comes back by itself
 //! when the machine starts: a machine that needs a display before sign-in
-//! keeps one in lowlat-idd's own settings.
+//! keeps one in parsec-idd's own settings.
 
 use std::time::{Duration, Instant, SystemTime};
 
 use log::{info, warn};
+use parsec_idd::Bound;
 use vdd_core::display;
-use vdd_lowlat::Bound;
 
 /// No fallback display this soon after the app starts or the machine wakes:
 /// monitors take a moment to show up.
@@ -63,7 +63,7 @@ impl Default for Fallback {
 
 impl Fallback {
     /// Look at the monitors and add or remove the fallback display; `wanted`
-    /// when the fallback setting is on and lowlat-idd takes new displays.
+    /// when the fallback setting is on and parsec-idd takes new displays.
     pub fn check(&mut self, wanted: bool) {
         let now = SystemTime::now();
         if now
@@ -84,14 +84,14 @@ impl Fallback {
             Plan::Add => match Bound::plug() {
                 Ok(display) => {
                     info!(
-                        "No display is connected: added lowlat-idd's fallback display {}",
+                        "No display is connected: added parsec-idd's fallback display {}",
                         display.slot()
                     );
                     self.display = Some(display);
                     self.told = None;
                 }
                 Err(error) => self.tell(format!(
-                    "Adding lowlat-idd's fallback display failed ({error})"
+                    "Adding parsec-idd's fallback display failed ({error})"
                 )),
             },
             Plan::Remove => self.stop(),
@@ -105,9 +105,9 @@ impl Fallback {
         };
         let slot = display.slot();
         match display.unplug() {
-            Ok(()) => info!("Removed lowlat-idd's fallback display {slot}"),
+            Ok(()) => info!("Removed parsec-idd's fallback display {slot}"),
             // Its handle closed with it: the driver unplugs it all the same.
-            Err(error) => warn!("Removing lowlat-idd's fallback display {slot} failed ({error})"),
+            Err(error) => warn!("Removing parsec-idd's fallback display {slot} failed ({error})"),
         }
     }
 

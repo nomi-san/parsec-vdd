@@ -130,7 +130,7 @@ impl Driver for Parsec {
             }
             GpuTarget::PowerSaving => {
                 return Err(Error::Failed(
-                    "'igpu' is lowlat-idd's; for Parsec VDD, name the GPU by its number.".into(),
+                    "'igpu' is parsec-idd's; for Parsec VDD, name the GPU by its number.".into(),
                 ));
             }
         };

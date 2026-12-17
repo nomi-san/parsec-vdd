@@ -1,4 +1,4 @@
-//! ParsecDisplay: the tray and the window, for Parsec VDD and lowlat-idd.
+//! ParsecDisplay: the tray and the window, for Parsec VDD and parsec-idd.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 

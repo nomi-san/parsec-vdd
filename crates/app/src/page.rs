@@ -1,5 +1,5 @@
 //! The settings page, over the home page as v1's custom page was: Parsec
-//! VDD's five custom modes and parent GPU, laid out as v1's, and lowlat-idd's
+//! VDD's five custom modes and parent GPU, laid out as v1's, and parsec-idd's
 //! custom modes, GPU, pointer and EDID, each on its tab when both drivers
 //! are installed.
 
@@ -7,9 +7,9 @@ use egui::{
     Align2, Color32, CursorIcon, FontFamily, FontId, Pos2, Rect, Response, Sense, Stroke,
     StrokeKind, TextEdit, Ui, pos2, vec2,
 };
+use parsec_idd::{GpuName, GpuSetting};
 use vdd_core::parsec::{self, CustomMode};
 use vdd_core::{DriverKind, Mode};
-use vdd_lowlat::{GpuName, GpuSetting};
 
 use crate::assets::Textures;
 use crate::home::{self, SIZE};
@@ -100,10 +100,10 @@ impl ParsecForm {
     }
 }
 
-/// lowlat-idd's settings.
+/// parsec-idd's settings.
 #[derive(Debug, Clone)]
-pub struct LowlatForm {
-    slots: [Slot; vdd_lowlat::MAX_CUSTOM_MODES],
+pub struct IddForm {
+    slots: [Slot; parsec_idd::MAX_CUSTOM_MODES],
     pub gpu: GpuSetting,
     pub gpus: Vec<GpuName>,
     pub pointer_drawn: bool,
@@ -111,18 +111,18 @@ pub struct LowlatForm {
     pub edid: Option<Vec<u8>>,
     /// The file it came from, when loaded on this page.
     pub edid_file: Option<String>,
-    saved: vdd_lowlat::Settings,
+    saved: parsec_idd::Settings,
     /// Why the settings couldn't be read, if they couldn't.
     pub unreadable: Option<String>,
 }
 
-impl LowlatForm {
+impl IddForm {
     pub fn load() -> Self {
-        let (saved, unreadable) = match vdd_lowlat::settings() {
+        let (saved, unreadable) = match parsec_idd::settings() {
             Ok(settings) => (settings, None),
-            Err(error) => (vdd_lowlat::Settings::default(), Some(error.to_string())),
+            Err(error) => (parsec_idd::Settings::default(), Some(error.to_string())),
         };
-        let mut slots: [Slot; vdd_lowlat::MAX_CUSTOM_MODES] = Default::default();
+        let mut slots: [Slot; parsec_idd::MAX_CUSTOM_MODES] = Default::default();
         for (slot, mode) in slots.iter_mut().zip(&saved.modes) {
             *slot = [
                 mode.width.to_string(),
@@ -133,7 +133,7 @@ impl LowlatForm {
         Self {
             slots,
             gpu: saved.gpu,
-            gpus: vdd_lowlat::gpus(),
+            gpus: parsec_idd::gpus(),
             pointer_drawn: saved.pointer_drawn,
             edid: saved.edid.clone(),
             edid_file: None,
@@ -144,9 +144,9 @@ impl LowlatForm {
 
     /// The settings to write; none when nothing changed. An error names the
     /// slot, from 1, that holds a mode the driver won't take.
-    pub fn changes(&self) -> Result<Option<vdd_lowlat::Settings>, usize> {
+    pub fn changes(&self) -> Result<Option<parsec_idd::Settings>, usize> {
         let modes = slot_modes(&self.slots)?;
-        if let Some(at) = modes.iter().position(|mode| !vdd_lowlat::valid_mode(*mode)) {
+        if let Some(at) = modes.iter().position(|mode| !parsec_idd::valid_mode(*mode)) {
             // The slot it came from: modes skip only slots left unfilled.
             let slot = self
                 .slots
@@ -157,7 +157,7 @@ impl LowlatForm {
                 .map_or(at, |(slot, _)| slot);
             return Err(slot + 1);
         }
-        let wanted = vdd_lowlat::Settings {
+        let wanted = parsec_idd::Settings {
             modes,
             gpu: self.gpu,
             pointer_drawn: self.pointer_drawn,
@@ -193,7 +193,7 @@ pub struct Page {
     pub tabs: Vec<DriverKind>,
     pub preferred: DriverKind,
     pub parsec: ParsecForm,
-    pub lowlat: LowlatForm,
+    pub idd: IddForm,
     /// Saving: Apply waits for it.
     pub busy: bool,
 }
@@ -224,7 +224,7 @@ impl Page {
             tabs,
             preferred,
             parsec: ParsecForm::load(),
-            lowlat: LowlatForm::load(),
+            idd: IddForm::load(),
             busy: false,
         }
     }
@@ -235,7 +235,7 @@ impl Page {
         self.header(ui, actions);
         match self.tab {
             DriverKind::Parsec => self.parsec_tab(ui, actions),
-            DriverKind::Lowlat => self.lowlat_tab(ui, actions),
+            DriverKind::Idd => self.idd_tab(ui, actions),
         }
         let apply = home::button(
             ui,
@@ -368,18 +368,18 @@ impl Page {
         }
     }
 
-    /// lowlat-idd's: sixteen slots in two columns, the EDID, the GPU and
+    /// parsec-idd's: sixteen slots in two columns, the EDID, the GPU and
     /// the pointer.
-    fn lowlat_tab(&mut self, ui: &mut Ui, actions: &mut Vec<PageAction>) {
+    fn idd_tab(&mut self, ui: &mut Ui, actions: &mut Vec<PageAction>) {
         let gap = 40.0;
         let left = (SIZE.x - 2.0 * ROW_WIDTH - gap) / 2.0;
-        for (at, slot) in self.lowlat.slots.iter_mut().enumerate() {
+        for (at, slot) in self.idd.slots.iter_mut().enumerate() {
             let (column, row) = (at / 8, at % 8);
             let top = 60.0 + row as f32 * ROW_PITCH;
             let corner = pos2(left + column as f32 * (ROW_WIDTH + gap), top);
-            slot_row(ui, corner, at, slot, "lowlat");
+            slot_row(ui, corner, at, slot, "idd");
         }
-        if let Some(why) = &self.lowlat.unreadable {
+        if let Some(why) = &self.idd.unreadable {
             let words = home::text(ui, why.clone(), 12.0, DIM);
             ui.painter().galley(pos2(25.0, 310.0), words, DIM);
         }
@@ -393,7 +393,7 @@ impl Page {
             label,
             Color32::WHITE,
         );
-        let shown = match (&self.lowlat.edid, &self.lowlat.edid_file) {
+        let shown = match (&self.idd.edid, &self.idd.edid_file) {
             (None, _) => t("t_edid_own"),
             (Some(_), Some(file)) => file.clone(),
             (Some(bytes), None) => format!("{} ({} bytes)", t("t_edid_custom"), bytes.len()),
@@ -419,9 +419,9 @@ impl Page {
             ui,
             Rect::from_min_size(pos2(load.rect.right() + 8.0, top), vec2(70.0, 25.0)),
             "edid-reset",
-            self.lowlat.edid.is_some(),
+            self.idd.edid.is_some(),
         );
-        centered(ui, reset.rect, t("t_reset"), self.lowlat.edid.is_some());
+        centered(ui, reset.rect, t("t_reset"), self.idd.edid.is_some());
         if reset.clicked() {
             actions.push(PageAction::ResetEdid);
         }
@@ -434,7 +434,7 @@ impl Page {
             label,
             Color32::WHITE,
         );
-        if combo_box(ui, gpu, "gpu", &self.lowlat.gpu_label()).clicked() {
+        if combo_box(ui, gpu, "gpu", &self.idd.gpu_label()).clicked() {
             actions.push(PageAction::GpuMenu(gpu.left_bottom()));
         }
         let label = galley_semibold(ui, &format!("{}:", t("t_pointer")), 14.0);
@@ -448,7 +448,7 @@ impl Page {
             label,
             Color32::WHITE,
         );
-        let shown = if self.lowlat.pointer_drawn {
+        let shown = if self.idd.pointer_drawn {
             t("t_pointer_drawn")
         } else {
             t("t_pointer_hardware")

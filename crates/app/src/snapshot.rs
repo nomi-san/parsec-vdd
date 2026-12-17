@@ -1,7 +1,7 @@
 //! Debug builds only: the window drawn into a picture file with no window at
 //! all, to check its look without touching the desktop:
 //!
-//! `ParsecDisplay --snapshot FILE [--page parsec|lowlat] [--lang CODE] [--scale S]`
+//! `ParsecDisplay --snapshot FILE [--page parsec|idd] [--lang CODE] [--scale S]`
 
 use egui::{Pos2, Rect, ViewportId};
 use egui_directx11::Renderer;

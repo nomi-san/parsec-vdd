@@ -1,5 +1,5 @@
 //! `vdd`, ParsecDisplay's command line: v1's commands and short flags, for
-//! Parsec VDD and lowlat-idd, with `--driver` to pick the driver.
+//! Parsec VDD and parsec-idd, with `--driver` to pick the driver.
 
 #[cfg(windows)]
 mod service;
@@ -28,7 +28,7 @@ mod cli {
     };
 
     const HELP: &str = "\
-vdd [--driver parsec|lowlat] command [args...]
+vdd [--driver parsec|idd] command [args...]
     -a|add           - Add a virtual display
     -r|remove        - Remove the last added virtual display
             X        - Remove the virtual display at index X (number)
@@ -48,14 +48,14 @@ vdd [--driver parsec|lowlat] command [args...]
     -g|gpu           - List the GPUs, marking the one rendering the virtual displays
             X        - Render the virtual displays on GPU X (number from the list)
             nvidia   - Render them on the first NVIDIA GPU, likewise amd and intel
-            auto     - lowlat-idd only: let the driver pick; igpu for the power-saving one
+            auto     - parsec-idd only: let the driver pick; igpu for the power-saving one
     -v|version       - Query driver version and status
     -h|help          - Show this help
     service install  - Install and start the service that keeps Parsec VDD's displays
                         (as administrator)
             remove   - Stop and remove the service (as administrator)
             status   - Show the service's state and its latest log lines
-    --driver NAME    - The driver to use: parsec (Parsec VDD) or lowlat (lowlat-idd);
+    --driver NAME    - The driver to use: parsec (Parsec VDD) or idd (parsec-idd, our own);
                         without it, the preferred one";
 
     pub fn run(mut args: Vec<String>) -> i32 {
@@ -97,17 +97,17 @@ vdd [--driver parsec|lowlat] command [args...]
         let name = match flag.strip_prefix("--driver=") {
             Some(name) => name.to_string(),
             None if at < args.len() => args.remove(at),
-            None => return Err("Missing driver name: use parsec or lowlat.".into()),
+            None => return Err("Missing driver name: use parsec or idd.".into()),
         };
         DriverKind::parse(&name)
             .map(Some)
-            .ok_or_else(|| format!("Invalid driver '{name}': use parsec or lowlat."))
+            .ok_or_else(|| format!("Invalid driver '{name}': use parsec or idd."))
     }
 
     fn driver(kind: DriverKind) -> Box<dyn Driver> {
         match kind {
             DriverKind::Parsec => Box::new(vdd_core::parsec::Parsec),
-            DriverKind::Lowlat => Box::new(vdd_lowlat::Lowlat::new()),
+            DriverKind::Idd => Box::new(parsec_idd::Idd),
         }
     }
 
@@ -119,8 +119,8 @@ vdd [--driver parsec|lowlat] command [args...]
     /// else Parsec VDD.
     fn chosen(flag: Option<DriverKind>) -> Box<dyn Driver> {
         let kind = flag.or_else(settings::preferred_driver).unwrap_or_else(|| {
-            if !installed(DriverKind::Parsec) && installed(DriverKind::Lowlat) {
-                DriverKind::Lowlat
+            if !installed(DriverKind::Parsec) && installed(DriverKind::Idd) {
+                DriverKind::Idd
             } else {
                 DriverKind::Parsec
             }
@@ -273,7 +273,7 @@ vdd [--driver parsec|lowlat] command [args...]
 
     /// Parsec VDD's custom modes and parent GPU: list them, or save them.
     fn custom(flag: Option<DriverKind>, args: &[String]) -> Result<i32, String> {
-        if flag == Some(DriverKind::Lowlat) {
+        if flag == Some(DriverKind::Idd) {
             return Err("Custom modes and the parent GPU are Parsec VDD's.".into());
         }
         let mut modes = Vec::new();

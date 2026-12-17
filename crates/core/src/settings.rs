@@ -23,7 +23,7 @@ pub fn file() -> Option<PathBuf> {
 /// The settings, with v1's defaults where the file says nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
-    /// `driver = parsec` or `driver = lowlat`: the driver a person prefers.
+    /// `driver = parsec` or `driver = idd`: the driver a person prefers.
     pub driver: Option<DriverKind>,
     /// `restore = on`: bring Parsec VDD's displays back when keeping starts.
     /// On unless turned off, as in v1.
@@ -72,7 +72,7 @@ pub fn modified() -> Option<SystemTime> {
         .ok()
 }
 
-/// The driver a person prefers, `driver = parsec` or `driver = lowlat`.
+/// The driver a person prefers, `driver = parsec` or `driver = idd`.
 pub fn preferred_driver() -> Option<DriverKind> {
     Settings::load().driver
 }
@@ -199,8 +199,8 @@ mod tests {
 
     #[test]
     fn reads_the_last_value_of_a_key() {
-        let text = "driver = parsec\nother=1\n driver=lowlat \n";
-        assert_eq!(value(text, "driver"), Some("lowlat"));
+        let text = "driver = parsec\nother=1\n driver=idd \n";
+        assert_eq!(value(text, "driver"), Some("idd"));
         assert_eq!(value(text, "missing"), None);
     }
 
@@ -211,8 +211,8 @@ mod tests {
         assert!(settings.restore);
         assert!(!settings.fallback);
 
-        let settings = Settings::parse("driver = lowlat\nrestore = off\nfallback = ON\n");
-        assert_eq!(settings.driver, Some(DriverKind::Lowlat));
+        let settings = Settings::parse("driver = idd\nrestore = off\nfallback = ON\n");
+        assert_eq!(settings.driver, Some(DriverKind::Idd));
         assert!(!settings.restore);
         assert!(settings.fallback);
 
@@ -231,10 +231,7 @@ mod tests {
             super::with_value(text, "fallback", "on"),
             "# shared\ndriver = parsec\nrestore = on\nrestore=off\nfallback = on\n"
         );
-        assert_eq!(
-            super::with_value("", "driver", "lowlat"),
-            "driver = lowlat\n"
-        );
+        assert_eq!(super::with_value("", "driver", "idd"), "driver = idd\n");
     }
 
     #[test]
