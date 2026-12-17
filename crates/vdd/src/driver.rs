@@ -19,7 +19,8 @@ use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
 };
 use windows_sys::Win32::Foundation::{
     CERT_E_UNTRUSTEDROOT, ERROR_ACCESS_DENIED, ERROR_AUTHENTICODE_PUBLISHER_NOT_TRUSTED,
-    ERROR_AUTHENTICODE_TRUST_NOT_ESTABLISHED, ERROR_NO_CATALOG_FOR_OEM_INF, INVALID_HANDLE_VALUE,
+    ERROR_AUTHENTICODE_TRUST_NOT_ESTABLISHED, ERROR_DRIVER_STORE_ADD_FAILED,
+    ERROR_NO_CATALOG_FOR_OEM_INF, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::UI::Shell::IsUserAnAdmin;
 
@@ -332,6 +333,10 @@ fn refused(what: &str) -> String {
         _ if code == CERT_E_UNTRUSTEDROOT.cast_unsigned() => {
             format!("Windows doesn't trust the driver's signature ({code:#x}).")
         }
+        // The store doesn't say why; in the main it's the signature.
+        ERROR_DRIVER_STORE_ADD_FAILED => format!(
+            "Windows didn't take the driver's package ({code:#x}). Does it trust the signature?"
+        ),
         // Setup's own errors have no text to ask for.
         _ if code >= 0x8000_0000 => format!("Windows refused to {what} ({code:#x})."),
         _ => format!("Windows refused to {what} ({failure})."),
