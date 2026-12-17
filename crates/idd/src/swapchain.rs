@@ -25,7 +25,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 use log::{debug, info, warn};
-use parsec_idd_proto::settings::Pointer;
 use windows::Win32::Foundation::{HMODULE, LUID};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
 use windows::Win32::Graphics::Direct3D11::{
@@ -315,12 +314,9 @@ impl Run {
             return;
         }
         self.stats.assigned.store(true, Ordering::Relaxed);
-        // The hardware cursor, unless the file asks for the pointer in the
-        // pictures -- where Windows draws it when none is set up.
-        let mut cursor = match monitor::pointer() {
-            Pointer::Hardware => Cursor::setup(self.monitor, slot),
-            Pointer::Drawn => None,
-        };
+        // Refused one, the driver does without: Windows then draws the pointer
+        // into the pictures.
+        let mut cursor = Cursor::setup(self.monitor, slot);
         self.take_pictures(cursor.as_mut());
         self.stats.assigned.store(false, Ordering::Relaxed);
     }

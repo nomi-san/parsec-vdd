@@ -326,7 +326,6 @@ impl App {
             }
             PageAction::ParentMenu(at) => Some((menus::parent(page.parsec.parent), at)),
             PageAction::GpuMenu(at) => Some((menus::idd_gpu(page.idd.gpu, &page.idd.gpus), at)),
-            PageAction::PointerMenu(at) => Some((menus::pointer(page.idd.pointer_drawn), at)),
             PageAction::LoadEdid => {
                 let filter = [("EDID", "*.bin;*.edid;*.dat;*.raw"), ("*.*", "*.*")];
                 if let Some(path) = dialog::open_file(owner, &filter) {
@@ -446,12 +445,11 @@ impl App {
             match pick {
                 Pick::Parent(vendor) => page.parsec.parent = vendor,
                 Pick::Gpu(gpu) => page.idd.gpu = gpu,
-                Pick::Pointer(drawn) => page.idd.pointer_drawn = drawn,
                 _ => {}
             }
         }
         match pick {
-            Pick::Parent(_) | Pick::Gpu(_) | Pick::Pointer(_) => {
+            Pick::Parent(_) | Pick::Gpu(_) => {
                 self.request_redraw();
                 return;
             }

@@ -12,8 +12,6 @@
 //!                           high-performance order, `igpu` the first in the
 //!                           minimum-power order; `auto` or absent: the
 //!                           high-performance one
-//! pointer drawn             the pointer drawn into the pictures;
-//!                           `hardware` or absent: the hardware cursor
 //! mode 3000x2000@120        a custom mode every monitor plugged after lists
 //! monitor 3 2560x1440@120   a kept monitor the driver plugs at that slot when
 //!                           it starts
@@ -93,23 +91,11 @@ impl fmt::Display for GpuChoice {
     }
 }
 
-/// Where the pointer is drawn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Pointer {
-    /// Reported beside the pictures, never in them.
-    #[default]
-    Hardware,
-    /// Drawn into the pictures by the system, for software that wants it
-    /// there.
-    Drawn,
-}
-
 /// What the file says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
     /// The GPU to render on; the high-performance one when none.
     pub gpu: Option<GpuChoice>,
-    pub pointer: Pointer,
     modes: [Mode; MAX_CUSTOM],
     mode_count: usize,
     /// The kept monitors the driver plugs when it starts, by slot, each at
@@ -123,7 +109,6 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             gpu: None,
-            pointer: Pointer::Hardware,
             modes: [Mode::default(); MAX_CUSTOM],
             mode_count: 0,
             restore: [None; MAX_MONITORS],
@@ -232,7 +217,6 @@ impl Settings {
         let rest = rest.trim();
         match word {
             "gpu" => self.read_gpu(rest),
-            "pointer" => self.read_pointer(rest),
             "mode" => Mode::parse(rest).is_some_and(|mode| self.add_mode(mode)),
             "monitor" => self.read_monitor(rest),
             "edid" => self.read_edid(rest),
@@ -258,15 +242,6 @@ impl Settings {
                     None => return false,
                 },
             },
-        };
-        true
-    }
-
-    fn read_pointer(&mut self, text: &str) -> bool {
-        self.pointer = match text {
-            "hardware" => Pointer::Hardware,
-            "drawn" => Pointer::Drawn,
-            _ => return false,
         };
         true
     }
@@ -336,10 +311,6 @@ impl Settings {
             Some(choice) => writeln!(out, "gpu {choice}")?,
             None => out.write_str("gpu auto\n")?,
         }
-        match self.pointer {
-            Pointer::Hardware => out.write_str("pointer hardware\n")?,
-            Pointer::Drawn => out.write_str("pointer drawn\n")?,
-        }
         for mode in self.modes() {
             writeln!(out, "mode {mode}")?;
         }
@@ -379,7 +350,6 @@ mod tests {
     fn full() -> Settings {
         let mut settings = Settings {
             gpu: Some(RTX),
-            pointer: Pointer::Drawn,
             edid: Some(Edid::own().for_slot(4)),
             ..Settings::default()
         };
@@ -396,7 +366,6 @@ mod tests {
         assert_eq!(settings, Settings::default());
         assert_eq!(skipped, 0);
         assert_eq!(settings.gpu, None);
-        assert_eq!(settings.pointer, Pointer::Hardware);
         assert!(settings.modes().is_empty());
         assert!(settings.restore.iter().all(Option::is_none));
     }
@@ -431,7 +400,6 @@ mod tests {
         let text = core::str::from_utf8(&buf[..len]).expect("text");
         for line in [
             "gpu 10de:2d05",
-            "pointer drawn",
             "mode 3000x2000@120",
             "mode 1920x1080@75",
             "monitor 0 2560x1440@120",
@@ -443,7 +411,6 @@ mod tests {
         let (buf, len) = written(&Settings::default());
         let text = core::str::from_utf8(&buf[..len]).expect("text");
         assert!(text.lines().any(|l| l == "gpu auto"));
-        assert!(text.lines().any(|l| l == "pointer hardware"));
         for (gpu, line) in [
             (GpuChoice::Maker(0x1002), "gpu 1002"),
             (GpuChoice::PowerSaving, "gpu igpu"),
@@ -480,11 +447,11 @@ mod tests {
 
     #[test]
     fn comments_blank_lines_and_line_ends_are_nothing() {
-        let text = b"# a comment\r\n\r\n   \n\tgpu  10DE:2d05 \r\n pointer drawn\nmonitor 2   1920x1080@60\r\n";
+        let text = b"# a comment\r\n\r\n   \n\tgpu  10DE:2d05 \r\n mode 3000x2000@120\nmonitor 2   1920x1080@60\r\n";
         let (settings, skipped) = Settings::parse(text);
         assert_eq!(skipped, 0);
         assert_eq!(settings.gpu, Some(RTX));
-        assert_eq!(settings.pointer, Pointer::Drawn);
+        assert_eq!(settings.modes(), &[Mode::new(3000, 2000, 120)]);
         assert_eq!(settings.restore[2], Some(Mode::new(1920, 1080, 60)));
     }
 
@@ -497,14 +464,13 @@ mod tests {
 
     #[test]
     fn a_line_that_cannot_be_read_is_skipped_and_counted() {
-        let bad: [&[u8]; 19] = [
+        let bad: [&[u8]; 18] = [
             b"gpu nvidia",
             b"gpu igpus",
             b"gpu 12345",
             b"gpu 10de:12345",
             b"gpu xyz:2d05",
             b"gpu :2d05",
-            b"pointer sometimes",
             b"mode 100x100@60",
             b"mode 1920x1080",
             b"monitor 16 1920x1080@60",
@@ -531,9 +497,9 @@ mod tests {
         let long = [b'#'; MAX_LINE + 1];
         assert_eq!(Settings::parse(&long).1, 1, "an over-long line");
         // The rest of a file is still read past a bad line.
-        let (settings, skipped) = Settings::parse(b"gpu nope\npointer drawn\n");
+        let (settings, skipped) = Settings::parse(b"gpu nope\nmode 3000x2000@120\n");
         assert_eq!(skipped, 1);
-        assert_eq!(settings.pointer, Pointer::Drawn);
+        assert_eq!(settings.modes(), &[Mode::new(3000, 2000, 120)]);
     }
 
     #[test]
@@ -602,9 +568,9 @@ mod tests {
     #[test]
     fn only_the_first_part_of_a_huge_file_is_read() {
         let mut text = [b'\n'; MAX_FILE + 64];
-        text[MAX_FILE + 1..MAX_FILE + 14].copy_from_slice(b"pointer drawn");
+        text[MAX_FILE + 1..MAX_FILE + 14].copy_from_slice(b"gpu 10de:2d05");
         let (settings, _) = Settings::parse(&text);
-        assert_eq!(settings.pointer, Pointer::Hardware);
+        assert_eq!(settings.gpu, None);
     }
 
     #[test]

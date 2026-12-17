@@ -34,8 +34,6 @@ pub enum Pick {
     Parent(Option<u32>),
     /// The settings page's GPU for parsec-idd.
     Gpu(GpuSetting),
-    /// The settings page's pointer for parsec-idd: drawn, or the hardware cursor.
-    Pointer(bool),
 }
 
 impl Pick {
@@ -58,8 +56,6 @@ impl Pick {
                 vendor: u16::from_str_radix(vendor, 16).ok()?,
                 device: u16::from_str_radix(device, 16).ok()?,
             })),
-            ["page", "pointer", "drawn"] => Some(Self::Pointer(true)),
-            ["page", "pointer", "hardware"] => Some(Self::Pointer(false)),
             ["tile", driver, index, verb, rest @ ..] => {
                 let target = Target {
                     driver: DriverKind::parse(driver)?,
@@ -323,25 +319,6 @@ pub fn idd_gpu(current: GpuSetting, gpus: &[GpuName]) -> Result<Menu, String> {
     Ok(menu)
 }
 
-/// parsec-idd's pointer: the hardware cursor, or drawn into the pictures.
-pub fn pointer(drawn: bool) -> Result<Menu, String> {
-    let menu = Menu::new();
-    for (word, key, is_drawn) in [
-        ("hardware", "t_pointer_hardware", false),
-        ("drawn", "t_pointer_drawn", true),
-    ] {
-        menu.append(&CheckMenuItem::with_id(
-            format!("page/pointer/{word}"),
-            t(key),
-            true,
-            drawn == is_drawn,
-            None,
-        ))
-        .map_err(|error| error.to_string())?;
-    }
-    Ok(menu)
-}
-
 /// Show `menu` over `hwnd` until it closes, at `at` in the window's points,
 /// else at the pointer; a pick comes as a menu event.
 pub fn show(menu: &Menu, hwnd: windows_sys::Win32::Foundation::HWND, at: Option<egui::Pos2>) {
@@ -415,10 +392,6 @@ mod tests {
         assert_eq!(
             Pick::from_id(&id("page/gpu/igpu")),
             Some(Pick::Gpu(GpuSetting::PowerSaving))
-        );
-        assert_eq!(
-            Pick::from_id(&id("page/pointer/drawn")),
-            Some(Pick::Pointer(true))
         );
         for inert in [
             "tile/parsec/0/info",

@@ -15,7 +15,7 @@ use controller::{Controller, Error as Refusal, Monitor};
 use parsec_idd_proto::control::Lifetime;
 use parsec_idd_proto::edid::Edid;
 use parsec_idd_proto::modes::Mode as DriverMode;
-use parsec_idd_proto::settings::{Gpu as FileGpu, GpuChoice, Pointer};
+use parsec_idd_proto::settings::{Gpu as FileGpu, GpuChoice};
 use parsec_idd_proto::{MAX_MONITORS, MONITOR_ID};
 use vdd_core::gpu::{Order, in_order, vendor};
 use vdd_core::{
@@ -44,9 +44,6 @@ pub struct Settings {
     /// Custom modes every display added after lists.
     pub modes: Vec<Mode>,
     pub gpu: GpuSetting,
-    /// The pointer drawn into the pictures, where the hardware cursor is
-    /// reported beside them.
-    pub pointer_drawn: bool,
     /// A dumped EDID every display added after shows; the driver's own when none.
     pub edid: Option<Vec<u8>>,
 }
@@ -95,7 +92,6 @@ pub fn settings() -> Result<Settings, Error> {
                 device: gpu.device,
             },
         },
-        pointer_drawn: file.pointer == Pointer::Drawn,
         edid: file.edid.map(|edid| edid.as_slice().to_vec()),
     })
 }
@@ -112,7 +108,7 @@ pub fn valid_edid(bytes: &[u8]) -> bool {
 }
 
 /// Write the settings and have the driver read them: the GPU moves the
-/// displays at once; the modes, the pointer and the EDID are for displays
+/// displays at once; the modes and the EDID are for displays
 /// added after.
 pub fn change_settings(wanted: &Settings) -> Result<(), Error> {
     if wanted.modes.len() > MAX_CUSTOM_MODES {
@@ -151,11 +147,6 @@ pub fn change_settings(wanted: &Settings) -> Result<(), Error> {
                 file.add_mode(mode);
             }
             file.gpu = gpu;
-            file.pointer = if wanted.pointer_drawn {
-                Pointer::Drawn
-            } else {
-                Pointer::Hardware
-            };
             file.edid = edid;
         })
         .map(drop)

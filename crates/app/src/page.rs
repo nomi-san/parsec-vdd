@@ -106,7 +106,6 @@ pub struct IddForm {
     slots: [Slot; parsec_idd::MAX_CUSTOM_MODES],
     pub gpu: GpuSetting,
     pub gpus: Vec<GpuName>,
-    pub pointer_drawn: bool,
     /// A dumped EDID; the driver's own when none.
     pub edid: Option<Vec<u8>>,
     /// The file it came from, when loaded on this page.
@@ -134,7 +133,6 @@ impl IddForm {
             slots,
             gpu: saved.gpu,
             gpus: parsec_idd::gpus(),
-            pointer_drawn: saved.pointer_drawn,
             edid: saved.edid.clone(),
             edid_file: None,
             saved,
@@ -160,7 +158,6 @@ impl IddForm {
         let wanted = parsec_idd::Settings {
             modes,
             gpu: self.gpu,
-            pointer_drawn: self.pointer_drawn,
             edid: self.edid.clone(),
         };
         Ok((wanted != self.saved).then_some(wanted))
@@ -206,7 +203,6 @@ pub enum PageAction {
     /// A combo's menu, under the combo: its bottom left, in points.
     ParentMenu(Pos2),
     GpuMenu(Pos2),
-    PointerMenu(Pos2),
     LoadEdid,
     ResetEdid,
     Apply,
@@ -368,8 +364,8 @@ impl Page {
         }
     }
 
-    /// parsec-idd's: sixteen slots in two columns, the EDID, the GPU and
-    /// the pointer.
+    /// parsec-idd's: sixteen slots in two columns, the EDID and the
+    /// GPU.
     fn idd_tab(&mut self, ui: &mut Ui, actions: &mut Vec<PageAction>) {
         let gap = 40.0;
         let left = (SIZE.x - 2.0 * ROW_WIDTH - gap) / 2.0;
@@ -426,7 +422,7 @@ impl Page {
             actions.push(PageAction::ResetEdid);
         }
 
-        // The GPU and the pointer, bottom left as v1's parent GPU.
+        // The GPU, bottom left as v1's parent GPU.
         let label = galley_semibold(ui, "GPU:", 14.0);
         let gpu = Rect::from_min_size(pos2(111.0, 400.0), vec2(220.0, 25.0));
         ui.painter().galley(
@@ -436,25 +432,6 @@ impl Page {
         );
         if combo_box(ui, gpu, "gpu", &self.idd.gpu_label()).clicked() {
             actions.push(PageAction::GpuMenu(gpu.left_bottom()));
-        }
-        let label = galley_semibold(ui, &format!("{}:", t("t_pointer")), 14.0);
-        let label_left = gpu.right() + 20.0;
-        let pointer = Rect::from_min_size(
-            pos2(label_left + label.size().x + 10.0, 400.0),
-            vec2(180.0, 25.0),
-        );
-        ui.painter().galley(
-            pos2(label_left, pointer.center().y - label.size().y / 2.0),
-            label,
-            Color32::WHITE,
-        );
-        let shown = if self.idd.pointer_drawn {
-            t("t_pointer_drawn")
-        } else {
-            t("t_pointer_hardware")
-        };
-        if combo_box(ui, pointer, "pointer", &shown).clicked() {
-            actions.push(PageAction::PointerMenu(pointer.left_bottom()));
         }
     }
 }

@@ -24,7 +24,7 @@ use log::{info, warn};
 use parsec_idd_proto::control::{Entry, Lifetime, List, Plug, Plugged};
 use parsec_idd_proto::edid::Edid;
 use parsec_idd_proto::modes::{Mode, ModeList};
-use parsec_idd_proto::settings::{GpuChoice, Pointer, Settings};
+use parsec_idd_proto::settings::{GpuChoice, Settings};
 use parsec_idd_proto::{DEVICE, MAX_MONITORS, PROVIDER, container_id};
 use vdd_core::gpu::{Gpu, Order, in_order};
 
@@ -345,15 +345,10 @@ fn read_settings() -> Settings {
         return settings;
     }
     info!(
-        "settings read, gpu={} pointer={} modes={} restore={} edid={} skipped={skipped}",
+        "settings read, gpu={} modes={} restore={} edid={} skipped={skipped}",
         settings
             .gpu
             .map_or_else(|| "auto".to_string(), |choice| choice.to_string()),
-        if settings.pointer == Pointer::Drawn {
-            "drawn"
-        } else {
-            "hardware"
-        },
         settings.modes().len(),
         settings.restore.iter().filter(|m| m.is_some()).count(),
         if settings.edid.is_some() {
@@ -439,11 +434,6 @@ pub(crate) fn reload() -> NTSTATUS {
         name_gpu(adapter, settings.gpu);
     }
     STATUS_SUCCESS
-}
-
-/// Where the pointer is drawn, for a swapchain being set up.
-pub(crate) fn pointer() -> Pointer {
-    lock().settings.pointer
 }
 
 pub(crate) fn status_word(status: i32) -> u32 {
