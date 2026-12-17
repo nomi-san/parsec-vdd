@@ -20,7 +20,7 @@ use crate::MAX_MONITORS;
 /// display settings: its field holds thirteen characters.
 pub const MAKER: [u8; 3] = *b"PDD";
 pub const PRODUCT: u16 = 1;
-pub const NAME: &str = "ParsecDisplay";
+pub const NAME: &str = "OpenParsecVDA";
 
 /// One block.
 pub const LEN: usize = 128;
