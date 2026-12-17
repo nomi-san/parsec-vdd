@@ -50,3 +50,5 @@ t_load = Load...
 t_reset = Reset
 t_msg_settings_failed = Could not save the settings.
 t_msg_not_an_edid = That file is not an EDID: it must be one or two blocks of 128 bytes, each with a right checksum.
+t_mirror_cursor_back = {0} brings the cursor back
+t_mirror_hotkey_taken = {0} is taken by another program

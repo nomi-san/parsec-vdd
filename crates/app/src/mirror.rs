@@ -2,6 +2,9 @@
 //! pointer with it. The window is on the app's event loop; what it shows is
 //! drawn by a thread of its own, on the GPU the display is on, so nothing
 //! the app waits for holds the picture up.
+//!
+//! It takes no input for the display: a double click takes the pointer there,
+//! and a hotkey brings it back (`pointer`).
 
 use std::path::PathBuf;
 use std::ptr::null_mut;
@@ -16,7 +19,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, GetWindowRect, SM_CXDOUBLECLK, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-    SetWindowPos, WM_DISPLAYCHANGE, WM_NCDESTROY,
+    SetForegroundWindow, SetWindowPos, WM_DISPLAYCHANGE, WM_NCDESTROY,
 };
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, WindowEvent};
@@ -29,7 +32,8 @@ use crate::app::{self, UserEvent};
 use crate::capture::{self, Output, Screen};
 use crate::gfx::Gfx;
 use crate::menus::Target;
-use crate::painter::Painter;
+use crate::painter::{self, Painter};
+use crate::pointer::{self, Area, Jump, Point};
 use crate::{prefs, screenshot, view};
 
 /// The window's longer side, in points, as v1's was.
@@ -76,8 +80,18 @@ pub enum News {
     Ended(Option<String>),
 }
 
+/// What a window event asks of the app.
+pub enum Answer {
+    Nothing,
+    Close,
+    /// Take the pointer to the display.
+    Jump(Jump),
+}
+
 pub struct Mirror {
     pub target: Target,
+    /// The display's name, `\\.\DISPLAYn`.
+    name: String,
     window: Window,
     asks: Sender<Ask>,
     thread: JoinHandle<()>,
@@ -86,6 +100,8 @@ pub struct Mirror {
     pointer: PhysicalPosition<f64>,
     /// When and where the left button last went down.
     pressed: Option<(Instant, PhysicalPosition<f64>)>,
+    /// The button is down for the second time of a double click.
+    second: bool,
 }
 
 impl Mirror {
@@ -104,7 +120,6 @@ impl Mirror {
         let window = event_loop
             .create_window(
                 Window::default_attributes()
-                    .with_title(title(&display.device_name))
                     .with_inner_size(PhysicalSize::new(width, height))
                     .with_min_inner_size(LogicalSize::new(160.0, 90.0))
                     .with_position(PhysicalPosition::new(work.left, work.top))
@@ -154,12 +169,14 @@ impl Mirror {
         info!("Mirroring {}", display.device_name);
         Ok(Self {
             target,
+            name: display.device_name.clone(),
             window,
             asks,
             thread,
             closing: false,
             pointer: PhysicalPosition::default(),
             pressed: None,
+            second: false,
         })
     }
 
@@ -184,8 +201,69 @@ impl Mirror {
         self.window.focus_window();
     }
 
-    pub fn rename(&self, device_name: &str) {
-        self.window.set_title(&title(device_name));
+    /// The display came back under this name.
+    pub fn rename(&mut self, device_name: String) {
+        self.name = device_name;
+    }
+
+    /// v1's title, and `hint` after it.
+    pub fn set_hint(&self, hint: &str) {
+        self.window
+            .set_title(&format!("Mirror - {} - {hint}", self.name));
+    }
+
+    /// The way back for a pointer at `at`, when that's on the display: to
+    /// where the mirror shows it. The mirror becomes the active window, as
+    /// Windows lets no program move the pointer while one with more rights
+    /// is, and a game may be holding it in its own.
+    pub fn bring_back(&self, at: Point) -> Option<Jump> {
+        // Hidden until its first picture, and on its way out.
+        if self.closing || self.window.is_visible() == Some(false) {
+            return None;
+        }
+        let display = self.display()?;
+        if !display.contains(at) {
+            return None;
+        }
+        self.window.set_minimized(false);
+        let to = display.across(at, &self.picture(&display)?)?;
+        // Not winit's: it presses Alt to be let, and the hotkey is being held.
+        // SAFETY: a live window; Windows lets the program whose hotkey was
+        // pressed do it.
+        unsafe { SetForegroundWindow(view::hwnd(&self.window)) };
+        Some(Jump::new(at, to))
+    }
+
+    /// The other way, from the picture to the display.
+    fn jump(&self) -> Option<Jump> {
+        let at = pointer::position()?;
+        let display = self.display()?;
+        let to = self.picture(&display)?.across(at, &display)?;
+        Some(Jump::new(at, to))
+    }
+
+    /// The display's place on the desktop.
+    fn display(&self) -> Option<Area> {
+        view::screen(&self.name).map(|screen| screen.area.into())
+    }
+
+    /// Where on the desktop the window shows the display, without the black
+    /// round it.
+    fn picture(&self, display: &Area) -> Option<Area> {
+        let (corner, size) = (self.window.inner_position().ok()?, self.window.inner_size());
+        if size.width == 0 || size.height == 0 {
+            return None;
+        }
+        let (x, y, width, height) = painter::fit(
+            (display.width as u32, display.height as u32),
+            (size.width, size.height),
+        );
+        Some(Area {
+            left: corner.x + x as i32,
+            top: corner.y + y as i32,
+            width: width as i32,
+            height: height as i32,
+        })
     }
 
     /// Save what the display shows to `path`; a [`UserEvent::Shot`] follows.
@@ -205,10 +283,9 @@ impl Mirror {
         !self.thread.is_finished()
     }
 
-    /// A window event; true when the window is to close.
-    pub fn on_event(&mut self, event: &WindowEvent) -> bool {
+    pub fn on_event(&mut self, event: &WindowEvent) -> Answer {
         match event {
-            WindowEvent::CloseRequested => return true,
+            WindowEvent::CloseRequested => return Answer::Close,
             WindowEvent::Resized(size) => {
                 let _ = self.asks.send(Ask::Size(size.width, size.height));
             }
@@ -221,13 +298,20 @@ impl Mirror {
             }
             WindowEvent::CursorMoved { position, .. } => self.pointer = *position,
             WindowEvent::MouseInput {
-                state: ElementState::Pressed,
+                state,
                 button: MouseButton::Left,
                 ..
-            } if self.is_second_click() => self.toggle_full_screen(),
+            } => match state {
+                ElementState::Pressed => self.second = self.is_second_click(),
+                // Not before: the button would come up on the display.
+                ElementState::Released if std::mem::take(&mut self.second) => {
+                    return self.jump().map_or(Answer::Nothing, Answer::Jump);
+                }
+                ElementState::Released => {}
+            },
             _ => {}
         }
-        false
+        Answer::Nothing
     }
 
     fn toggle_full_screen(&self) {
@@ -285,11 +369,6 @@ unsafe extern "system" fn on_message(
     }
     // SAFETY: passing the message on, as a subclass must.
     unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
-}
-
-/// v1's title.
-fn title(device_name: &str) -> String {
-    format!("Mirror - {device_name}")
 }
 
 /// The screen a mirror of `device_name` opens on: the one under the pointer,

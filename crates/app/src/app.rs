@@ -22,8 +22,9 @@ use crate::home::{self, Action, Model};
 use crate::i18n::{t, t1};
 use crate::keeping::{self, Keeping};
 use crate::menus::{self, Pick, Target};
-use crate::mirror::{Mirror, News};
+use crate::mirror::{Answer, Mirror, News};
 use crate::page::{LowlatForm, Page, PageAction};
+use crate::pointer::{self, Hotkey, Jump};
 use crate::tray::{Item, Tray};
 use crate::view::View;
 use crate::{dialog, drivers, instance, prefs, screenshot, update};
@@ -54,6 +55,8 @@ pub enum UserEvent {
     Applied(Elevated),
     /// A mirror's thread has news, the mirror named by its window.
     Mirror(WindowId, News),
+    /// The hotkey asked for the pointer back in its mirror.
+    PointerBack,
     /// A screenshot is saved, or why it isn't.
     Shot(Result<PathBuf, String>),
 }
@@ -119,6 +122,11 @@ struct App {
     view: Option<View>,
     /// Open whether the window is or not.
     mirrors: Vec<Mirror>,
+    /// Brings the pointer back to its mirror; held while there are any, and
+    /// none when another program has the keys.
+    hotkey: Option<Hotkey>,
+    /// The pointer, on its way to a display or back.
+    jump: Option<Jump>,
     keeping: Keeping,
     /// lowlat-idd's fallback display, run by the app.
     fallback: Fallback,
@@ -140,6 +148,8 @@ impl App {
             tray: None,
             view: None,
             mirrors: Vec::new(),
+            hotkey: None,
+            jump: None,
             keeping: Keeping::default(),
             fallback: Fallback::default(),
             service_at: Instant::now(),
@@ -519,8 +529,40 @@ impl App {
         };
         let others = self.mirrors.len();
         match Mirror::open(event_loop, self.proxy.clone(), target, &display, others) {
-            Ok(mirror) => self.mirrors.push(mirror),
+            Ok(mirror) => {
+                self.mirrors.push(mirror);
+                self.hint_mirrors();
+            }
             Err(why) => self.cannot("mirror the display", &why),
+        }
+    }
+
+    /// Have the hotkey while there are mirrors and only then, and say in
+    /// their titles how it stands.
+    fn hint_mirrors(&mut self) {
+        if self.mirrors.is_empty() {
+            self.hotkey = None;
+            return;
+        }
+        let keys = prefs::mirror_hotkey();
+        if self.hotkey.is_none() {
+            self.hotkey = Hotkey::register(&keys, self.proxy.clone());
+        }
+        let hint = match self.hotkey {
+            Some(_) => "t_mirror_cursor_back",
+            None => "t_mirror_hotkey_taken",
+        };
+        for mirror in &self.mirrors {
+            mirror.set_hint(&t1(hint, &keys.name));
+        }
+    }
+
+    /// Back to the mirror of the display the pointer is on, if it has one.
+    fn bring_pointer_back(&mut self) {
+        let back = pointer::position()
+            .and_then(|at| self.mirrors.iter().find_map(|mirror| mirror.bring_back(at)));
+        if back.is_some() {
+            self.jump = back;
         }
     }
 
@@ -530,9 +572,13 @@ impl App {
         };
         match news {
             News::Drawn => self.mirrors[at].show(),
-            News::Named(device_name) => self.mirrors[at].rename(&device_name),
+            News::Named(device_name) => {
+                self.mirrors[at].rename(device_name);
+                self.hint_mirrors();
+            }
             News::Ended(why) => {
                 self.mirrors.remove(at);
+                self.hint_mirrors();
                 if let Some(why) = why {
                     self.cannot("mirror the display", &why);
                 }
@@ -544,6 +590,7 @@ impl App {
     fn close_mirrors(&mut self, which: impl Fn(&Mirror) -> bool) {
         self.mirrors
             .retain_mut(|mirror| !which(mirror) || !mirror.close());
+        self.hint_mirrors();
     }
 
     /// Save what the display shows and open it. The display's mirror takes
@@ -590,6 +637,7 @@ impl App {
         if let Some(view) = &mut self.view {
             view.refresh_fonts();
         }
+        self.hint_mirrors();
     }
 
     /// lowlat-idd's fallback display: wanted while the setting is on and
@@ -782,14 +830,17 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::Applied(ended) => self.applied(ended),
             UserEvent::Mirror(id, news) => self.mirror_news(id, news),
+            UserEvent::PointerBack => self.bring_pointer_back(),
             UserEvent::Shot(taken) => self.shot(taken),
         }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         if let Some(mirror) = self.mirrors.iter_mut().find(|mirror| mirror.id() == id) {
-            if mirror.on_event(&event) {
-                self.close_mirrors(|mirror| mirror.id() == id);
+            match mirror.on_event(&event) {
+                Answer::Nothing => {}
+                Answer::Close => self.close_mirrors(|mirror| mirror.id() == id),
+                Answer::Jump(jump) => self.jump = Some(jump),
             }
             return;
         }
@@ -822,6 +873,13 @@ impl ApplicationHandler<UserEvent> for App {
             self.service_at = now + SERVICE_CHECK;
         }
         let mut wake = self.service_at;
+        if let Some(jump) = &mut self.jump {
+            if now >= jump.due() && jump.step() {
+                self.jump = None;
+            } else {
+                wake = wake.min(jump.due());
+            }
+        }
         if self.view.is_some() {
             if now >= self.model_at {
                 self.refresh_model();

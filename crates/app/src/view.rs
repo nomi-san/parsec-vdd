@@ -323,7 +323,9 @@ pub(crate) fn monitors() -> Vec<HMONITOR> {
 pub(crate) struct Place {
     /// `\\.\DISPLAYn`.
     pub name: String,
-    /// The screen without its taskbar, in the desktop's pixels.
+    /// The whole screen, in the desktop's pixels.
+    pub area: RECT,
+    /// The screen without its taskbar.
     pub work: RECT,
     /// 1 at 100%.
     pub scale: f32,
@@ -343,9 +345,18 @@ pub(crate) fn place(monitor: HMONITOR) -> Option<Place> {
     let end = info.szDevice.iter().position(|unit| *unit == 0);
     Some(Place {
         name: String::from_utf16_lossy(&info.szDevice[..end.unwrap_or(info.szDevice.len())]),
+        area: info.monitorInfo.rcMonitor,
         work: info.monitorInfo.rcWork,
         scale: dpi_x as f32 / 96.0,
     })
+}
+
+/// The screen of this name, `\\.\DISPLAYn`, while it's on the desktop.
+pub(crate) fn screen(name: &str) -> Option<Place> {
+    monitors()
+        .into_iter()
+        .filter_map(place)
+        .find(|place| place.name == name)
 }
 
 /// The window's place and size, in pixels, centered in a screen's work

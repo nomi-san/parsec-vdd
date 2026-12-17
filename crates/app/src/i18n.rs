@@ -94,8 +94,8 @@ mod tests {
     #[test]
     fn has_every_v1_string() {
         let table = parse(FILES[0].1);
-        // v1's 40, and the settings page's.
-        assert_eq!(table.len(), 52);
+        // v1's 40, the settings page's and the mirrors'.
+        assert_eq!(table.len(), 54);
         assert_eq!(table["t_add_display"], "Add display");
         assert!(table["t_msg_prompt_leave_all"].contains('\n'));
         assert_eq!(

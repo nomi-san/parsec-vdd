@@ -50,3 +50,5 @@ t_load = Mở...
 t_reset = Đặt lại
 t_msg_settings_failed = Không thể lưu cài đặt.
 t_msg_not_an_edid = Tệp này không phải EDID: nó phải gồm một hoặc hai khối 128 byte, mỗi khối có checksum đúng.
+t_mirror_cursor_back = {0} đưa con trỏ về đây
+t_mirror_hotkey_taken = {0} đã bị chương trình khác dùng

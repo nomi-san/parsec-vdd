@@ -124,7 +124,7 @@ impl Painter {
 }
 
 /// Where a picture goes on a target: as large as it fits, in the middle.
-fn fit(picture: (u32, u32), target: (u32, u32)) -> (u32, u32, u32, u32) {
+pub fn fit(picture: (u32, u32), target: (u32, u32)) -> (u32, u32, u32, u32) {
     let (pw, ph) = (u64::from(picture.0.max(1)), u64::from(picture.1.max(1)));
     let (tw, th) = (u64::from(target.0), u64::from(target.1));
     let rounded = |a: u64, b: u64| ((a + b / 2) / b).max(1);

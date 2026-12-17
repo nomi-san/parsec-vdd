@@ -4,7 +4,7 @@
 
 use std::ptr::null_mut;
 
-use log::info;
+use log::{info, warn};
 use vdd_core::settings;
 use windows_sys::Win32::System::Power::{
     ES_CONTINUOUS, ES_DISPLAY_REQUIRED, SetThreadExecutionState,
@@ -14,6 +14,7 @@ use windows_sys::Win32::System::Registry::{
     RegGetValueW, RegSetKeyValueW,
 };
 
+use crate::pointer::Keys;
 use crate::wide::wide;
 
 const KEY: &str = r"SOFTWARE\ParsecDisplay";
@@ -155,6 +156,18 @@ pub fn set_language(code: &str) {
 /// drew 30 without it, a mirror now as many as the display has.
 pub fn mirroring_fps() -> Option<u32> {
     get_u32(KEY, "MirroringFPS").filter(|fps| *fps > 0)
+}
+
+/// The keys that bring the pointer back to its mirror, such as `Ctrl+Alt+Z`,
+/// for someone who needs those for something else.
+pub fn mirror_hotkey() -> Keys {
+    let Some(text) = get_string(KEY, "MirrorHotkey") else {
+        return Keys::default();
+    };
+    Keys::parse(&text).unwrap_or_else(|| {
+        warn!("MirrorHotkey is no hotkey: {text}");
+        Keys::default()
+    })
 }
 
 pub fn run_on_startup() -> bool {

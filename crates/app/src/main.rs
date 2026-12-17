@@ -35,6 +35,8 @@ mod page;
 #[cfg(windows)]
 mod painter;
 #[cfg(windows)]
+mod pointer;
+#[cfg(windows)]
 mod prefs;
 #[cfg(windows)]
 mod screenshot;

@@ -50,3 +50,5 @@ t_load = 打开...
 t_reset = 重置
 t_msg_settings_failed = 无法保存设置。
 t_msg_not_an_edid = 该文件不是 EDID：它必须是一个或两个 128 字节的块，且每块的校验和正确。
+t_mirror_cursor_back = {0} 将光标移回此处
+t_mirror_hotkey_taken = {0} 已被其他程序占用
