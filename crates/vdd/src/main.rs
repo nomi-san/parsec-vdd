@@ -138,8 +138,12 @@ vdd [--driver parsec|idd] command [args...]
     }
 
     fn add(flag: Option<DriverKind>) -> Result<i32, String> {
-        let before = topology::before_add();
-        let index = chosen(flag).add().map_err(text)?;
+        let driver = chosen(flag);
+        // Our own driver's controller sees to copies itself.
+        let before = (driver.kind() == DriverKind::Parsec)
+            .then(topology::before_add)
+            .flatten();
+        let index = driver.add().map_err(text)?;
         println!("Added a virtual display with index {index}.");
         if let Some(Err(error)) = before.map(topology::Before::extend_copies) {
             println!("Warning: could not extend the desktop ({error}).");

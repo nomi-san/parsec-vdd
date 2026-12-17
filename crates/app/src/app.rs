@@ -662,7 +662,10 @@ impl App {
         if let Some(extending) = self.extending.take() {
             let _ = extending.join();
         }
-        let before = topology::before_add();
+        // Our own driver's controller sees to copies itself.
+        let before = (kind == DriverKind::Parsec)
+            .then(topology::before_add)
+            .flatten();
         match driver.add() {
             Ok(index) => {
                 info!("Added {} display {index}", driver.kind().name());
