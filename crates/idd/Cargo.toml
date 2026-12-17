@@ -1,0 +1,42 @@
+[package]
+name = "parsec-idd-driver"
+description = "parsec-idd: the indirect display driver Windows composes ParsecDisplay's own virtual displays for"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# A library Windows' user-mode driver host loads; elsewhere it's empty. Linking
+# it takes the driver kit (scripts/fetch-wdk.py), so it isn't built by default;
+# scripts/package-idd.sh builds and packages it.
+[lib]
+name = "parsec_idd"
+crate-type = ["cdylib"]
+# What can be tested without the driver host is parsec-idd-proto's.
+test = false
+doctest = false
+
+[target.'cfg(windows)'.dependencies]
+parsec-idd-proto.workspace = true
+vdd-core.workspace = true
+log.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+] }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Threading",
+] }
+
+[build-dependencies]
+embed-resource.workspace = true
+
+[lints]
+workspace = true

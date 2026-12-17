@@ -1336,6 +1336,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "parsec-idd-driver"
+version = "2.0.0-dev"
+dependencies = [
+ "embed-resource",
+ "log",
+ "parsec-idd-proto",
+ "vdd-core",
+ "windows",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "parsec-idd-proto"
 version = "2.0.0-dev"
 

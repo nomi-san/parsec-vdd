@@ -1,6 +1,16 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# All but the driver, which links only with the driver kit.
+default-members = [
+    "crates/app",
+    "crates/core",
+    "crates/egui-directx11",
+    "crates/idd-proto",
+    "crates/lowlat",
+    "crates/parsec-vdd",
+    "crates/vdd",
+]
 
 [workspace.package]
 version = "2.0.0-dev"
@@ -14,6 +24,7 @@ publish = false
 parsec-vdd = { path = "crates/parsec-vdd" }
 vdd-core = { path = "crates/core" }
 vdd-lowlat = { path = "crates/lowlat" }
+parsec-idd-proto = { path = "crates/idd-proto" }
 log = "0.4"
 egui = "0.38"
 egui-winit = { version = "0.38", default-features = false }

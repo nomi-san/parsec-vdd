@@ -1,0 +1,83 @@
+;
+; Parsec Display: parsec-idd, a user-mode indirect display driver.
+;
+; scripts/package-idd.sh stamps the driver's version and the framework's into
+; it, and catalogues the package. The names are the driver's identity, the same
+; in crates/idd-proto/src/lib.rs, and never change.
+;
+
+[Version]
+PnpLockdown=1
+Signature="$Windows NT$"
+ClassGUID={4D36E968-E325-11CE-BFC1-08002BE10318}
+Class=Display
+ClassVer=2.0
+Provider=%ProviderName%
+CatalogFile=parsec-idd.cat
+DriverVer=01/01/2026,0.0.0.0
+
+[Manufacturer]
+%ProviderName%=Standard,NTamd64.10.0...18362
+
+; Windows 10 1903 on: the first whose display class lets a driver name the GPU
+; to render on.
+[Standard.NTamd64.10.0...18362]
+%DeviceName%=Idd_Install, Root\parsec-idd
+
+[SourceDisksFiles]
+parsec_idd.dll=1
+
+[SourceDisksNames]
+1=%DiskName%
+
+[DestinationDirs]
+Idd_Files=12,UMDF
+
+; Copied aside when the old one is in use, so an update needs no restart.
+[Idd_Files]
+parsec_idd.dll,,,0x00004000
+
+[Idd_Install.NT]
+CopyFiles=Idd_Files
+
+[Idd_Install.NT.hw]
+AddReg=Idd_Hardware
+
+; The display class's kernel half above the device; a host process group of the
+; driver's own; and who may open the control interface: the system account and
+; administrators fully, any user signed in here to read and write.
+[Idd_Hardware]
+HKR,,"UpperFilters",%REG_MULTI_SZ%,"IndirectKmd"
+HKR,"WUDF","DeviceGroupId",%REG_SZ%,"ParsecIddGroup"
+HKR,,"Security",,"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)"
+
+; The reflector, in the form Windows 10 accepts.
+[Idd_Install.NT.Services]
+AddService=WUDFRd,0x000001fa,WUDFRD_ServiceInstall
+
+[WUDFRD_ServiceInstall]
+DisplayName=%WudfRdDisplayName%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\WUDFRd.sys
+
+; A host process of its own, never shared with another driver.
+[Idd_Install.NT.Wdf]
+UmdfService=ParsecIdd,Idd_Umdf
+UmdfServiceOrder=ParsecIdd
+UmdfKernelModeClientPolicy=AllowKernelModeClients
+UmdfHostProcessSharing=ProcessSharingDisabled
+
+[Idd_Umdf]
+UmdfLibraryVersion=$UMDFVERSION$
+ServiceBinary=%12%\UMDF\parsec_idd.dll
+UmdfExtensions=IddCx0102
+
+[Strings]
+ProviderName="nomi-san"
+DiskName="Parsec Display"
+WudfRdDisplayName="Windows Driver Foundation - User-mode Driver Framework Reflector"
+DeviceName="Parsec Display"
+REG_MULTI_SZ=0x00010000
+REG_SZ=0x00000000

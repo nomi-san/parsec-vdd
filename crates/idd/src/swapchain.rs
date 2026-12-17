@@ -1,0 +1,504 @@
+//! A monitor's swapchain: the worker that gives it a device and takes its
+//! pictures, each let go at once, as the driver shows them nowhere.
+//!
+//! **The worker makes the device, not the callback.** Windows ends a driver
+//! whose assignment or unassignment takes over five seconds, and making a
+//! device loads a GPU's whole driver. Until the device is made the worker
+//! hasn't touched the swapchain, and an unassignment then takes it back
+//! without waiting ([`Shared::take_back_untouched`]).
+//!
+//! From then on the worker deletes the swapchain on its way out, which has
+//! Windows assign another -- **unless Windows has taken it back already**:
+//! then it is stopped and leaves the swapchain alone. Its stop is immediate:
+//! Windows can't depart a monitor while a picture is held, so the wait for
+//! the next picture also waits on the stop. A swapchain's deletion may call
+//! the unassignment back on another thread and wait for it, so a worker is
+//! taken from its slot under the lock and stopped outside it, where that call
+//! finds nothing left to stop. An unassignment waits for an assignment of the
+//! same monitor running on another thread (`monitor::detach_worker`). A
+//! worker still there when an assignment begins lost its swapchain without an
+//! unassignment: it is stopped leaving it, never deleting it inside the
+//! assignment, which Windows makes holding a lock a deletion takes.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
+
+use log::{debug, info, warn};
+use parsec_idd_proto::settings::Pointer;
+use windows::Win32::Foundation::{HMODULE, LUID};
+use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
+};
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, IDXGIAdapter, IDXGIDevice, IDXGIFactory4,
+};
+use windows::core::{IUnknown, Interface};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, GetCurrentThread, SetEvent, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+    WaitForMultipleObjects, WaitForSingleObject,
+};
+
+use crate::ffi::{
+    DXGI_ERROR_ACCESS_LOST, E_PENDING, IDARG_IN_QUERY_HWCURSOR, IDARG_IN_SETSWAPCHAIN,
+    IDARG_IN_SETUP_HWCURSOR, IDARG_IN_SWAPCHAINSETDEVICE, IDARG_OUT_QUERY_HWCURSOR,
+    IDARG_OUT_RELEASEANDACQUIREBUFFER, IDDCX_CURSOR_CAPS, IDDCX_MONITOR, IDDCX_MONITOR__,
+    IDDCX_SWAPCHAIN__, IDDCX_XOR_CURSOR_SUPPORT_FULL, NTSTATUS,
+    STATUS_GRAPHICS_INDIRECT_DISPLAY_ABANDON_SWAPCHAIN, STATUS_SUCCESS,
+    idd_monitor_query_hardware_cursor, idd_monitor_setup_hardware_cursor,
+    idd_swapchain_finished_processing_frame, idd_swapchain_release_and_acquire_buffer,
+    idd_swapchain_set_device, nt_success, size_of, wdf_object_delete,
+};
+use crate::monitor::{self, Handle, Stats, status_word};
+
+/// How long the worker waits for a picture before asking again, as the
+/// class's own sample does.
+const WAIT_MS: u32 = 17;
+
+/// The largest pointer reported beside the pictures, in pixels a side. A
+/// larger one Windows draws into them.
+const POINTER_SIDE: u32 = 256;
+
+/// An event the worker waits on, closed when dropped.
+#[derive(Debug)]
+struct Event(HANDLE);
+
+// SAFETY: an event is a kernel object any thread may signal or wait on.
+unsafe impl Send for Event {}
+// SAFETY: as above.
+unsafe impl Sync for Event {}
+
+impl Event {
+    fn new(manual: bool) -> Option<Self> {
+        // SAFETY: no name and no security attributes.
+        let handle =
+            unsafe { CreateEventW(core::ptr::null(), i32::from(manual), 0, core::ptr::null()) };
+        (!handle.is_null()).then_some(Self(handle))
+    }
+
+    fn set(&self) {
+        // SAFETY: a live event.
+        unsafe { SetEvent(self.0) };
+    }
+
+    fn is_set(&self) -> bool {
+        // SAFETY: a live event, not waited on.
+        unsafe { WaitForSingleObject(self.0, 0) == WAIT_OBJECT_0 }
+    }
+}
+
+impl Drop for Event {
+    fn drop(&mut self) {
+        // SAFETY: an event this owns.
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// Whose the swapchain is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hold {
+    /// The worker's to take, once its device is made.
+    Untouched,
+    /// The worker uses it, and is done with it only as its thread ends.
+    Worker,
+    /// Windows took it back before the worker touched it: it never may.
+    Windows,
+}
+
+/// What a worker and the callbacks that stop it share.
+#[derive(Debug)]
+struct Shared {
+    stop: Event,
+    hold: Mutex<Hold>,
+    /// Set before the stop when Windows has taken the swapchain back: the
+    /// worker then leaves it undeleted.
+    left: AtomicBool,
+    /// Set by the worker once it is done with its swapchain.
+    ended: AtomicBool,
+}
+
+impl Shared {
+    /// Take the swapchain if it's still `Untouched`, for `by`: whether it was.
+    fn take(&self, by: Hold) -> bool {
+        let mut hold = self.hold.lock().unwrap_or_else(PoisonError::into_inner);
+        let free = *hold == Hold::Untouched;
+        if free {
+            *hold = by;
+        }
+        free
+    }
+
+    /// Windows has the swapchain back from a worker that never touched it,
+    /// which then needn't be waited for.
+    fn take_back_untouched(&self) -> bool {
+        self.take(Hold::Windows)
+    }
+}
+
+/// A running swapchain worker.
+#[derive(Debug)]
+pub(crate) struct Worker {
+    thread: Option<JoinHandle<()>>,
+    shared: Arc<Shared>,
+}
+
+impl Worker {
+    fn start(
+        slot: usize,
+        monitor: Handle<IDDCX_MONITOR__>,
+        args: &IDARG_IN_SETSWAPCHAIN,
+        stats: Arc<Stats>,
+    ) -> Result<Self, NTSTATUS> {
+        let render = args.RenderAdapterLuid;
+        stats
+            .render_luid
+            .store(monitor::luid_value(render), Ordering::Relaxed);
+        let shared = Arc::new(Shared {
+            stop: Event::new(true).ok_or(STATUS_GRAPHICS_INDIRECT_DISPLAY_ABANDON_SWAPCHAIN)?,
+            hold: Mutex::new(Hold::Untouched),
+            left: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
+        });
+        let run = Run {
+            slot,
+            monitor,
+            swapchain: Handle(args.hSwapChain),
+            next: Handle(args.hNextSurfaceAvailable.cast()),
+            render: LUID {
+                LowPart: render.LowPart,
+                HighPart: render.HighPart,
+            },
+            shared: Arc::clone(&shared),
+            stats,
+        };
+        let thread = std::thread::Builder::new()
+            .name(format!("swapchain-{slot}"))
+            .spawn(move || run.run())
+            .map_err(|_| STATUS_GRAPHICS_INDIRECT_DISPLAY_ABANDON_SWAPCHAIN)?;
+        info!(
+            "swapchain assigned, slot={slot} render={:#x}",
+            monitor::luid_value(render)
+        );
+        Ok(Self {
+            thread: Some(thread),
+            shared,
+        })
+    }
+
+    /// Stop the worker. One that has its swapchain is waited for until it has
+    /// deleted it -- unless this is the worker's own thread, called back from
+    /// that deletion. One that hasn't is let go: its thread ends by itself.
+    pub(crate) fn stop(mut self) {
+        self.shared.stop.set();
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        if self.shared.take_back_untouched() || thread.thread().id() == std::thread::current().id()
+        {
+            return;
+        }
+        let _ = thread.join();
+    }
+
+    /// Whether the worker is still on its swapchain: one that ended by itself
+    /// -- its swapchain refused its device or was lost -- deleted the
+    /// swapchain then, though its thread may not have returned yet.
+    pub(crate) fn running(&self) -> bool {
+        // Acquire: pairs with the worker's release once it is done.
+        !self.shared.ended.load(Ordering::Acquire)
+    }
+
+    /// Stop the worker, which leaves its swapchain undeleted: Windows has
+    /// taken it back already, with its monitor or after an unassignment that
+    /// found no worker. A worker that ended by itself deleted it before.
+    pub(crate) fn stop_and_leave(self) {
+        // Release: read by the worker after its stop, which is set after this.
+        self.shared.left.store(true, Ordering::Release);
+        self.stop();
+    }
+}
+
+/// A device on the GPU Windows renders the monitor on, whatever kind it is.
+fn device_on(render: LUID) -> windows::core::Result<ID3D11Device> {
+    let mut device = None;
+    // SAFETY: a plain factory; an explicit adapter takes the unknown driver
+    // type; the out parameter takes the device.
+    unsafe {
+        let factory: IDXGIFactory4 = CreateDXGIFactory1()?;
+        let adapter: IDXGIAdapter = factory.EnumAdapterByLuid(render)?;
+        D3D11CreateDevice(
+            &adapter,
+            D3D_DRIVER_TYPE_UNKNOWN,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            None,
+        )?;
+    }
+    device.ok_or_else(|| windows::Win32::Foundation::E_POINTER.into())
+}
+
+struct Run {
+    slot: usize,
+    monitor: Handle<IDDCX_MONITOR__>,
+    swapchain: Handle<IDDCX_SWAPCHAIN__>,
+    next: Handle<core::ffi::c_void>,
+    render: LUID,
+    shared: Arc<Shared>,
+    stats: Arc<Stats>,
+}
+
+impl Run {
+    fn run(self) {
+        let slot = self.slot;
+        // Above normal work, below the compositor's, so a picture is handed
+        // back in time beside busy threads.
+        // SAFETY: the calling thread's own pseudo-handle.
+        if unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) } == 0 {
+            warn!("the swapchain thread's priority was not raised, slot={slot}");
+        }
+        let device = device_on(self.render);
+        if self.shared.take(Hold::Worker) {
+            match &device {
+                Ok(device) => self.work(device),
+                Err(error) => warn!("no device on the render adapter, slot={slot}: {error}"),
+            }
+            // Acquire: pairs with the release in `stop_and_leave`, before the
+            // stop this worker has seen.
+            if self.shared.left.load(Ordering::Acquire) {
+                info!("swapchain left to Windows, slot={slot}");
+            } else {
+                // SAFETY: the swapchain this worker took, deleted once, on its
+                // way out, and not taken back by Windows.
+                unsafe { wdf_object_delete(self.swapchain.0.cast()) };
+            }
+        } else {
+            info!("swapchain taken back before its device was made, slot={slot}");
+        }
+        // Release: the swapchain's deletion happens before this is seen.
+        self.shared.ended.store(true, Ordering::Release);
+        info!(
+            "swapchain ended, slot={slot} frames={}",
+            self.stats.frames.load(Ordering::Relaxed)
+        );
+    }
+
+    fn work(&self, device: &ID3D11Device) {
+        let slot = self.slot;
+        let set = match device.cast::<IDXGIDevice>() {
+            Ok(dxgi) => {
+                let args = IDARG_IN_SWAPCHAINSETDEVICE {
+                    pDevice: dxgi.as_raw().cast(),
+                };
+                // SAFETY: the swapchain this worker took; the device is live
+                // for the call, and the class takes its own reference.
+                unsafe { idd_swapchain_set_device(self.swapchain.0, &raw const args) }
+            }
+            Err(error) => error.code().0,
+        };
+        if set == DXGI_ERROR_ACCESS_LOST {
+            // The usual answer on a monitor's first assignment; Windows
+            // assigns a fresh swapchain once this one is deleted.
+            info!("swapchain lost before its device was set, slot={slot}");
+            return;
+        }
+        if set < 0 {
+            warn!(
+                "swapchain refused its device, slot={slot} hr={:#x}",
+                status_word(set)
+            );
+            return;
+        }
+        self.stats.assigned.store(true, Ordering::Relaxed);
+        // The hardware cursor, unless the file asks for the pointer in the
+        // pictures -- where Windows draws it when none is set up.
+        let mut cursor = match monitor::pointer() {
+            Pointer::Hardware => Cursor::setup(self.monitor, slot),
+            Pointer::Drawn => None,
+        };
+        self.take_pictures(cursor.as_mut());
+        self.stats.assigned.store(false, Ordering::Relaxed);
+    }
+
+    fn take_pictures(&self, mut cursor: Option<&mut Cursor>) {
+        let slot = self.slot;
+        while !self.shared.stop.is_set() {
+            let mut acquired = IDARG_OUT_RELEASEANDACQUIREBUFFER::default();
+            // SAFETY: the swapchain this worker took.
+            let hr = unsafe {
+                idd_swapchain_release_and_acquire_buffer(self.swapchain.0, &raw mut acquired)
+            };
+            if hr == E_PENDING {
+                // The pointer's event when there is one: a wait may not name
+                // one handle twice.
+                let pointer = cursor.as_ref().map(|cursor| cursor.event.0);
+                let handles: [HANDLE; 3] = [
+                    self.next.0,
+                    self.shared.stop.0,
+                    pointer.unwrap_or(core::ptr::null_mut()),
+                ];
+                let count = if pointer.is_some() { 3 } else { 2 };
+                // SAFETY: `count` live handles for the wait.
+                let woke = unsafe { WaitForMultipleObjects(count, handles.as_ptr(), 0, WAIT_MS) };
+                if woke == WAIT_OBJECT_0 + 2
+                    && let Some(cursor) = cursor.as_deref_mut()
+                {
+                    cursor.query();
+                } else if woke != WAIT_OBJECT_0 && woke != WAIT_TIMEOUT {
+                    if woke != WAIT_OBJECT_0 + 1 {
+                        warn!("wait failed, slot={slot} result={woke:#x}");
+                    }
+                    return;
+                }
+                continue;
+            }
+            if hr == DXGI_ERROR_ACCESS_LOST {
+                // Windows abandoned the swapchain, as it does a few times
+                // while a mode settles; it assigns a fresh one.
+                info!("swapchain lost, slot={slot}");
+                return;
+            }
+            if hr < 0 {
+                warn!("acquire failed, slot={slot} hr={:#x}", status_word(hr));
+                return;
+            }
+            self.stats.frames.fetch_add(1, Ordering::Relaxed);
+            let surface = acquired.MetaData.pSurface;
+            if !surface.is_null() {
+                // SAFETY: the reference the acquire handed over, the driver's
+                // to release.
+                drop(unsafe { IUnknown::from_raw(surface.cast()) });
+            }
+            // SAFETY: the swapchain this worker took.
+            let hr = unsafe { idd_swapchain_finished_processing_frame(self.swapchain.0) };
+            if hr < 0 {
+                warn!("finish failed, slot={slot} hr={:#x}", status_word(hr));
+                return;
+            }
+        }
+    }
+}
+
+/// The hardware cursor: Windows draws no pointer into the pictures and
+/// reports its shape and position instead, which nobody here needs -- what
+/// duplicates the display hears them from Windows itself.
+struct Cursor {
+    monitor: Handle<IDDCX_MONITOR__>,
+    slot: usize,
+    event: Event,
+    shape: Vec<u8>,
+    last_shape: u32,
+}
+
+impl Cursor {
+    /// After the swapchain's device is set, once per swapchain; asked at once
+    /// for what Windows shows, rather than left to the first change.
+    fn setup(monitor: Handle<IDDCX_MONITOR__>, slot: usize) -> Option<Self> {
+        let event = Event::new(false)?;
+        let args = IDARG_IN_SETUP_HWCURSOR {
+            CursorInfo: IDDCX_CURSOR_CAPS {
+                Size: size_of::<IDDCX_CURSOR_CAPS>(),
+                ColorXorCursorSupport: IDDCX_XOR_CURSOR_SUPPORT_FULL,
+                AlphaCursorSupport: 1,
+                MaxX: POINTER_SIDE,
+                MaxY: POINTER_SIDE,
+            },
+            hNewCursorDataAvailable: event.0.cast(),
+        };
+        // SAFETY: a live monitor and event.
+        let status = unsafe { idd_monitor_setup_hardware_cursor(monitor.0, &raw const args) };
+        if !nt_success(status) {
+            warn!(
+                "hardware cursor refused, slot={slot} status={:#x}",
+                status_word(status)
+            );
+            return None;
+        }
+        let mut cursor = Self {
+            monitor,
+            slot,
+            event,
+            shape: vec![0; (POINTER_SIDE * POINTER_SIDE * 4) as usize],
+            last_shape: 0,
+        };
+        cursor.query();
+        Some(cursor)
+    }
+
+    /// Ask what Windows shows now, as it expects of a driver it signals new
+    /// cursor data to.
+    fn query(&mut self) {
+        let args = IDARG_IN_QUERY_HWCURSOR {
+            LastShapeId: self.last_shape,
+            ShapeBufferSizeInBytes: self.shape.len() as u32,
+            pShapeBuffer: self.shape.as_mut_ptr(),
+        };
+        let mut out = IDARG_OUT_QUERY_HWCURSOR::default();
+        // SAFETY: a live monitor; the shape buffer is the size it says.
+        let status = unsafe {
+            idd_monitor_query_hardware_cursor(self.monitor.0, &raw const args, &raw mut out)
+        };
+        if !nt_success(status) {
+            debug!(
+                "pointer query failed, slot={} status={:#x}",
+                self.slot,
+                status_word(status)
+            );
+        } else if out.IsCursorShapeUpdated != 0 && out.CursorShapeInfo.ShapeId != 0 {
+            self.last_shape = out.CursorShapeInfo.ShapeId;
+        }
+    }
+}
+
+/// The class assigns a swapchain to a monitor.
+pub(crate) unsafe extern "C" fn assign(
+    monitor: IDDCX_MONITOR,
+    args: *const IDARG_IN_SETSWAPCHAIN,
+) -> NTSTATUS {
+    let monitor = Handle(monitor);
+    // SAFETY: the class's arguments, live for the call.
+    let Some(args) = (unsafe { args.as_ref() }) else {
+        return STATUS_GRAPHICS_INDIRECT_DISPLAY_ABANDON_SWAPCHAIN;
+    };
+    // Begun before anything else, and ended on every way out below: an
+    // unassignment that comes meanwhile waits for the end and finds the
+    // worker started here.
+    let (slot, stats, stale) = match monitor::begin_assign(monitor) {
+        monitor::Assignment::Proceed { slot, stats, stale } => (slot, stats, stale),
+        monitor::Assignment::Refused => {
+            info!("a swapchain for a monitor not known or departing, abandoned");
+            return STATUS_GRAPHICS_INDIRECT_DISPLAY_ABANDON_SWAPCHAIN;
+        }
+    };
+    if let Some(stale) = stale {
+        if stale.running() {
+            warn!("a worker outlived its swapchain, slot={slot}");
+        }
+        stale.stop_and_leave();
+    }
+    let (status, worker) = match Worker::start(slot, monitor, args, stats) {
+        Ok(worker) => (STATUS_SUCCESS, Some(worker)),
+        Err(status) => (status, None),
+    };
+    if let Some(back) = monitor::end_assign(monitor, worker) {
+        back.stop_and_leave();
+    }
+    status
+}
+
+/// The class takes a monitor's swapchain away.
+pub(crate) unsafe extern "C" fn unassign(monitor: IDDCX_MONITOR) -> NTSTATUS {
+    match monitor::detach_worker(Handle(monitor)) {
+        Some((slot, worker)) => {
+            info!("swapchain unassigned, slot={slot}");
+            worker.stop();
+        }
+        None => info!("unassignment with no swapchain running"),
+    }
+    STATUS_SUCCESS
+}
