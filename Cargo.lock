@@ -1810,6 +1810,7 @@ version = "2.0.0-dev"
 dependencies = [
  "log",
  "parsec-idd",
+ "parsec-idd-proto",
  "vdd-core",
  "windows-sys 0.61.2",
 ]

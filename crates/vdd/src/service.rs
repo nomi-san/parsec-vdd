@@ -80,7 +80,7 @@ const LOG_LIMIT: u64 = 1 << 20;
 
 /// The settings folder: every user may add and change files, but not
 /// subfolders; the service only reads it.
-const SETTINGS_SDDL: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200ab;;;BU)\
+pub const SETTINGS_SDDL: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200ab;;;BU)\
     (A;OIIO;0x1301bf;;;BU)(A;OICI;0x1200a9;;;LS)";
 /// The service's own folder, for its log and its record: only it and
 /// administrators may change it, every user may read it.
@@ -523,7 +523,7 @@ fn configure(service: &ScHandle) -> Result<(), String> {
 /// Make `path` a folder if it isn't one, and give it `sddl`'s owner and
 /// rights. A link in its place is refused: rights set through one would
 /// land on whatever it points at.
-fn secure(path: &Path, sddl: &str) -> Result<(), String> {
+pub fn secure(path: &Path, sddl: &str) -> Result<(), String> {
     match std::fs::create_dir(path) {
         Ok(()) => {}
         Err(failure) if failure.kind() == io::ErrorKind::AlreadyExists => {}
@@ -833,16 +833,16 @@ impl Drop for ScHandle {
     }
 }
 
-fn wide(text: &str) -> Vec<u16> {
+pub fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
 }
 
-fn wide_path(path: &Path) -> Vec<u16> {
+pub fn wide_path(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain(Some(0)).collect()
 }
 
 /// Strings as a double-NUL list.
-fn multi(items: &[&str]) -> Vec<u16> {
+pub fn multi(items: &[&str]) -> Vec<u16> {
     let mut list: Vec<u16> = items.iter().flat_map(|item| wide(item)).collect();
     list.push(0);
     list
