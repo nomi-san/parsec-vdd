@@ -290,8 +290,11 @@ impl Mirror {
                 let _ = self.asks.send(Ask::Size(size.width, size.height));
             }
             WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
-                match event.logical_key {
+                match &event.logical_key {
                     Key::Named(NamedKey::F11) if !event.repeat => self.toggle_full_screen(),
+                    Key::Character(key) if !event.repeat && key.eq_ignore_ascii_case("f") => {
+                        self.toggle_full_screen();
+                    }
                     Key::Named(NamedKey::Escape) => self.window.set_fullscreen(None),
                     _ => {}
                 }
