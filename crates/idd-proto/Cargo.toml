@@ -1,0 +1,12 @@
+[package]
+name = "parsec-idd-proto"
+description = "What parsec-idd, the display driver, and its controller share: its identity, requests, modes, EDID and settings file"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
