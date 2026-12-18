@@ -25,6 +25,7 @@ use crate::menus::{self, Pick, Target};
 use crate::mirror::{Answer, Mirror, News};
 use crate::page::{IddForm, Page, PageAction};
 use crate::pointer::{self, Hotkey, Jump};
+use crate::rename::{Rename, RenameAction};
 use crate::tray::{Item, Tray};
 use crate::view::View;
 use crate::{dialog, drivers, instance, prefs, screenshot, update};
@@ -66,6 +67,8 @@ pub enum UserEvent {
     PointerBack,
     /// A screenshot is saved, or why it isn't.
     Shot(Result<PathBuf, String>),
+    /// A display's rename ended, or why it failed.
+    Renamed(Result<(), String>),
 }
 
 pub fn run() -> i32 {
@@ -142,6 +145,8 @@ struct App {
     model_at: Instant,
     /// The settings page, while it's open.
     page: Option<Page>,
+    /// A display's rename box, while it's open.
+    renaming: Option<Rename>,
     checking: bool,
     /// `vdd driver install` is running.
     installing: bool,
@@ -165,6 +170,7 @@ impl App {
             model: Model::default(),
             model_at: Instant::now(),
             page: None,
+            renaming: None,
             checking: false,
             installing: false,
             extending: None,
@@ -277,9 +283,10 @@ impl App {
     /// What the page asked for.
     fn on_action(&mut self, event_loop: &ActiveEventLoop, action: Action) {
         match action {
-            // The page first, as v1's close mark did, then the window.
+            // The rename box or the page first, as v1's close mark did, then
+            // the window.
             Action::Close => {
-                if self.page.take().is_none() {
+                if self.renaming.take().is_none() && self.page.take().is_none() {
                     self.view = None;
                 }
                 self.request_redraw();
@@ -490,6 +497,10 @@ impl App {
             }
             Pick::MirrorFps(fps) => {
                 self.set_mirroring_fps(fps);
+                return;
+            }
+            Pick::Rename(target) => {
+                self.open_rename(target);
                 return;
             }
             Pick::Add(kind) => self.add_display(kind),
@@ -747,6 +758,84 @@ impl App {
         }
     }
 
+    /// Open the rename box for a display, over the home page, starting with
+    /// the name it shows now.
+    fn open_rename(&mut self, target: Target) {
+        let Some(display) = self
+            .model
+            .displays
+            .iter()
+            .find(|display| display.driver == target.driver && display.index == target.index)
+        else {
+            return;
+        };
+        self.page = None;
+        self.renaming = Some(Rename::new(
+            target,
+            display.number,
+            display.monitor_name.as_deref().unwrap_or_default(),
+        ));
+        self.request_redraw();
+    }
+
+    /// Give the display the name in the box, on a thread of its own: the
+    /// display is plugged again and put back, which takes a second or so.
+    /// The name it shows already closes the box.
+    fn rename(&mut self) {
+        let Some(rename) = &mut self.renaming else {
+            return;
+        };
+        let Ok(name) = rename.name() else {
+            return;
+        };
+        if rename.busy {
+            return;
+        }
+        let shown = (!rename.shown.is_empty()).then(|| rename.shown.clone());
+        if name.is_some() && name == shown {
+            self.renaming = None;
+            self.request_redraw();
+            return;
+        }
+        let Some(display) = find(rename.target) else {
+            self.renaming = None;
+            self.request_redraw();
+            return;
+        };
+        rename.busy = true;
+        info!(
+            "Renaming {} display {} to {}",
+            display.driver.name(),
+            display.index,
+            name.as_deref().unwrap_or("its own name")
+        );
+        let proxy = self.proxy.clone();
+        thread::spawn(move || {
+            let ended = drivers::driver(display.driver).rename(&display, name.as_deref());
+            let _ = proxy.send_event(UserEvent::Renamed(ended.map_err(|error| error.to_string())));
+        });
+        self.request_redraw();
+    }
+
+    /// A rename ended: the box closes, or stays to try again after the reason.
+    fn renamed(&mut self, ended: Result<(), String>) {
+        match ended {
+            Ok(()) => {
+                info!("Renamed");
+                self.renaming = None;
+            }
+            Err(why) => {
+                warn!("Can't rename ({why})");
+                if let Some(rename) = &mut self.renaming {
+                    rename.busy = false;
+                }
+                dialog::warn(self.owner(), &t1("t_msg_rename_failed", why));
+            }
+        }
+        self.refresh_model();
+        self.request_redraw();
+    }
+
     /// Install our own driver: `vdd driver install` as administrator, which
     /// answers later.
     fn install_driver(&mut self) {
@@ -873,18 +962,33 @@ impl App {
         };
         let mut actions = Vec::new();
         let mut page_actions = Vec::new();
+        let mut rename_actions = Vec::new();
         let model = &self.model;
         let page = &mut self.page;
+        let renaming = &mut self.renaming;
         view.draw(|ui, textures| {
-            home::show(ui, textures, model, page.is_some(), &mut actions);
+            let covered = page.is_some() || renaming.is_some();
+            home::show(ui, textures, model, covered, &mut actions);
             if let Some(page) = page.as_mut() {
                 page.show(ui, textures, &mut page_actions);
+            }
+            if let Some(rename) = renaming.as_mut() {
+                rename.show(ui, &mut rename_actions);
             }
             home::close(ui, &mut actions);
         });
         self.view = Some(view);
         for action in page_actions {
             self.on_page_action(action);
+        }
+        for action in rename_actions {
+            match action {
+                RenameAction::Apply => self.rename(),
+                RenameAction::Cancel => {
+                    self.renaming = None;
+                    self.request_redraw();
+                }
+            }
         }
         for action in actions {
             self.on_action(event_loop, action);
@@ -941,6 +1045,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Mirror(id, news) => self.mirror_news(id, news),
             UserEvent::PointerBack => self.bring_pointer_back(),
             UserEvent::Shot(taken) => self.shot(taken),
+            UserEvent::Renamed(result) => self.renamed(result),
         }
     }
 
@@ -967,6 +1072,7 @@ impl ApplicationHandler<UserEvent> for App {
             // Closing drops the window, its device and its renderer.
             self.view = None;
             self.page = None;
+            self.renaming = None;
         }
     }
 

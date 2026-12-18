@@ -143,7 +143,11 @@ pub fn show(
         .zip(tile_rects(model.displays.len()))
         .enumerate()
     {
-        let response = tile(ui, rect, display, named, at);
+        let mut response = tile(ui, rect, display, named, at);
+        // The name its monitor shows other programs, where the driver says.
+        if let Some(name) = &display.monitor_name {
+            response = response.on_hover_text(name);
+        }
         if response.clicked() || response.secondary_clicked() {
             actions.push(Action::Tile(at));
         }

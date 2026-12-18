@@ -37,6 +37,8 @@ mod pointer;
 #[cfg(windows)]
 mod prefs;
 #[cfg(windows)]
+mod rename;
+#[cfg(windows)]
 mod screenshot;
 #[cfg(all(windows, debug_assertions))]
 mod snapshot;

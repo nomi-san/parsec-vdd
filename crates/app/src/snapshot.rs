@@ -2,10 +2,11 @@
 //! all, to check its look without touching the desktop:
 //!
 //! `ParsecDisplay --snapshot FILE [--page parsec|idd] [--lang CODE] [--scale S]
-//! [--driver parsec|idd]`
+//! [--driver parsec|idd] [--rename TEXT]`
 //!
 //! `--driver` draws it as with new displays going on that driver, whatever the
-//! settings say: the add button greyed out, or offering to install.
+//! settings say: the add button greyed out, or offering to install. `--rename`
+//! draws the rename box over it, for display 2, with TEXT typed.
 
 use egui::{Pos2, Rect, ViewportId};
 use egui_directx11::Renderer;
@@ -14,7 +15,9 @@ use vdd_core::DriverKind;
 use crate::assets::Textures;
 use crate::gfx::Offscreen;
 use crate::home::{self, SIZE};
+use crate::menus::Target;
 use crate::page::Page;
+use crate::rename::Rename;
 use crate::{drivers, prefs};
 
 pub fn run(args: &[String]) -> i32 {
@@ -36,6 +39,7 @@ fn snapshot(args: &[String]) -> Result<String, String> {
     let mut lang = None;
     let mut chosen = None;
     let mut scale = 1.0f32;
+    let mut renaming = None;
     let mut words = args.iter();
     while let Some(word) = words.next() {
         let mut value = || {
@@ -49,6 +53,18 @@ fn snapshot(args: &[String]) -> Result<String, String> {
             "--lang" => lang = Some(value()?),
             "--driver" => chosen = Some(DriverKind::parse(&value()?).ok_or("Unknown driver")?),
             "--scale" => scale = value()?.parse().map_err(|_| "Bad scale")?,
+            "--rename" => {
+                let mut rename = Rename::new(
+                    Target {
+                        driver: DriverKind::Idd,
+                        index: 0,
+                    },
+                    2,
+                    "OpenParsecVDA",
+                );
+                rename.text = value()?;
+                renaming = Some(rename);
+            }
             other => file = Some(other.to_string()),
         }
     }
@@ -77,11 +93,16 @@ fn snapshot(args: &[String]) -> Result<String, String> {
         if let Some(info) = input.viewports.get_mut(&ViewportId::ROOT) {
             info.native_pixels_per_point = Some(scale);
         }
-        let (mut actions, mut page_actions) = (Vec::new(), Vec::new());
+        let (mut actions, mut page_actions, mut rename_actions) =
+            (Vec::new(), Vec::new(), Vec::new());
         let output = ctx.run_ui(input, |ui| {
-            home::show(ui, &textures, &model, page.is_some(), &mut actions);
+            let covered = page.is_some() || renaming.is_some();
+            home::show(ui, &textures, &model, covered, &mut actions);
             if let Some(page) = page.as_mut() {
                 page.show(ui, &textures, &mut page_actions);
+            }
+            if let Some(rename) = renaming.as_mut() {
+                rename.show(ui, &mut rename_actions);
             }
             home::close(ui, &mut actions);
         });

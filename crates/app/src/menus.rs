@@ -11,7 +11,7 @@ use vdd_core::mode::Orientation;
 use vdd_core::{DriverKind, VirtualDisplay};
 
 use crate::drivers::Adding;
-use crate::i18n::t;
+use crate::i18n::{t, t1};
 
 /// A display, by its driver and index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +27,8 @@ pub enum Pick {
     Rate(Target, u32),
     Turn(Target, Orientation),
     Primary(Target),
+    /// Open the box that gives the display a name.
+    Rename(Target),
     Screenshot(Target),
     Mirror(Target),
     /// The most pictures a second the mirrors draw; none follows the display.
@@ -85,6 +87,7 @@ impl Pick {
                         Orientation::from_raw(turn.parse().ok()?),
                     )),
                     ("primary", []) => Some(Self::Primary(target)),
+                    ("rename", []) => Some(Self::Rename(target)),
                     ("screenshot", []) => Some(Self::Screenshot(target)),
                     ("mirror", []) => Some(Self::Mirror(target)),
                     ("remove", []) => Some(Self::Remove(target)),
@@ -139,6 +142,16 @@ pub fn tile(display: &VirtualDisplay) -> Result<Menu, String> {
         menu.append(&MenuItem::with_id(
             id("info".into()),
             &display.device_name,
+            true,
+            None,
+        ))
+        .map_err(failed)?;
+    }
+    // The name its monitor shows other programs, where the driver says.
+    if let Some(name) = &display.monitor_name {
+        menu.append(&MenuItem::with_id(
+            id("info".into()),
+            t1("t_monitor_name", name),
             true,
             None,
         ))
@@ -221,7 +234,20 @@ pub fn tile(display: &VirtualDisplay) -> Result<Menu, String> {
             ))
             .map_err(failed)?;
     }
-    let items: [&dyn IsMenuItem; 9] = [
+    // Greyed with the reason where the driver can't give a name; on this
+    // desktop, as the rename puts its place back.
+    let names = display.driver.names_displays();
+    let rename = MenuItem::with_id(
+        id("rename".into()),
+        if names {
+            t("t_rename")
+        } else {
+            format!("{} ({})", t("t_rename"), t("t_parsec_cant_rename"))
+        },
+        names && active,
+        None,
+    );
+    let items: [&dyn IsMenuItem; 10] = [
         &resolution,
         &rate,
         &orientation,
@@ -239,6 +265,7 @@ pub fn tile(display: &VirtualDisplay) -> Result<Menu, String> {
             active && !display.primary,
             None,
         ),
+        &rename,
         &PredefinedMenuItem::separator(),
         &MenuItem::with_id(id("remove".into()), t("t_remove"), true, None),
     ];
@@ -431,6 +458,10 @@ mod tests {
             Some(Pick::Screenshot(target))
         );
         assert_eq!(
+            Pick::from_id(&id("tile/idd/3/rename")),
+            Some(Pick::Rename(target))
+        );
+        assert_eq!(
             Pick::from_id(&id("mirror/fps/30")),
             Some(Pick::MirrorFps(Some(30)))
         );
@@ -492,11 +523,34 @@ mod tests {
         };
         // Offline: what it is, then its settings off, Remove on.
         let menu = tile(&display).unwrap();
-        assert_eq!(menu.items().len(), 12);
+        assert_eq!(menu.items().len(), 13);
         // Active on a device that isn't there: its mode shown as unlisted.
         display.active = true;
         display.device_name = r"\\.\DISPLAY99".into();
-        assert_eq!(tile(&display).unwrap().items().len(), 13);
+        assert_eq!(tile(&display).unwrap().items().len(), 14);
+        // Parsec VDD's can't be renamed: greyed, with the reason.
+        let enabled = |menu: &Menu, id: &str| {
+            menu.items()
+                .iter()
+                .filter_map(|item| item.as_menuitem())
+                .find(|item| item.id().as_ref() == id)
+                .map(MenuItem::is_enabled)
+        };
+        let menu = tile(&display).unwrap();
+        assert_eq!(enabled(&menu, "tile/parsec/2/rename"), Some(false));
+        // Ours can, and its name is shown first.
+        display.driver = DriverKind::Idd;
+        display.monitor_name = Some("Living room".into());
+        let menu = tile(&display).unwrap();
+        assert_eq!(menu.items().len(), 15, "the name's line");
+        assert_eq!(enabled(&menu, "tile/idd/2/rename"), Some(true));
+        display.active = false;
+        let menu = tile(&display).unwrap();
+        assert_eq!(
+            enabled(&menu, "tile/idd/2/rename"),
+            Some(false),
+            "off this desktop"
+        );
         // Each driver its line, whatever adding on it comes to.
         let both = [
             (DriverKind::Idd, Adding::Install),
