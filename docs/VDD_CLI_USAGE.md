@@ -19,8 +19,8 @@ vdd -h
 If success, you will get the help:
 
 ```sh
-vdd command [args...]
-    -a|add           - Add a virtual display
+vdd [--driver parsec|idd] command [args...]
+    -a|add           - Add a virtual display; on Parsec VDD, only while the service runs
     -r|remove        - Remove the last added virtual display
             X        - Remove the virtual display at index X (number)
             all      - Remove all the added virtual displays
@@ -30,11 +30,27 @@ vdd command [args...]
             X @R     - Set only the refresh rate R, e.g @60, @120 (hz)
                         on Powershell, you should replace '@' with 'r'
             X WxH@R  - Set full display mode as above, e.g 1920x1080@144
+    -c|custom        - List Parsec VDD's custom modes and parent GPU, which the
+                        driver reads when it starts
+            WxH@R... - Save up to 5 custom modes, e.g 2560x1440@144 (as administrator)
+            clear    - Remove the custom modes (as administrator)
+            --parent GPU - Save the parent GPU, auto, nvidia, amd or intel, and move
+                        the virtual displays to it now (as administrator)
     -g|gpu           - List the GPUs, marking the one rendering the virtual displays
             X        - Render the virtual displays on GPU X (number from the list)
             nvidia   - Render them on the first NVIDIA GPU, likewise amd and intel
+            auto     - parsec-idd only: let the driver pick; igpu for the power-saving one
     -v|version       - Query driver version and status
     -h|help          - Show this help
+    service install  - Install and start the service that keeps Parsec VDD's displays
+                        (as administrator)
+            remove   - Stop and remove the service (as administrator)
+            status   - Show the service's state and its latest log lines
+    driver install   - Install parsec-idd, our own driver, or update it (as administrator);
+                        exits with 0, 3010 when Windows must restart, else Windows' error
+            remove   - Remove it and its displays (as administrator)
+    --driver NAME    - The driver to use: parsec (Parsec VDD) or idd (parsec-idd, our own);
+                        without it, the preferred one
 ```
 
 ### Adding virtual display
@@ -53,6 +69,44 @@ Added a virtual display with index 0.
 
 The exit code is the driver index of the added display (0 to 15); you can reuse
 it to remove the display later. A negative exit code means an error occurred.
+
+The display goes on the driver named with `--driver`, else on the one preferred
+in the app's settings, else on parsec-idd, our own driver; on Parsec VDD instead
+where parsec-idd is not installed and the service runs.
+
+A Parsec VDD display lives only while something pings the driver, which is the
+service's work: without the service running, `vdd add` refuses on Parsec VDD
+and says so. A parsec-idd display needs nothing running.
+
+### The service
+
+The service keeps Parsec VDD's displays alive, brings them back when Windows
+starts, takes them out before sleep and puts them back after, and runs the
+fallback display. The setup installs it; by hand, as administrator:
+
+```sh
+vdd service install
+vdd service remove
+```
+
+Its state and its latest log lines, as any user:
+
+```sh
+vdd service status
+```
+
+### Our own driver
+
+parsec-idd is installed and updated from the `driver` folder beside `vdd.exe`,
+or from a folder you name, as administrator:
+
+```sh
+vdd driver install
+vdd driver remove
+```
+
+Both exit with 0 when done, 3010 when done and Windows must restart to finish,
+else the error Windows gave, such as 5 when not run as administrator.
 
 ### Removing virtual display
 
