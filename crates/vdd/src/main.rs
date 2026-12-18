@@ -26,12 +26,12 @@ mod cli {
     use vdd_core::gpu::{self, vendor};
     use vdd_core::parsec::{self as parsec, CustomMode};
     use vdd_core::{
-        DeviceState, Driver, DriverKind, Error, GpuTarget, ModeChange, settings, topology,
+        DeviceState, Driver, DriverKind, Error, GpuTarget, ModeChange, keeper, settings, topology,
     };
 
     const HELP: &str = "\
 vdd [--driver parsec|idd] command [args...]
-    -a|add           - Add a virtual display
+    -a|add           - Add a virtual display; on Parsec VDD, only while the service runs
     -r|remove        - Remove the last added virtual display
             X        - Remove the virtual display at index X (number)
             all      - Remove all the added virtual displays
@@ -121,17 +121,25 @@ vdd [--driver parsec|idd] command [args...]
         driver(kind).status().state != DeviceState::NotInstalled
     }
 
-    /// `--driver`, else the preferred driver, else the only one installed,
-    /// else Parsec VDD.
+    /// `--driver`, else the preferred driver, else our own, unless only
+    /// Parsec VDD is installed.
     fn chosen(flag: Option<DriverKind>) -> Box<dyn Driver> {
-        let kind = flag.or_else(settings::preferred_driver).unwrap_or_else(|| {
-            if !installed(DriverKind::Parsec) && installed(DriverKind::Idd) {
-                DriverKind::Idd
-            } else {
-                DriverKind::Parsec
-            }
-        });
-        driver(kind)
+        driver(DriverKind::for_new(
+            flag.or_else(settings::preferred_driver),
+            installed(DriverKind::Idd),
+            installed(DriverKind::Parsec),
+        ))
+    }
+
+    /// The driver a new display goes on, as the app picks it: `--driver`,
+    /// else the preferred driver, else our own, unless it isn't installed and
+    /// Parsec VDD has its service to keep the display.
+    fn chosen_for_add(flag: Option<DriverKind>) -> Box<dyn Driver> {
+        driver(DriverKind::for_new(
+            flag.or_else(settings::preferred_driver),
+            installed(DriverKind::Idd),
+            installed(DriverKind::Parsec) && keeper::running(),
+        ))
     }
 
     fn text(error: Error) -> String {
@@ -139,12 +147,22 @@ vdd [--driver parsec|idd] command [args...]
     }
 
     fn add(flag: Option<DriverKind>) -> Result<i32, String> {
-        let driver = chosen(flag);
+        let driver = chosen_for_add(flag);
         // Our own driver's controller sees to copies itself.
         let before = (driver.kind() == DriverKind::Parsec)
             .then(topology::before_add)
             .flatten();
-        let index = driver.add().map_err(text)?;
+        let index = driver.add().map_err(|error| match (driver.kind(), error) {
+            // What to do about it, which the app says with a button.
+            (DriverKind::Parsec, Error::NoKeeper) => format!(
+                "{}. Install it with 'vdd service install' as administrator.",
+                Error::NoKeeper
+            ),
+            (DriverKind::Idd, Error::NotInstalled) => {
+                "parsec-idd is not installed: run 'vdd driver install' as administrator.".into()
+            }
+            (_, error) => text(error),
+        })?;
         println!("Added a virtual display with index {index}.");
         if let Some(Err(error)) = before.map(topology::Before::extend_copies) {
             println!("Warning: could not extend the desktop ({error}).");

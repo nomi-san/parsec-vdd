@@ -25,8 +25,6 @@ mod i18n;
 #[cfg(windows)]
 mod instance;
 #[cfg(windows)]
-mod keeping;
-#[cfg(windows)]
 mod menus;
 #[cfg(windows)]
 mod mirror;

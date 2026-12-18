@@ -11,6 +11,7 @@ use egui::{
 use vdd_core::{DriverKind, VirtualDisplay};
 
 use crate::assets::Textures;
+use crate::drivers::Adding;
 use crate::i18n::t;
 
 /// The window's size, in v1's units.
@@ -50,8 +51,25 @@ pub struct Model {
     pub displays: Vec<VirtualDisplay>,
     /// The preferred driver and its version, as v1's label read.
     pub label: String,
-    /// The drivers a display can be added on, the preferred first.
-    pub adders: Vec<DriverKind>,
+    /// What the add button comes to: adding on the driver new displays go on.
+    pub adding: Adding,
+    /// The add button's menu: each installed driver, and ours to install when
+    /// it's missing, the driver new displays go on first.
+    pub adders: Vec<(DriverKind, Adding)>,
+}
+
+impl Model {
+    /// The installed drivers, each with a settings page.
+    pub fn installed(&self) -> Vec<DriverKind> {
+        DriverKind::ALL
+            .into_iter()
+            .filter(|kind| {
+                self.adders
+                    .iter()
+                    .any(|(adder, adding)| adder == kind && *adding != Adding::Install)
+            })
+            .collect()
+    }
 }
 
 /// What a person did on the page.
@@ -69,6 +87,8 @@ pub enum Action {
     /// The settings page.
     Custom,
     Add,
+    /// The add button where our driver is missing: install it.
+    InstallDriver,
     /// The add button's menu of every installed driver.
     AddMenu,
     /// Shift and an arrow: the window goes to the next screen, or the one before.
@@ -96,7 +116,13 @@ pub fn show(
         .image(textures.background.id(), whole, WHOLE, Color32::WHITE);
 
     if model.displays.is_empty() {
-        let hint = text(ui, t("t_hint_add_display_first"), 16.0, HINT);
+        // What stands between a person and a first display.
+        let hint = match model.adding {
+            Adding::Ready => "t_hint_add_display_first",
+            Adding::NoService => "t_parsec_needs_service",
+            Adding::Install => "t_msg_please_install_driver",
+        };
+        let hint = text(ui, t(hint), 16.0, HINT);
         // v1's label: 183 from the top, plus its padding.
         let at = pos2((SIZE.x - hint.size().x) / 2.0, 183.0 + PADDING);
         ui.painter().galley(at, hint, HINT);
@@ -364,10 +390,30 @@ fn buttons(ui: &Ui, textures: &Textures, model: &Model, actions: &mut Vec<Action
     if custom.clicked() {
         actions.push(Action::Custom);
     }
-    let add = button(ui, place(655.0, 120.0), "add", true);
-    label(ui, add.rect, t("t_add_display"), true);
+    // Greyed out where a display added would not last, and still hearing the
+    // right click: another driver may take one.
+    let ready = model.adding != Adding::NoService;
+    let mut add = button_sensing(
+        ui,
+        place(655.0, 120.0),
+        "add",
+        ready,
+        Sense::click_and_drag(),
+    );
+    let words = match model.adding {
+        Adding::Install => "t_install_driver",
+        Adding::Ready | Adding::NoService => "t_add_display",
+    };
+    label(ui, add.rect, t(words), ready);
+    if !ready {
+        add = add.on_hover_text(t("t_parsec_needs_service"));
+    }
     if add.clicked() {
-        actions.push(Action::Add);
+        match model.adding {
+            Adding::Ready => actions.push(Action::Add),
+            Adding::Install => actions.push(Action::InstallDriver),
+            Adding::NoService => {}
+        }
     } else if add.secondary_clicked() && model.adders.len() > 1 {
         actions.push(Action::AddMenu);
     }
@@ -382,6 +428,12 @@ pub fn button(ui: &Ui, rect: Rect, id: &str, enabled: bool) -> Response {
     } else {
         Sense::hover()
     };
+    button_sensing(ui, rect, id, enabled, sense)
+}
+
+/// The button with its look and what it hears told apart: one that looks off
+/// may still hear a click.
+fn button_sensing(ui: &Ui, rect: Rect, id: &str, enabled: bool, sense: Sense) -> Response {
     let response = ui.interact(rect, ui.make_persistent_id(("button", id)), sense);
     let fill = if !enabled {
         white(1)

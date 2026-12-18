@@ -2,7 +2,7 @@
 //! displays before the machine sleeps and plugging them back after it wakes,
 //! bringing back the recorded displays when keeping starts and the ones the
 //! driver takes out when it misses the pings, and the fallback display. The
-//! service runs this, and the app in the portable build.
+//! service runs this, and nothing else: without it Parsec VDD takes no display.
 //!
 //! One worker does every add and remove, a step at a time, and takes the
 //! next command between steps: the driver holds each add and remove about

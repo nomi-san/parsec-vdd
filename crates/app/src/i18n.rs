@@ -94,10 +94,11 @@ mod tests {
     #[test]
     fn has_every_v1_string() {
         let table = parse(FILES[0].1);
-        // v1's 40, the settings page's and the mirrors'.
-        assert_eq!(table.len(), 51);
+        // v1's but its question on exit, which went with the app's keeping;
+        // the settings page's, the mirrors' and the drivers'.
+        assert_eq!(table.len(), 54);
         assert_eq!(table["t_add_display"], "Add display");
-        assert!(table["t_msg_prompt_leave_all"].contains('\n'));
+        assert!(table["t_msg_update_available"].contains('\n'));
         assert_eq!(
             t1("t_msg_exceeded_display_limit", 8).matches('8').count(),
             1

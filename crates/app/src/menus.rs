@@ -10,6 +10,7 @@ use vdd_core::display::{self, ModeSet};
 use vdd_core::mode::Orientation;
 use vdd_core::{DriverKind, VirtualDisplay};
 
+use crate::drivers::Adding;
 use crate::i18n::t;
 
 /// A display, by its driver and index.
@@ -30,6 +31,8 @@ pub enum Pick {
     Mirror(Target),
     Remove(Target),
     Add(DriverKind),
+    /// Install our own driver.
+    Install,
     /// The settings page's parent GPU: a vendor, or none for Auto.
     Parent(Option<u32>),
     /// The settings page's GPU for parsec-idd.
@@ -43,6 +46,7 @@ impl Pick {
         let parts: Vec<&str> = id.as_ref().split('/').collect();
         match parts.as_slice() {
             ["add", driver] => Some(Self::Add(DriverKind::parse(driver)?)),
+            ["install"] => Some(Self::Install),
             ["page", "parent", "auto"] => Some(Self::Parent(None)),
             ["page", "parent", vendor] => {
                 Some(Self::Parent(Some(u32::from_str_radix(vendor, 16).ok()?)))
@@ -237,17 +241,31 @@ pub fn tile(display: &VirtualDisplay) -> Result<Menu, String> {
     Ok(menu)
 }
 
-/// The add button's menu: add a display on each installed driver.
-pub fn adders(drivers: &[DriverKind]) -> Result<Menu, String> {
+/// The add button's menu: add a display on each installed driver, greyed out
+/// with the reason where one would not last, and install ours where it's
+/// missing.
+pub fn adders(drivers: &[(DriverKind, Adding)]) -> Result<Menu, String> {
     let menu = Menu::new();
-    for driver in drivers {
-        menu.append(&MenuItem::with_id(
-            format!("add/{}", driver.id()),
-            format!("{} ({})", t("t_add_display"), driver.name()),
-            true,
-            None,
-        ))
-        .map_err(|error| error.to_string())?;
+    for (driver, adding) in drivers {
+        let (id, words, enabled) = match adding {
+            Adding::Ready => (
+                format!("add/{}", driver.id()),
+                format!("{} ({})", t("t_add_display"), driver.name()),
+                true,
+            ),
+            Adding::NoService => (
+                format!("add/{}", driver.id()),
+                format!("{} ({})", t("t_add_display"), t("t_parsec_needs_service")),
+                false,
+            ),
+            Adding::Install => (
+                "install".to_string(),
+                format!("{} ({})", t("t_install_driver"), driver.name()),
+                true,
+            ),
+        };
+        menu.append(&MenuItem::with_id(id, words, enabled, None))
+            .map_err(|error| error.to_string())?;
     }
     Ok(menu)
 }
@@ -374,6 +392,7 @@ mod tests {
             Pick::from_id(&id("add/parsec")),
             Some(Pick::Add(DriverKind::Parsec))
         );
+        assert_eq!(Pick::from_id(&id("install")), Some(Pick::Install));
         assert_eq!(
             Pick::from_id(&id("page/parent/10de")),
             Some(Pick::Parent(Some(0x10de)))
@@ -398,6 +417,7 @@ mod tests {
             "tile/parsec/0/mirror/1",
             "exit",
             "add/nope",
+            "install/idd",
         ] {
             assert_eq!(Pick::from_id(&id(inert)), None, "{inert}");
         }
@@ -423,7 +443,23 @@ mod tests {
         display.active = true;
         display.device_name = r"\\.\DISPLAY99".into();
         assert_eq!(tile(&display).unwrap().items().len(), 13);
-        assert_eq!(adders(&DriverKind::ALL).unwrap().items().len(), 2);
+        // Each driver its line, whatever adding on it comes to.
+        let both = [
+            (DriverKind::Idd, Adding::Install),
+            (DriverKind::Parsec, Adding::NoService),
+        ];
+        let menu = adders(&both).unwrap();
+        assert_eq!(menu.items().len(), 2);
+        let enabled: Vec<bool> = menu
+            .items()
+            .iter()
+            .filter_map(|item| item.as_menuitem().map(MenuItem::is_enabled))
+            .collect();
+        assert_eq!(
+            enabled,
+            [true, false],
+            "install on, a display that won't last off"
+        );
     }
 
     #[test]

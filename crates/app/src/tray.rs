@@ -9,15 +9,22 @@
 //! Check for update
 //! Exit
 //! ```
+//!
+//! An item that would do nothing now is greyed out: adding where Parsec VDD
+//! has no service to keep the display, and the two options nothing would act
+//! on ([`Standing`]).
 
+use std::cell::Cell;
 use tray_icon::menu::{
     CheckMenuItem, IconMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu,
 };
+
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use vdd_core::settings::Settings;
 use winit::event_loop::EventLoopProxy;
 
 use crate::app::{UserEvent, VERSION};
+use crate::drivers::{Adding, Standing};
 use crate::i18n::{self, t};
 use crate::prefs;
 
@@ -65,6 +72,8 @@ impl Item {
 
 pub struct Tray {
     _icon: TrayIcon,
+    /// As last told ([`Self::refresh`]).
+    standing: Cell<Standing>,
     add: MenuItem,
     remove_last: MenuItem,
     options: Submenu,
@@ -174,6 +183,7 @@ impl Tray {
             .map_err(|error| error.to_string())?;
         Ok(Self {
             _icon: icon,
+            standing: Cell::default(),
             add,
             remove_last,
             options,
@@ -188,12 +198,18 @@ impl Tray {
         })
     }
 
-    /// The checks as the settings now say.
-    pub fn refresh(&self) {
+    /// The checks as the settings now say, and the items as the drivers
+    /// stand.
+    pub fn refresh(&self, standing: Standing) {
+        self.standing.set(standing);
         let settings = Settings::load();
+        self.add.set_text(add_text(standing.adding));
+        self.add.set_enabled(standing.adding != Adding::NoService);
         self.startup.set_checked(prefs::run_on_startup());
         self.restore.set_checked(settings.restore);
+        self.restore.set_enabled(standing.restores);
         self.fallback.set_checked(settings.fallback);
+        self.fallback.set_enabled(standing.falls_back);
         self.screen.set_checked(prefs::keep_screen_on());
         for (code, item) in &self.languages {
             item.set_checked(*code == i18n::current());
@@ -202,7 +218,6 @@ impl Tray {
 
     /// The words in the language now in use.
     pub fn retranslate(&self) {
-        self.add.set_text(t("t_add_display"));
         self.remove_last.set_text(t("t_remove_last_display"));
         self.options.set_text(t("t_options"));
         self.startup.set_text(t("t_run_on_startup"));
@@ -212,11 +227,20 @@ impl Tray {
         self.language.set_text(t("t_language"));
         self.update.set_text(t("t_check_for_update"));
         self.exit.set_text(t("t_exit"));
-        self.refresh();
+        self.refresh(self.standing.get());
     }
 
     pub fn set_checking_update(&self, checking: bool) {
         self.update.set_enabled(!checking);
+    }
+}
+
+/// The add item's words: what it does, or why it can't.
+fn add_text(adding: Adding) -> String {
+    match adding {
+        Adding::Ready => t("t_add_display"),
+        Adding::NoService => format!("{} ({})", t("t_add_display"), t("t_parsec_needs_service")),
+        Adding::Install => t("t_install_driver"),
     }
 }
 

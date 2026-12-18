@@ -1,6 +1,6 @@
 //! The app: one event loop for the life of the process, holding the tray,
-//! the window and the mirrors while they're open, and the keeper while no
-//! service runs.
+//! the window and the mirrors while they're open. Parsec VDD's displays are
+//! the service's to keep, never the app's.
 
 use std::path::PathBuf;
 use std::thread::{self, JoinHandle};
@@ -10,17 +10,17 @@ use log::{info, warn};
 use tray_icon::menu::MenuId;
 use tray_icon::{MouseButton, TrayIconEvent};
 use vdd_core::settings::{self, Settings};
-use vdd_core::{DriverKind, logfile, topology};
+use vdd_core::{DeviceState, DriverKind, keeper, logfile, topology};
 use winit::application::ApplicationHandler;
 use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::WindowId;
 
+use crate::drivers::{Adding, Standing};
 use crate::elevate::{self, Elevated};
 use crate::fallback::Fallback;
 use crate::home::{self, Action, Model};
 use crate::i18n::{t, t1};
-use crate::keeping::{self, Keeping};
 use crate::menus::{self, Pick, Target};
 use crate::mirror::{Answer, Mirror, News};
 use crate::page::{IddForm, Page, PageAction};
@@ -31,8 +31,13 @@ use crate::{dialog, drivers, instance, prefs, screenshot, update};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// How often the app asks whether the service runs.
+/// How often the app looks at how the drivers stand: whether the service
+/// keeps Parsec VDD's displays, so starting it lets a person add one with no
+/// restart of the app, and whether the fallback display is due.
 const SERVICE_CHECK: Duration = Duration::from_secs(5);
+/// `vdd driver install` done, and Windows must restart to finish: the code
+/// Windows' own installers answer with.
+const RESTART_NEEDED: u32 = 3010;
 /// How often the open window looks at the drivers again, besides when
 /// Windows says displays changed: listing them takes Windows 10 some 20 ms.
 const MODEL_CHECK: Duration = Duration::from_secs(10);
@@ -53,6 +58,8 @@ pub enum UserEvent {
     DisplaysChanged,
     /// `vdd custom`, run as administrator for the settings page, ended.
     Applied(Elevated),
+    /// `vdd driver install`, run as administrator, ended.
+    Installed(Elevated),
     /// A mirror's thread has news, the mirror named by its window.
     Mirror(WindowId, News),
     /// The hotkey asked for the pointer back in its mirror.
@@ -75,7 +82,7 @@ pub fn run() -> i32 {
     let Some(instance) = instance::claim() else {
         return 0;
     };
-    if let Some(folder) = keeping::local_folder() {
+    if let Some(folder) = local_folder() {
         let _ = logfile::install(&folder.join("app.log"), 1 << 20);
     }
     let default_hook = std::panic::take_hook();
@@ -109,7 +116,6 @@ pub fn run() -> i32 {
     if let Err(error) = event_loop.run_app(&mut app) {
         warn!("The event loop ended ({error})");
     }
-    app.keeping.stop(false);
     app.fallback.stop();
     info!("ParsecDisplay exits");
     0
@@ -127,15 +133,18 @@ struct App {
     hotkey: Option<Hotkey>,
     /// The pointer, on its way to a display or back.
     jump: Option<Jump>,
-    keeping: Keeping,
     /// parsec-idd's fallback display, run by the app.
     fallback: Fallback,
+    /// How the drivers stood at the last look.
+    standing: Standing,
     service_at: Instant,
     model: Model,
     model_at: Instant,
     /// The settings page, while it's open.
     page: Option<Page>,
     checking: bool,
+    /// `vdd driver install` is running.
+    installing: bool,
     /// Puts the desktop right after the last add.
     extending: Option<JoinHandle<()>>,
 }
@@ -150,13 +159,14 @@ impl App {
             mirrors: Vec::new(),
             hotkey: None,
             jump: None,
-            keeping: Keeping::default(),
             fallback: Fallback::default(),
+            standing: Standing::default(),
             service_at: Instant::now(),
             model: Model::default(),
             model_at: Instant::now(),
             page: None,
             checking: false,
+            installing: false,
             extending: None,
         }
     }
@@ -216,7 +226,15 @@ impl App {
                 self.show(event_loop);
                 self.driver_info();
             }
-            Item::Add => self.add_display(drivers::preferred()),
+            Item::Add => {
+                let preferred = drivers::preferred();
+                match drivers::adding(preferred) {
+                    Adding::Ready => self.add_display(preferred),
+                    Adding::Install => self.install_driver(),
+                    // Greyed out; asked all the same, it says why.
+                    Adding::NoService => dialog::warn(self.owner(), &t("t_parsec_needs_service")),
+                }
+            }
             Item::RemoveLast => self.remove_last_display(),
             Item::Startup => prefs::set_run_on_startup(!prefs::run_on_startup()),
             Item::Restore => toggle("restore", !Settings::load().restore),
@@ -229,8 +247,24 @@ impl App {
             Item::Update => self.check_update(),
             Item::Exit => self.exit(event_loop),
         }
+        self.standing = drivers::standing();
         if let Some(tray) = &self.tray {
-            tray.refresh();
+            tray.refresh(self.standing);
+        }
+        self.refresh_model();
+    }
+
+    /// Look at how the drivers stand; the tray's menu and the window follow a
+    /// change.
+    fn look_at_drivers(&mut self) {
+        let standing = drivers::standing();
+        if standing == self.standing {
+            return;
+        }
+        info!("The drivers stand otherwise: {standing:?}");
+        self.standing = standing;
+        if let Some(tray) = &self.tray {
+            tray.refresh(standing);
         }
         self.refresh_model();
     }
@@ -264,14 +298,10 @@ impl App {
             Action::DisplaySettings => open("ms-settings:display"),
             Action::Sync => self.refresh_model(),
             Action::Custom => {
-                let tabs = DriverKind::ALL
-                    .into_iter()
-                    .filter(|kind| self.model.adders.contains(kind))
-                    .collect();
-                self.page = Some(Page::new(tabs, drivers::preferred()));
+                self.page = Some(Page::new(self.model.installed(), drivers::preferred()));
                 self.request_redraw();
             }
-            Action::Add => self.act(event_loop, Item::Add),
+            Action::Add | Action::InstallDriver => self.act(event_loop, Item::Add),
             Action::AddMenu => match menus::adders(&self.model.adders) {
                 Ok(menu) => self.show_menu(&menu),
                 Err(error) => warn!("Can't make the add menu ({error})"),
@@ -454,6 +484,7 @@ impl App {
                 return;
             }
             Pick::Add(kind) => self.add_display(kind),
+            Pick::Install => self.install_driver(),
             Pick::Remove(target) => self.remove_display(target),
             Pick::Screenshot(target) => self.screenshot(target),
             Pick::Mirror(target) => self.mirror(event_loop, target),
@@ -637,8 +668,7 @@ impl App {
     }
 
     /// parsec-idd's fallback display: wanted while the setting is on and
-    /// parsec-idd takes new displays; Parsec VDD's is the service's, or the
-    /// portable keeper's.
+    /// parsec-idd takes new displays; Parsec VDD's is the service's.
     fn check_fallback(&mut self) {
         let wanted = Settings::load().fallback
             && drivers::preferred() == DriverKind::Idd
@@ -672,6 +702,48 @@ impl App {
             }
             Err(error) => dialog::warn(self.owner(), &drivers::message(&*driver, &error, true)),
         }
+    }
+
+    /// Install our own driver: `vdd driver install` as administrator, which
+    /// answers later.
+    fn install_driver(&mut self) {
+        if self.installing {
+            return;
+        }
+        self.installing = true;
+        info!("Installing parsec-idd: vdd driver install");
+        let proxy = self.proxy.clone();
+        let owner = self.owner().map_or(0, |hwnd| hwnd as usize);
+        thread::spawn(move || {
+            let words = ["driver".to_string(), "install".to_string()];
+            let _ = proxy.send_event(UserEvent::Installed(elevate::run_vdd(&words, owner)));
+        });
+    }
+
+    /// `vdd driver install` ended: its exit code says how.
+    fn driver_installed(&mut self, ended: Elevated) {
+        self.installing = false;
+        let owner = self.owner();
+        match ended {
+            Elevated::Ran(0) => info!("Installed parsec-idd"),
+            Elevated::Ran(RESTART_NEEDED) => {
+                info!("Installed parsec-idd; Windows must restart to finish");
+                dialog::warn(owner, &t("t_msg_must_restart_pc"));
+            }
+            Elevated::Ran(code) => {
+                warn!("vdd driver install exited with {code:#x}");
+                dialog::warn(owner, &t1("t_msg_install_failed", windows_words(code)));
+            }
+            Elevated::Declined => dialog::warn(owner, &t("t_msg_install_declined")),
+            Elevated::Failed(why) => {
+                warn!("Can't run vdd driver install ({why})");
+                dialog::warn(owner, &t1("t_msg_install_failed", why));
+            }
+        }
+        self.look_at_drivers();
+        self.check_fallback();
+        self.refresh_model();
+        self.request_redraw();
     }
 
     fn remove_display(&mut self, target: Target) {
@@ -736,21 +808,9 @@ impl App {
         }
     }
 
-    /// Leave; displays the app keeps go first, newest first, after asking
-    /// when nothing would bring them back, as v1 did.
+    /// Leave. The fallback display, which is the app's, goes with it; every
+    /// other display stays, kept by its driver or by the service.
     fn exit(&mut self, event_loop: &ActiveEventLoop) {
-        if self.keeping.is_keeping() {
-            let parsec = drivers::driver(DriverKind::Parsec)
-                .displays()
-                .map_or(0, |displays| displays.len());
-            if parsec > 0
-                && !Settings::load().restore
-                && !dialog::ask(self.owner(), &t("t_msg_prompt_leave_all"), true)
-            {
-                return;
-            }
-            self.keeping.stop(true);
-        }
         self.fallback.stop();
         // The mirrors' threads draw on their windows until they end.
         self.close_mirrors(|_| true);
@@ -798,7 +858,13 @@ impl ApplicationHandler<UserEvent> for App {
             Ok(tray) => self.tray = Some(tray),
             Err(error) => warn!("No tray icon ({error})"),
         }
-        self.keeping.check();
+        self.standing = drivers::standing();
+        if let Some(tray) = &self.tray {
+            tray.refresh(self.standing);
+        }
+        if self.standing.adding == Adding::NoService {
+            info!("Parsec VDD has no service to keep its displays: none can be added on it");
+        }
         self.check_fallback();
         self.service_at = Instant::now() + SERVICE_CHECK;
         if self.open_at_start {
@@ -828,6 +894,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.model_at = self.model_at.min(Instant::now() + SETTLE);
             }
             UserEvent::Applied(ended) => self.applied(ended),
+            UserEvent::Installed(ended) => self.driver_installed(ended),
             UserEvent::Mirror(id, news) => self.mirror_news(id, news),
             UserEvent::PointerBack => self.bring_pointer_back(),
             UserEvent::Shot(taken) => self.shot(taken),
@@ -860,14 +927,14 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        // Leaving takes a while, and the checks due by then would start
-        // keeping again and plug the displays back.
+        // Leaving takes a while, and a check due by then would plug the
+        // fallback display back.
         if event_loop.exiting() {
             return;
         }
         let now = Instant::now();
         if now >= self.service_at {
-            self.keeping.check();
+            self.look_at_drivers();
             self.check_fallback();
             self.service_at = now + SERVICE_CHECK;
         }
@@ -943,20 +1010,31 @@ fn driver_info() -> String {
 }
 
 /// What the page shows: both drivers' displays by their number, the
-/// preferred driver's label, and the drivers a display can be added on.
+/// preferred driver's label, and what adding a display comes to.
 pub(crate) fn model() -> Model {
-    let preferred = drivers::preferred();
+    model_for(None)
+}
+
+/// The same with new displays going on `chosen`, whatever the settings say:
+/// for a picture of a state this machine isn't in.
+pub(crate) fn model_for(chosen: Option<DriverKind>) -> Model {
+    let kept = keeper::running();
+    let preferred = chosen.unwrap_or_else(drivers::preferred);
     let mut model = Model::default();
     for kind in DriverKind::ALL {
         let driver = drivers::driver(kind);
         let status = driver.status();
-        if status.state != vdd_core::DeviceState::NotInstalled {
-            model.adders.push(kind);
+        let installed = status.state != DeviceState::NotInstalled;
+        let adding = Adding::of(kind, installed, kept);
+        // Each installed driver, and ours to install where it's missing.
+        if installed || adding == Adding::Install {
+            model.adders.push((kind, adding));
         }
         if let Ok(displays) = driver.displays() {
             model.displays.extend(displays);
         }
         if kind == preferred {
+            model.adding = adding;
             let name = driver.adapter_name().trim_end_matches(" Adapter");
             model.label = match status.version {
                 Some(version) => format!("{name} v{version}"),
@@ -968,8 +1046,24 @@ pub(crate) fn model() -> Model {
     model
         .displays
         .sort_by_key(|display| (display.number == 0, display.number));
-    model.adders.sort_by_key(|kind| *kind != preferred);
+    model.adders.sort_by_key(|(kind, _)| *kind != preferred);
     model
+}
+
+/// The app's own folder, `%LOCALAPPDATA%\ParsecDisplay`, for its log.
+fn local_folder() -> Option<PathBuf> {
+    let folder = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("ParsecDisplay");
+    std::fs::create_dir_all(&folder).ok()?;
+    Some(folder)
+}
+
+/// Windows' own words for one of its errors, where it has any: its plain
+/// errors do, the setup's and the signature's come as their number.
+fn windows_words(code: u32) -> String {
+    match i32::try_from(code) {
+        Ok(plain) if code < 0x1_0000 => std::io::Error::from_raw_os_error(plain).to_string(),
+        _ => format!("{code:#010x}"),
+    }
 }
 
 /// The display a menu was made for, as it is now.

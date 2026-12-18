@@ -1,7 +1,11 @@
 //! Debug builds only: the window drawn into a picture file with no window at
 //! all, to check its look without touching the desktop:
 //!
-//! `ParsecDisplay --snapshot FILE [--page parsec|idd] [--lang CODE] [--scale S]`
+//! `ParsecDisplay --snapshot FILE [--page parsec|idd] [--lang CODE] [--scale S]
+//! [--driver parsec|idd]`
+//!
+//! `--driver` draws it as with new displays going on that driver, whatever the
+//! settings say: the add button greyed out, or offering to install.
 
 use egui::{Pos2, Rect, ViewportId};
 use egui_directx11::Renderer;
@@ -30,6 +34,7 @@ fn snapshot(args: &[String]) -> Result<String, String> {
     let mut file = None;
     let mut tab = None;
     let mut lang = None;
+    let mut chosen = None;
     let mut scale = 1.0f32;
     let mut words = args.iter();
     while let Some(word) = words.next() {
@@ -42,6 +47,7 @@ fn snapshot(args: &[String]) -> Result<String, String> {
         match word.as_str() {
             "--page" => tab = Some(DriverKind::parse(&value()?).ok_or("Unknown page")?),
             "--lang" => lang = Some(value()?),
+            "--driver" => chosen = Some(DriverKind::parse(&value()?).ok_or("Unknown driver")?),
             "--scale" => scale = value()?.parse().map_err(|_| "Bad scale")?,
             other => file = Some(other.to_string()),
         }
@@ -56,13 +62,9 @@ fn snapshot(args: &[String]) -> Result<String, String> {
     let ctx = egui::Context::default();
     ctx.set_fonts(crate::view::system_fonts());
     let textures = Textures::load(&ctx);
-    let model = crate::app::model();
+    let model = crate::app::model_for(chosen);
     let mut page = tab.map(|tab| {
-        let tabs = DriverKind::ALL
-            .into_iter()
-            .filter(|kind| model.adders.contains(kind))
-            .collect();
-        let mut page = Page::new(tabs, drivers::preferred());
+        let mut page = Page::new(model.installed(), drivers::preferred());
         page.tab = tab;
         page
     });

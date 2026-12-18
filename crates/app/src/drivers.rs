@@ -1,6 +1,7 @@
-//! The drivers, and which one the app adds displays on, as `vdd` picks it.
+//! The drivers: which one the app adds displays on, as `vdd` picks it, and
+//! what adding one comes to now.
 
-use vdd_core::{DeviceState, Driver, DriverKind, Error, settings};
+use vdd_core::{DeviceState, Driver, DriverKind, Error, keeper, settings};
 
 use crate::i18n::{t, t1};
 
@@ -15,15 +16,77 @@ pub fn installed(kind: DriverKind) -> bool {
     driver(kind).status().state != DeviceState::NotInstalled
 }
 
-/// The preferred driver, else the only one installed, else Parsec VDD.
+/// Parsec VDD is installed and something keeps its displays alive: the
+/// service, where it runs.
+pub fn parsec_kept() -> bool {
+    installed(DriverKind::Parsec) && keeper::running()
+}
+
+/// The driver new displays go on: the one a person chose, else our own,
+/// unless it isn't installed and Parsec VDD can take them.
 pub fn preferred() -> DriverKind {
-    settings::preferred_driver().unwrap_or_else(|| {
-        if !installed(DriverKind::Parsec) && installed(DriverKind::Idd) {
-            DriverKind::Idd
-        } else {
-            DriverKind::Parsec
+    DriverKind::for_new(
+        settings::preferred_driver(),
+        installed(DriverKind::Idd),
+        parsec_kept(),
+    )
+}
+
+/// What adding a display on a driver comes to now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Adding {
+    /// It adds one; a driver that then refuses says why.
+    #[default]
+    Ready,
+    /// Parsec VDD with nothing keeping its displays, where one added would be
+    /// gone in a second: greyed out, with the reason.
+    NoService,
+    /// Our own driver isn't installed: the app installs it.
+    Install,
+}
+
+impl Adding {
+    /// On `kind`, installed or not, with Parsec VDD's displays kept or not.
+    pub fn of(kind: DriverKind, installed: bool, kept: bool) -> Self {
+        match kind {
+            DriverKind::Idd if !installed => Self::Install,
+            DriverKind::Parsec if installed && !kept => Self::NoService,
+            // Parsec VDD not installed says so when asked, as v1 did.
+            _ => Self::Ready,
         }
-    })
+    }
+}
+
+pub fn adding(kind: DriverKind) -> Adding {
+    Adding::of(kind, installed(kind), keeper::running())
+}
+
+/// How the drivers stand, as far as the tray's menu shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Standing {
+    /// What adding comes to, on the driver new displays go on.
+    pub adding: Adding,
+    /// Something restores displays: the service, for Parsec VDD's.
+    pub restores: bool,
+    /// Something runs the fallback display: the service for Parsec VDD's, the
+    /// app for our own driver's.
+    pub falls_back: bool,
+}
+
+pub fn standing() -> Standing {
+    let ours = installed(DriverKind::Idd);
+    let parsec = installed(DriverKind::Parsec);
+    let kept = keeper::running();
+    let preferred = DriverKind::for_new(settings::preferred_driver(), ours, parsec && kept);
+    let there = match preferred {
+        DriverKind::Idd => ours,
+        DriverKind::Parsec => parsec,
+    };
+    Standing {
+        adding: Adding::of(preferred, there, kept),
+        restores: parsec && kept,
+        falls_back: (parsec && kept) || (preferred == DriverKind::Idd && ours),
+    }
 }
 
 /// v1's words for a driver's error.
@@ -36,9 +99,27 @@ pub fn message(driver: &dyn Driver, error: &Error, adding: bool) -> String {
         }
         Error::NotOk(state) => t1("t_msg_driver_status_not_ok", state),
         Error::Open => t("t_msg_failed_to_obtain_handle"),
+        Error::NoKeeper => t("t_parsec_needs_service"),
         Error::Full(limit) => t1("t_msg_exceeded_display_limit", limit),
         Error::Failed(_) if adding => t("t_msg_failed_to_add_display"),
         Error::Failed(_) => t("t_msg_failed_to_remove_display"),
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Adding;
+    use vdd_core::DriverKind::{Idd, Parsec};
+
+    #[test]
+    fn says_what_adding_comes_to() {
+        // Ours: there or to install; who keeps Parsec VDD's is nothing to it.
+        assert_eq!(Adding::of(Idd, true, false), Adding::Ready);
+        assert_eq!(Adding::of(Idd, false, true), Adding::Install);
+        // Parsec VDD: only with its displays kept; missing, it says so itself.
+        assert_eq!(Adding::of(Parsec, true, true), Adding::Ready);
+        assert_eq!(Adding::of(Parsec, true, false), Adding::NoService);
+        assert_eq!(Adding::of(Parsec, false, false), Adding::Ready);
     }
 }

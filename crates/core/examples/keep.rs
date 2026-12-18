@@ -1,6 +1,6 @@
 //! Keep Parsec VDD's displays alive from a console, for development: ping
-//! until stopped, holding the keeper's event so `vdd add` takes this for the
-//! app or the service.
+//! until stopped, holding the keeper's event so `vdd add` and the app take
+//! this for the service.
 
 #[cfg(windows)]
 fn main() {

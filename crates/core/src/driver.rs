@@ -38,6 +38,16 @@ impl DriverKind {
             Self::Idd => "parsec-idd",
         }
     }
+
+    /// The driver a new display goes on: the one a person chose, else our own,
+    /// unless it isn't installed and Parsec VDD can take the display.
+    pub fn for_new(chosen: Option<Self>, ours_installed: bool, parsec_takes: bool) -> Self {
+        chosen.unwrap_or(if !ours_installed && parsec_takes {
+            Self::Parsec
+        } else {
+            Self::Idd
+        })
+    }
 }
 
 /// Where a driver's device stands. The numbers and names are v1's, which
@@ -125,7 +135,8 @@ pub enum Error {
     NotOk(DeviceState),
     /// The device could not be opened.
     Open,
-    /// Nothing pings Parsec VDD, so a display added now would be gone in a second.
+    /// Nothing pings Parsec VDD, so a display added now would be gone in a
+    /// second: the service doesn't run.
     NoKeeper,
     /// Every display the driver allows is there.
     Full(usize),
@@ -144,7 +155,8 @@ impl fmt::Display for Error {
             Self::NotOk(state) => write!(f, "The driver is not OK, got status {state}"),
             Self::Open => f.write_str("Failed to obtain the driver device handle"),
             Self::NoKeeper => f.write_str(
-                "ParsecDisplay is not running and no service keeps Parsec displays alive",
+                "Parsec VDD needs the ParsecDisplay service, which keeps its displays alive \
+                 and is not running",
             ),
             Self::Full(limit) => {
                 write!(f, "Exceeded limit ({limit}), could not add more displays")
@@ -188,4 +200,23 @@ pub trait Driver {
 
     /// Render the displays on `target`. `gpus` is the list it was picked from.
     fn set_gpu(&self, target: &GpuTarget, gpus: &[Gpu]) -> Result<GpuApplied, Error>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DriverKind::{self, Idd, Parsec};
+
+    #[test]
+    fn a_new_display_goes_on_ours_unless_only_parsec_vdd_takes_it() {
+        // A person's choice stands, whatever is installed.
+        assert_eq!(DriverKind::for_new(Some(Parsec), true, false), Parsec);
+        assert_eq!(DriverKind::for_new(Some(Idd), false, true), Idd);
+        // Nobody chose: ours where it's installed, Parsec VDD beside it or not.
+        assert_eq!(DriverKind::for_new(None, true, true), Idd);
+        assert_eq!(DriverKind::for_new(None, true, false), Idd);
+        // Ours missing: Parsec VDD when it can take the display, else ours,
+        // which the app then offers to install.
+        assert_eq!(DriverKind::for_new(None, false, true), Parsec);
+        assert_eq!(DriverKind::for_new(None, false, false), Idd);
+    }
 }

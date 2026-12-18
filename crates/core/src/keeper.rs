@@ -1,7 +1,6 @@
 //! Keeping Parsec VDD's displays alive, and knowing whether something does.
 //! A process that pings the driver holds a named event while it does: the
-//! service and the app hold [`EVENT`], and v1's tray held an event under its
-//! app ID.
+//! service holds [`EVENT`], and v1's tray held an event under its app ID.
 
 use std::io;
 use std::ptr::null;
