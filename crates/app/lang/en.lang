@@ -54,3 +54,5 @@ t_msg_install_declined = Could not install the driver, access denied!
 t_msg_install_failed = Could not install the driver: {0}
 t_frame_rate = Frame rate
 t_follow_display = Follow the display
+t_update_driver = Update driver
+t_msg_driver_outdated = The driver is older than this app, please update it.

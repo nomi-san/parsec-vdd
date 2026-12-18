@@ -14,7 +14,7 @@ mod display;
 mod file;
 
 use controller::{Controller, Error as Refusal, Monitor};
-use parsec_idd_proto::control::Lifetime;
+use parsec_idd_proto::control::{Lifetime, VERSION};
 use parsec_idd_proto::edid::{Edid, Name};
 use parsec_idd_proto::modes::Mode as DriverMode;
 use parsec_idd_proto::settings::{Gpu as FileGpu, GpuChoice};
@@ -193,6 +193,13 @@ pub fn set_restore(restore: bool) -> Result<usize, Error> {
         }
     }
     Ok(changed)
+}
+
+/// Whether the driver installed is older than this program, which then
+/// can't speak to it: it needs updating. False where it isn't installed or
+/// started, or speaks this program's protocol.
+pub fn outdated() -> bool {
+    matches!(open(), Err(Error::Outdated))
 }
 
 /// The GPUs the settings may name, in the system's high-performance order.
@@ -414,8 +421,10 @@ fn refused(refusal: Refusal) -> Error {
         Refusal::Full => return Error::Full(MAX_MONITORS),
         Refusal::NoMonitor => "No display at that slot.".into(),
         Refusal::Absent => "The driver is not installed or not started.".into(),
+        // Zero: an answer no protocol of ours gives, an older driver's.
+        Refusal::Version(version) if version < VERSION => return Error::Outdated,
         Refusal::Version(version) => {
-            format!("The driver speaks protocol {version}, not this build's.")
+            format!("The driver speaks protocol {version}, newer than this program's.")
         }
         Refusal::Denied => "The driver refused this account.".into(),
         Refusal::Starting => "The driver is still starting; try again.".into(),

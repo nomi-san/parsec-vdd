@@ -43,13 +43,18 @@ pub enum Adding {
     NoService,
     /// Our own driver isn't installed: the app installs it.
     Install,
+    /// Our own driver is older than the app, which can't speak to it: the
+    /// app updates it, the same way it installs it.
+    Update,
 }
 
 impl Adding {
-    /// On `kind`, installed or not, with Parsec VDD's displays kept or not.
-    pub fn of(kind: DriverKind, installed: bool, kept: bool) -> Self {
+    /// On `kind`, installed or not and `outdated` or not, with Parsec VDD's
+    /// displays kept or not.
+    pub fn of(kind: DriverKind, installed: bool, kept: bool, outdated: bool) -> Self {
         match kind {
             DriverKind::Idd if !installed => Self::Install,
+            DriverKind::Idd if outdated => Self::Update,
             DriverKind::Parsec if installed && !kept => Self::NoService,
             // Parsec VDD not installed says so when asked, as v1 did.
             _ => Self::Ready,
@@ -58,7 +63,9 @@ impl Adding {
 }
 
 pub fn adding(kind: DriverKind) -> Adding {
-    Adding::of(kind, installed(kind), keeper::running())
+    let installed = installed(kind);
+    let outdated = kind == DriverKind::Idd && installed && parsec_idd::outdated();
+    Adding::of(kind, installed, keeper::running(), outdated)
 }
 
 /// How the drivers stand, as far as the tray's menu shows it.
@@ -83,8 +90,9 @@ pub fn standing() -> Standing {
         DriverKind::Idd => ours,
         DriverKind::Parsec => parsec,
     };
+    let outdated = preferred == DriverKind::Idd && ours && parsec_idd::outdated();
     Standing {
-        adding: Adding::of(preferred, there, kept),
+        adding: Adding::of(preferred, there, kept, outdated),
         restores: (parsec && kept) || ours,
         falls_back: (parsec && kept) || (preferred == DriverKind::Idd && ours),
     }
@@ -101,6 +109,7 @@ pub fn message(driver: &dyn Driver, error: &Error, adding: bool) -> String {
         Error::NotOk(state) => t1("t_msg_driver_status_not_ok", state),
         Error::Open => t("t_msg_failed_to_obtain_handle"),
         Error::NoKeeper => t("t_parsec_needs_service"),
+        Error::Outdated => t("t_msg_driver_outdated"),
         Error::Full(limit) => t1("t_msg_exceeded_display_limit", limit),
         Error::Failed(_) if adding => t("t_msg_failed_to_add_display"),
         Error::Failed(_) => t("t_msg_failed_to_remove_display"),
@@ -115,12 +124,24 @@ mod tests {
 
     #[test]
     fn says_what_adding_comes_to() {
-        // Ours: there or to install; who keeps Parsec VDD's is nothing to it.
-        assert_eq!(Adding::of(Idd, true, false), Adding::Ready);
-        assert_eq!(Adding::of(Idd, false, true), Adding::Install);
+        // Ours: there, to install or to update; who keeps Parsec VDD's is
+        // nothing to it.
+        assert_eq!(Adding::of(Idd, true, false, false), Adding::Ready);
+        assert_eq!(Adding::of(Idd, false, true, false), Adding::Install);
+        assert_eq!(Adding::of(Idd, true, false, true), Adding::Update);
+        assert_eq!(
+            Adding::of(Idd, false, false, true),
+            Adding::Install,
+            "missing first"
+        );
         // Parsec VDD: only with its displays kept; missing, it says so itself.
-        assert_eq!(Adding::of(Parsec, true, true), Adding::Ready);
-        assert_eq!(Adding::of(Parsec, true, false), Adding::NoService);
-        assert_eq!(Adding::of(Parsec, false, false), Adding::Ready);
+        assert_eq!(Adding::of(Parsec, true, true, false), Adding::Ready);
+        assert_eq!(Adding::of(Parsec, true, false, false), Adding::NoService);
+        assert_eq!(Adding::of(Parsec, false, false, false), Adding::Ready);
+        assert_eq!(
+            Adding::of(Parsec, true, true, true),
+            Adding::Ready,
+            "ours alone is updated"
+        );
     }
 }

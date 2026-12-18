@@ -230,7 +230,7 @@ impl App {
                 let preferred = drivers::preferred();
                 match drivers::adding(preferred) {
                     Adding::Ready => self.add_display(preferred),
-                    Adding::Install => self.install_driver(),
+                    Adding::Install | Adding::Update => self.install_driver(),
                     // Greyed out; asked all the same, it says why.
                     Adding::NoService => dialog::warn(self.owner(), &t("t_parsec_needs_service")),
                 }
@@ -1074,12 +1074,15 @@ pub(crate) fn model_for(chosen: Option<DriverKind>) -> Model {
         let driver = drivers::driver(kind);
         let status = driver.status();
         let installed = status.state != DeviceState::NotInstalled;
-        let adding = Adding::of(kind, installed, kept);
+        let displays = driver.displays();
+        // Ours older than the app, which then can't list its displays.
+        let outdated = matches!(displays, Err(vdd_core::Error::Outdated));
+        let adding = Adding::of(kind, installed, kept, outdated);
         // Each installed driver, and ours to install where it's missing.
         if installed || adding == Adding::Install {
             model.adders.push((kind, adding));
         }
-        if let Ok(displays) = driver.displays() {
+        if let Ok(displays) = displays {
             model.displays.extend(displays);
         }
         if kind == preferred {

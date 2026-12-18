@@ -54,3 +54,5 @@ t_msg_install_declined = 无法安装驱动程序，访问被拒绝！
 t_msg_install_failed = 无法安装驱动程序：{0}
 t_frame_rate = 帧率
 t_follow_display = 跟随显示器
+t_update_driver = 更新驱动
+t_msg_driver_outdated = 驱动程序比本程序旧，请更新驱动。

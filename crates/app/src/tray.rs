@@ -241,6 +241,7 @@ fn add_text(adding: Adding) -> String {
         Adding::Ready => t("t_add_display"),
         Adding::NoService => format!("{} ({})", t("t_add_display"), t("t_parsec_needs_service")),
         Adding::Install => t("t_install_driver"),
+        Adding::Update => t("t_update_driver"),
     }
 }
 

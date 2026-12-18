@@ -179,6 +179,10 @@ vdd [--driver parsec|idd] command [args...]
                 (DriverKind::Idd, Error::NotInstalled) => {
                     "parsec-idd is not installed: run 'vdd driver install' as administrator.".into()
                 }
+                (DriverKind::Idd, Error::Outdated) => {
+                    "parsec-idd is older than this vdd: run 'vdd driver install' as administrator."
+                        .into()
+                }
                 (_, error) => text(error),
             })?;
         println!("Added a virtual display with index {index}.");

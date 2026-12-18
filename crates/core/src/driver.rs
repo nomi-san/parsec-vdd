@@ -160,6 +160,9 @@ pub enum Error {
     ModeRefused,
     /// The driver's displays can't be given a name.
     Unnamed,
+    /// The driver is older than this program, which can't speak to it: it
+    /// needs updating.
+    Outdated,
     /// Anything else, as a person reads it.
     Failed(String),
 }
@@ -180,6 +183,7 @@ impl fmt::Display for Error {
             Self::NotFound(index) => write!(f, "Display index {index} is not found."),
             Self::ModeRefused => f.write_str("The display mode is not supported."),
             Self::Unnamed => f.write_str("This driver's displays can't be given a name."),
+            Self::Outdated => f.write_str("The driver is older than this program: update it."),
             Self::Failed(text) => f.write_str(text),
         }
     }

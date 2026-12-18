@@ -297,6 +297,11 @@ pub fn adders(drivers: &[(DriverKind, Adding)]) -> Result<Menu, String> {
                 format!("{} ({})", t("t_install_driver"), driver.name()),
                 true,
             ),
+            Adding::Update => (
+                "install".to_string(),
+                format!("{} ({})", t("t_update_driver"), driver.name()),
+                true,
+            ),
         };
         menu.append(&MenuItem::with_id(id, words, enabled, None))
             .map_err(|error| error.to_string())?;

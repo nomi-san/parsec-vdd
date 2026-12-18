@@ -54,3 +54,5 @@ t_msg_install_declined = Không thể cài đặt driver, quyền truy cập b�
 t_msg_install_failed = Không thể cài đặt driver: {0}
 t_frame_rate = Tốc độ khung hình
 t_follow_display = Theo màn hình
+t_update_driver = Cập nhật driver
+t_msg_driver_outdated = Driver cũ hơn ứng dụng này, vui lòng cập nhật driver.
