@@ -1,0 +1,12 @@
+# What a release needs, so that `cargo build --release` is the whole of it. RUSTFLAGS in the
+# environment would replace these flags, not add to them.
+[target.x86_64-pc-windows-msvc]
+rustflags = [
+    # The C runtime inside: a fresh Windows has no VC runtime for the app to load.
+    "-C", "target-feature=+crt-static",
+    # egui's glyph rasterizer (vello_cpu, through fearless_simd) for SSE2 only, not again for
+    # SSE4.2, AVX2 and AVX-512: a twelfth of ParsecDisplay.exe, and the atlas keeps each glyph.
+    "--cfg", "disable_dispatch_sse4_2",
+    "--cfg", "disable_dispatch_avx2",
+    "--cfg", "disable_dispatch_avx512",
+]

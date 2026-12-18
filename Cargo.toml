@@ -42,3 +42,9 @@ unsafe_op_in_unsafe_fn = "deny"
 [profile.release]
 lto = true
 codegen-units = 1
+# Size over speed: ParsecDisplay.exe is a fifth smaller than at 3.
+opt-level = "s"
+
+# But speed for the driver, which handles every frame of its displays; its size doesn't matter.
+[profile.release.package.parsec-idd-driver]
+opt-level = 3
