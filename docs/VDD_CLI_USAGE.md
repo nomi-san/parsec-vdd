@@ -78,6 +78,11 @@ A Parsec VDD display lives only while something pings the driver, which is the
 service's work: without the service running, `vdd add` refuses on Parsec VDD
 and says so. A parsec-idd display needs nothing running.
 
+A parsec-idd display comes back when Windows starts, at the mode it had, while
+`restore = on` in `%ProgramData%\ParsecDisplay\settings.conf`: the default,
+and what the app's **Restore displays** option sets. Turning the option off or
+on applies to the displays already there. `vdd list` says which come back.
+
 ### The service
 
 The service keeps Parsec VDD's displays alive, brings them back when Windows
@@ -148,12 +153,17 @@ Example of output:
 
 ```
 Index: 0
+  - Driver: parsec-idd
   - Device: \\.\DISPLAY37
   - Number: 2
-  - Name: PSCCDD0
+  - Name: PDD0001
   - Mode: 1600 x 900 @ 60 Hz
-  - Orientation: Landscape (0°)
+  - Orientation: Landscape (0 degrees)
+  - Restore: on
 ```
+
+`Restore` shows for parsec-idd's displays: `on` when the display comes back
+when Windows starts. Parsec VDD's come back through the service.
 
 ### Setting display mode
 
