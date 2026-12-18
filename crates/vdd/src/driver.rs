@@ -1,5 +1,10 @@
 //! `vdd driver install` and `remove`: parsec-idd's package and its device,
 //! through Windows' own setup calls, as administrator.
+//!
+//! **The exit code says how it went**, for the app and the setup, which run
+//! this hidden and can't read what it prints: 0 when done, 3010 when done and
+//! Windows must restart, as its own installers answer, else the error Windows
+//! gave.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -20,7 +25,8 @@ use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
 use windows_sys::Win32::Foundation::{
     CERT_E_UNTRUSTEDROOT, ERROR_ACCESS_DENIED, ERROR_AUTHENTICODE_PUBLISHER_NOT_TRUSTED,
     ERROR_AUTHENTICODE_TRUST_NOT_ESTABLISHED, ERROR_DRIVER_STORE_ADD_FAILED,
-    ERROR_NO_CATALOG_FOR_OEM_INF, INVALID_HANDLE_VALUE,
+    ERROR_ENVVAR_NOT_FOUND, ERROR_FILE_NOT_FOUND, ERROR_GEN_FAILURE, ERROR_NO_CATALOG_FOR_OEM_INF,
+    ERROR_SUCCESS_REBOOT_REQUIRED, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::UI::Shell::IsUserAnAdmin;
 
@@ -42,49 +48,84 @@ const USAGE: &str = "\
 vdd driver install [FOLDER]  - Install parsec-idd, or update it, from FOLDER:
                                without it, the one named driver beside vdd.exe
                                (as administrator)
-vdd driver remove            - Remove parsec-idd and its displays (as administrator)";
+vdd driver remove            - Remove parsec-idd and its displays (as administrator)
+Both exit with 0 when done, 3010 when done and Windows must restart, else the
+error Windows gave.";
 
-pub fn main(args: &[String]) -> Result<i32, String> {
-    match args.first().map(String::as_str) {
-        Some("install") => {
-            as_administrator()?;
-            install(args.get(1).map(PathBuf::from))
-        }
-        Some("remove") => {
-            as_administrator()?;
-            remove()
-        }
-        _ => {
-            println!("{USAGE}");
-            Ok(0)
+/// The exit code that says Windows must restart to finish.
+const RESTART: i32 = ERROR_SUCCESS_REBOOT_REQUIRED as i32;
+
+/// Why nothing was installed or removed: the error Windows gave, or the one of
+/// its errors that says it, which is the exit code; and the words printed.
+#[derive(Debug)]
+struct Refusal {
+    code: u32,
+    text: String,
+}
+
+impl Refusal {
+    fn new(code: u32, text: impl Into<String>) -> Self {
+        Self {
+            code,
+            text: text.into(),
         }
     }
 }
 
-fn as_administrator() -> Result<(), String> {
+pub fn main(args: &[String]) -> Result<i32, String> {
+    let done = match args.first().map(String::as_str) {
+        Some("install") => {
+            as_administrator().and_then(|()| install(args.get(1).map(PathBuf::from)))
+        }
+        Some("remove") => as_administrator().and_then(|()| remove()),
+        _ => {
+            println!("{USAGE}");
+            return Ok(0);
+        }
+    };
+    Ok(done.unwrap_or_else(|refusal| {
+        println!("Error: {}", refusal.text);
+        refusal.code.cast_signed()
+    }))
+}
+
+fn as_administrator() -> Result<(), Refusal> {
     // SAFETY: a plain query.
     if unsafe { IsUserAnAdmin() } == 0 {
-        return Err("Run this as administrator.".into());
+        return Err(Refusal::new(
+            ERROR_ACCESS_DENIED,
+            "Run this as administrator.",
+        ));
     }
     Ok(())
 }
 
-fn install(folder: Option<PathBuf>) -> Result<i32, String> {
+fn install(folder: Option<PathBuf>) -> Result<i32, Refusal> {
     let folder = match folder {
         Some(folder) => folder,
         None => std::env::current_exe()
-            .map_err(|failure| format!("Can't find vdd.exe ({failure})."))?
+            .map_err(|failure| {
+                Refusal::new(
+                    ERROR_FILE_NOT_FOUND,
+                    format!("Can't find vdd.exe ({failure})."),
+                )
+            })?
             .with_file_name("driver"),
     };
     // Windows takes the INF by its full path alone.
     let folder = std::path::absolute(&folder).unwrap_or(folder);
     if let Some(missing) = FILES.iter().find(|file| !folder.join(file).is_file()) {
-        return Err(format!("No {missing} in {}.", folder.display()));
+        return Err(Refusal::new(
+            ERROR_FILE_NOT_FOUND,
+            format!("No {missing} in {}.", folder.display()),
+        ));
     }
 
-    let settings = settings::folder().ok_or("ProgramData isn't set.")?;
-    secure(&settings, SETTINGS_SDDL)?;
-    secure(&settings.join("idd"), IDD_SDDL)?;
+    let settings = settings::folder()
+        .ok_or_else(|| Refusal::new(ERROR_ENVVAR_NOT_FOUND, "ProgramData isn't set."))?;
+    let unsecured = |text| Refusal::new(ERROR_GEN_FAILURE, text);
+    secure(&settings, SETTINGS_SDDL).map_err(unsecured)?;
+    secure(&settings.join("idd"), IDD_SDDL).map_err(unsecured)?;
 
     let made = if pnp::device_status(HARDWARE_ID).state == DeviceState::NotInstalled {
         Some(Device::make()?)
@@ -103,7 +144,7 @@ fn install(folder: Option<PathBuf>) -> Result<i32, String> {
     };
     if restart {
         println!("Installed. Restart Windows to finish.");
-        return Ok(0);
+        return Ok(RESTART);
     }
     let until = Instant::now() + START;
     loop {
@@ -116,9 +157,12 @@ fn install(folder: Option<PathBuf>) -> Result<i32, String> {
             return Ok(0);
         }
         if Instant::now() > until {
-            return Err(format!(
-                "Installed, but {ADAPTER_NAME} didn't start: {}.",
-                status.state
+            return Err(Refusal::new(
+                ERROR_GEN_FAILURE,
+                format!(
+                    "Installed, but {ADAPTER_NAME} didn't start: {}.",
+                    status.state
+                ),
             ));
         }
         thread::sleep(Duration::from_millis(100));
@@ -127,7 +171,7 @@ fn install(folder: Option<PathBuf>) -> Result<i32, String> {
 
 /// Put the package in Windows' store and on the device; whether Windows must
 /// restart for it.
-fn put_driver(inf: &Path) -> Result<bool, String> {
+fn put_driver(inf: &Path) -> Result<bool, Refusal> {
     let (id, path) = (wide(HARDWARE_ID), wide_path(inf));
     let mut restart = 0;
     // SAFETY: NUL-terminated strings; `restart` takes the answer.
@@ -146,7 +190,7 @@ fn put_driver(inf: &Path) -> Result<bool, String> {
     Ok(restart != 0)
 }
 
-fn remove() -> Result<i32, String> {
+fn remove() -> Result<i32, Refusal> {
     let mut restart = false;
     let devices = Device::all()?;
     let found = !devices.is_empty();
@@ -167,6 +211,7 @@ fn remove() -> Result<i32, String> {
         println!("{ADAPTER_NAME} isn't installed.");
     } else if restart {
         println!("Removed {ADAPTER_NAME}. Restart Windows to finish.");
+        return Ok(RESTART);
     } else {
         println!("Removed {ADAPTER_NAME}.");
     }
@@ -227,7 +272,7 @@ fn no_data() -> SP_DEVINFO_DATA {
 
 impl Device {
     /// Make the device, which has no driver yet.
-    fn make() -> Result<Self, String> {
+    fn make() -> Result<Self, Refusal> {
         // SAFETY: the display adapters' class.
         let set = unsafe { SetupDiCreateDeviceInfoList(&DISPLAY_CLASS, null_mut()) };
         if set == INVALID_HANDLE_VALUE as HDEVINFO {
@@ -266,7 +311,7 @@ impl Device {
     }
 
     /// Every one there is.
-    fn all() -> Result<Vec<Self>, String> {
+    fn all() -> Result<Vec<Self>, Refusal> {
         let mut devices = Vec::new();
         for index in 0.. {
             // A set each, as uninstalling one changes its set.
@@ -319,10 +364,17 @@ impl Device {
     }
 }
 
-/// What Windows answered, as a person reads it: the last call's error.
-fn refused(what: &str) -> String {
+/// What Windows answered, with its words as a person reads them: the last
+/// call's error.
+fn refused(what: &str) -> Refusal {
     let failure = io::Error::last_os_error();
     let code = failure.raw_os_error().unwrap_or_default().cast_unsigned();
+    let text = words(what, code, &failure);
+    // A refusal never exits as a success.
+    Refusal::new(if code == 0 { ERROR_GEN_FAILURE } else { code }, text)
+}
+
+fn words(what: &str, code: u32, failure: &io::Error) -> String {
     match code {
         ERROR_ACCESS_DENIED => "Run this as administrator.".into(),
         ERROR_AUTHENTICODE_TRUST_NOT_ESTABLISHED

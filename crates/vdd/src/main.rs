@@ -57,7 +57,8 @@ vdd [--driver parsec|idd] command [args...]
                         (as administrator)
             remove   - Stop and remove the service (as administrator)
             status   - Show the service's state and its latest log lines
-    driver install   - Install parsec-idd, our own driver, or update it (as administrator)
+    driver install   - Install parsec-idd, our own driver, or update it (as administrator);
+                        exits with 0, 3010 when Windows must restart, else Windows' error
             remove   - Remove it and its displays (as administrator)
     --driver NAME    - The driver to use: parsec (Parsec VDD) or idd (parsec-idd, our own);
                         without it, the preferred one";
