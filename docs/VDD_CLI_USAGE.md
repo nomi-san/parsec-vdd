@@ -20,11 +20,17 @@ If success, you will get the help:
 
 ```sh
 vdd [--driver parsec|idd] command [args...]
-    -a|add           - Add a virtual display; on Parsec VDD, only while the service runs
+    -a|add [NAME]    - Add a virtual display; on Parsec VDD, only while the service runs;
+                        on parsec-idd, showing NAME if given (see name)
     -r|remove        - Remove the last added virtual display
             X        - Remove the virtual display at index X (number)
             all      - Remove all the added virtual displays
     -l|list          - Show all the added virtual displays and specs
+    -n|name X NAME   - Give the virtual display at index X a name, which its monitor
+                        shows every program: up to 13 characters of plain text.
+                        parsec-idd only; Windows takes it for a new monitor, so its
+                        scale starts afresh
+            X        - Give it back its own name
     -s|set  X WxH    - Set resolution for a virtual display
                         where X is index number, WxH is size, e.g 1920x1080
             X @R     - Set only the refresh rate R, e.g @60, @120 (hz)
@@ -82,6 +88,13 @@ A parsec-idd display comes back when Windows starts, at the mode it had, while
 `restore = on` in `%ProgramData%\ParsecDisplay\settings.conf`: the default,
 and what the app's **Restore displays** option sets. Turning the option off or
 on applies to the displays already there. `vdd list` says which come back.
+
+On parsec-idd, a name after `add` is the name the display shows other programs
+(see [Naming a display](#naming-a-display)):
+
+```sh
+vdd add Living room
+```
 
 ### The service
 
@@ -157,13 +170,42 @@ Index: 0
   - Device: \\.\DISPLAY37
   - Number: 2
   - Name: PDD0001
+  - Monitor name: Living room
   - Mode: 1600 x 900 @ 60 Hz
   - Orientation: Landscape (0 degrees)
   - Restore: on
 ```
 
-`Restore` shows for parsec-idd's displays: `on` when the display comes back
-when Windows starts. Parsec VDD's come back through the service.
+`Monitor name` and `Restore` show for parsec-idd's displays. `Monitor name` is
+the name the display shows other programs: the one given it, else
+`OpenParsecVDA`, or a dumped EDID's own. `Restore` is `on` when the display
+comes back when Windows starts; Parsec VDD's come back through the service.
+
+### Naming a display
+
+A parsec-idd display can be given a name of its own, which Windows' display
+settings, Parsec, OBS and other programs show in place of `OpenParsecVDA`: up to
+13 characters of plain text (ASCII letters, digits, spaces and symbols), not
+starting or ending with a space.
+
+```sh
+vdd name 0 Living room
+```
+
+Without a name, the display shows its own again:
+
+```sh
+vdd name 0
+```
+
+The name is part of what the display tells Windows about itself, so Windows
+takes a renamed display for a new monitor: it is plugged in again at its mode,
+and its position, orientation and whether it is the primary display are put
+back. Its scale starts afresh at Windows' default, as for any new monitor.
+
+A display that comes back when Windows starts comes back with its name.
+Removing a display removes its name, so the next display added starts as
+`OpenParsecVDA`. Parsec VDD's displays can't be renamed.
 
 ### Setting display mode
 
