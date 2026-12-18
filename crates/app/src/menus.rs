@@ -346,6 +346,9 @@ pub fn show(menu: &Menu, hwnd: windows_sys::Win32::Foundation::HWND, at: Option<
             f64::from(at.y),
         ))
     });
+    // A paint due while the menu is up would have the app spin, as under a
+    // message box.
+    let _quiet = crate::dialog::Quiet::new();
     // SAFETY: the window is alive while its menu shows.
     unsafe { menu.show_context_menu_for_hwnd(hwnd as isize, at) };
 }
