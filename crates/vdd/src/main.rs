@@ -254,6 +254,10 @@ vdd [--driver parsec|idd] command [args...]
                     display.orientation.name(),
                     display.orientation.degrees()
                 );
+                // Back when Windows starts: parsec-idd's say so each.
+                if let Some(restore) = display.restore {
+                    println!("  - Restore: {}", if restore { "on" } else { "off" });
+                }
             }
             count += displays.len();
         }

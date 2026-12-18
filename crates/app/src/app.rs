@@ -237,7 +237,12 @@ impl App {
             }
             Item::RemoveLast => self.remove_last_display(),
             Item::Startup => prefs::set_run_on_startup(!prefs::run_on_startup()),
-            Item::Restore => toggle("restore", !Settings::load().restore),
+            Item::Restore => {
+                let restore = !Settings::load().restore;
+                if toggle("restore", restore) {
+                    self.restore_ours(restore);
+                }
+            }
             Item::Fallback => {
                 toggle("fallback", !Settings::load().fallback);
                 self.check_fallback();
@@ -641,6 +646,24 @@ impl App {
         }
     }
 
+    /// Our own driver's displays follow the restore setting at once: each
+    /// kept one comes back when Windows starts, or none does.
+    fn restore_ours(&self, restore: bool) {
+        if !drivers::installed(DriverKind::Idd) {
+            return;
+        }
+        match parsec_idd::set_restore(restore) {
+            Ok(changed) => info!(
+                "Restore {}: {changed} of parsec-idd's displays changed",
+                settings::on_off(restore)
+            ),
+            Err(error) => {
+                let why = drivers::message(&parsec_idd::Idd, &error, false);
+                self.cannot("change which displays come back", &why);
+            }
+        }
+    }
+
     /// Close the mirrors `which` names, each gone once its thread is.
     fn close_mirrors(&mut self, which: impl Fn(&Mirror) -> bool) {
         self.mirrors
@@ -994,10 +1017,15 @@ impl ApplicationHandler<UserEvent> for App {
     }
 }
 
-fn toggle(key: &str, on: bool) {
-    if let Err(error) = settings::set(key, settings::on_off(on)) {
-        warn!("Can't save {key} ({error})");
-        dialog::warn(None, &format!("Could not save the setting: {error}."));
+/// Save a setting `on` or off: false, said, where it can't be.
+fn toggle(key: &str, on: bool) -> bool {
+    match settings::set(key, settings::on_off(on)) {
+        Ok(()) => true,
+        Err(error) => {
+            warn!("Can't save {key} ({error})");
+            dialog::warn(None, &format!("Could not save the setting: {error}."));
+            false
+        }
     }
 }
 

@@ -85,7 +85,7 @@ pub struct Monitor {
     /// Plugged through this handle, bound to it.
     pub owned: bool,
     pub kept: bool,
-    /// Kept, and plugged again when the driver starts.
+    /// Kept, and plugged again when the driver starts: the file lists it.
     pub restore: bool,
     /// Shown on the desktop.
     pub active: bool,
@@ -105,6 +105,36 @@ pub struct Monitor {
     pub render_luid: u64,
     /// Pictures the system handed over.
     pub frames: u64,
+}
+
+/// Whether the monitor at `slot` comes back when the driver starts. **The
+/// file says**, as read: the driver's flag says only how the monitor was
+/// plugged, which the restore setting may have changed since. The flag where
+/// the file can't be read.
+fn comes_back(file: Option<&Settings>, slot: u8, flags: u32) -> bool {
+    match file {
+        Some(settings) => settings
+            .restore
+            .get(usize::from(slot))
+            .is_some_and(Option::is_some),
+        None => flags & Entry::RESTORE != 0,
+    }
+}
+
+/// Have no monitor come back when the driver starts: every line goes, a
+/// plugged monitor's or one the driver could not bring back. The file alone,
+/// so it holds with the driver stopped too. How many lines went.
+pub(crate) fn restore_none() -> Result<usize, Error> {
+    let mut lines = 0;
+    file::change(Instant::now() + BOUND, |settings| {
+        lines = settings
+            .restore
+            .iter()
+            .filter(|line| line.is_some())
+            .count();
+        settings.restore = [None; MAX_MONITORS];
+    })?;
+    Ok(lines)
 }
 
 /// Wait until `ready` answers, or the deadline.
@@ -284,7 +314,7 @@ impl Controller {
         // **The file first**: a monitor the driver then refuses to unplug
         // stays plugged and no longer comes back, where the other order
         // would bring a removed one back at the driver's next start.
-        if entry.flags & Entry::RESTORE != 0 {
+        if comes_back(file::read().ok().as_ref(), slot, entry.flags) {
             file::change(deadline, |settings| {
                 if let Some(entry) = settings.restore.get_mut(usize::from(slot)) {
                     *entry = None;
@@ -334,13 +364,32 @@ impl Controller {
                 deadline,
             )?;
         }
-        if entry.flags & Entry::RESTORE != 0 {
+        if comes_back(file::read().ok().as_ref(), slot, entry.flags) {
             file::change(deadline, |settings| {
                 if let Some(entry) = settings.restore.get_mut(usize::from(slot)) {
                     *entry = Some(mode);
                 }
             })?;
         }
+        self.monitor(slot)
+    }
+
+    /// Have a kept monitor come back when the driver starts, at the mode it
+    /// has now, or no longer. Its line in the file is all there is to it: the
+    /// driver reads the file when it starts.
+    pub fn set_restore(&mut self, slot: u8, restore: bool) -> Result<Monitor, Error> {
+        let entry = self.entry(slot)?;
+        if restore && entry.flags & Entry::KEPT == 0 {
+            return Err(Error::Argument);
+        }
+        // What the driver holds: the mode the system committed it to, in the
+        // monitor's own sides, which the driver plugs it at.
+        let mode = Mode::new(entry.width, entry.height, entry.refresh_hz);
+        file::change(Instant::now() + BOUND, |settings| {
+            if let Some(line) = settings.restore.get_mut(usize::from(slot)) {
+                *line = restore.then_some(mode);
+            }
+        })?;
         self.monitor(slot)
     }
 
@@ -353,17 +402,20 @@ impl Controller {
             .ok_or(Error::NoMonitor)
     }
 
-    fn describe(entry: &Entry) -> Option<Monitor> {
+    /// The monitor of `entry`; `file`, the file as read, says whether it
+    /// comes back.
+    fn describe(entry: &Entry, file: Option<&Settings>) -> Option<Monitor> {
         if entry.flags & Entry::IN_USE == 0 {
             return None;
         }
         let shown = display::shown(entry.os_adapter_luid, entry.os_target_id);
         let held = Mode::new(entry.width, entry.height, entry.refresh_hz);
+        let slot = u8::try_from(entry.slot).ok()?;
         Some(Monitor {
-            slot: u8::try_from(entry.slot).ok()?,
+            slot,
             owned: entry.flags & Entry::OWNED != 0,
             kept: entry.flags & Entry::KEPT != 0,
-            restore: entry.flags & Entry::RESTORE != 0,
+            restore: comes_back(file, slot, entry.flags),
             active: shown.is_some(),
             mode: shown.as_ref().map_or(held, |shown| shown.mode),
             turned: shown.as_ref().is_some_and(|shown| shown.turned),
@@ -379,17 +431,18 @@ impl Controller {
 
     /// The monitor at `slot`.
     pub fn monitor(&self, slot: u8) -> Result<Monitor, Error> {
-        Self::describe(&self.entry(slot)?).ok_or(Error::NoMonitor)
+        Self::describe(&self.entry(slot)?, file::read().ok().as_ref()).ok_or(Error::NoMonitor)
     }
 
     /// Every monitor the driver has, whoever plugged it.
     pub fn list(&self) -> Result<Vec<Monitor>, Error> {
+        let file = file::read().ok();
         Ok(self
             .device
             .list()?
             .entries
             .iter()
-            .filter_map(Self::describe)
+            .filter_map(|entry| Self::describe(entry, file.as_ref()))
             .collect())
     }
 
@@ -403,5 +456,24 @@ impl Controller {
         let settings = file::change(Instant::now() + BOUND, change)?;
         self.device.reload()?;
         Ok(settings)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_file_says_what_comes_back() {
+        let mut file = Settings::default();
+        file.restore[3] = Some(Mode::new(1920, 1080, 60));
+        // Listed or not, whatever the monitor was plugged with.
+        assert!(comes_back(Some(&file), 3, 0));
+        assert!(!comes_back(Some(&file), 2, Entry::RESTORE));
+        // Past the slots there is nothing to bring back.
+        assert!(!comes_back(Some(&file), 200, Entry::RESTORE));
+        // No file to read: the driver's flag.
+        assert!(comes_back(None, 2, Entry::KEPT | Entry::RESTORE));
+        assert!(!comes_back(None, 2, Entry::KEPT));
     }
 }

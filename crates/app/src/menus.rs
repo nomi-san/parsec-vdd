@@ -482,6 +482,7 @@ mod tests {
             primary: false,
             mode: None,
             orientation: Orientation::Portrait,
+            restore: None,
         };
         // Offline: what it is, then its settings off, Remove on.
         let menu = tile(&display).unwrap();

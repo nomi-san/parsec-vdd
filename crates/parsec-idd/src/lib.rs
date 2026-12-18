@@ -1,8 +1,10 @@
 //! parsec-idd, our own display driver (`crates/idd`), as a [`Driver`].
 //!
 //! Its monitors need no pings: the ones added here are kept, owned by no
-//! handle, and live until removed or until the driver stops. The GPU is a
-//! line in the driver's settings file, which the driver reads again at once.
+//! handle, and live until removed or until the driver stops; with the shared
+//! setting `restore = on`, the default, they come back when it starts again,
+//! as when Windows does. The GPU is a line in the driver's settings file,
+//! which the driver reads again at once.
 
 #![cfg(windows)]
 
@@ -153,6 +155,26 @@ pub fn change_settings(wanted: &Settings) -> Result<(), Error> {
         .map_err(refused)
 }
 
+/// Have every kept display come back when the driver starts, at the mode it
+/// has now, or none at all, as the shared setting `restore` changed to. A
+/// bound one, the app's fallback display, never does. How many changed.
+pub fn set_restore(restore: bool) -> Result<usize, Error> {
+    if !restore {
+        return controller::restore_none().map_err(refused);
+    }
+    let mut controller = open()?;
+    let mut changed = 0;
+    for monitor in controller.list().map_err(refused)? {
+        if monitor.kept && !monitor.restore {
+            controller
+                .set_restore(monitor.slot, true)
+                .map_err(refused)?;
+            changed += 1;
+        }
+    }
+    Ok(changed)
+}
+
 /// The GPUs the settings may name, in the system's high-performance order.
 pub fn gpus() -> Vec<GpuName> {
     named_gpus()
@@ -251,15 +273,19 @@ impl Driver for Idd {
                     primary: shown.is_some_and(|d| d.primary),
                     mode: shown.and_then(|d| d.mode).or(Some(mode_of(monitor))),
                     orientation: shown.map(|d| d.orientation).unwrap_or_default(),
+                    restore: Some(monitor.restore),
                 }
             })
             .collect())
     }
 
+    /// Kept, and back when Windows starts while the shared settings say
+    /// `restore = on`, as by default.
     fn add(&self) -> Result<u32, Error> {
         let mode = DriverMode::new(ADD_MODE.width, ADD_MODE.height, ADD_MODE.hz);
+        let restore = vdd_core::settings::Settings::load().restore;
         let monitor = open()?
-            .plug(mode, Lifetime::Kept, false, None)
+            .plug(mode, Lifetime::Kept, restore, None)
             .map_err(refused)?;
         Ok(u32::from(monitor.slot))
     }

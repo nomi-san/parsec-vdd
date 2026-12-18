@@ -66,7 +66,8 @@ pub fn adding(kind: DriverKind) -> Adding {
 pub struct Standing {
     /// What adding comes to, on the driver new displays go on.
     pub adding: Adding,
-    /// Something restores displays: the service, for Parsec VDD's.
+    /// Something restores displays: the service, for Parsec VDD's; our own
+    /// driver, for its own.
     pub restores: bool,
     /// Something runs the fallback display: the service for Parsec VDD's, the
     /// app for our own driver's.
@@ -84,7 +85,7 @@ pub fn standing() -> Standing {
     };
     Standing {
         adding: Adding::of(preferred, there, kept),
-        restores: parsec && kept,
+        restores: (parsec && kept) || ours,
         falls_back: (parsec && kept) || (preferred == DriverKind::Idd && ours),
     }
 }

@@ -106,6 +106,10 @@ pub struct VirtualDisplay {
     pub primary: bool,
     pub mode: Option<Mode>,
     pub orientation: Orientation,
+    /// Comes back when Windows starts: parsec-idd says so for each display;
+    /// none where the driver doesn't, as Parsec VDD, whose displays the
+    /// service brings back.
+    pub restore: Option<bool>,
 }
 
 /// A GPU to render a driver's displays on.
