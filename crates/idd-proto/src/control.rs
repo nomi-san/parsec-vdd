@@ -7,11 +7,13 @@
 //! version defines is refused rather than read in part.
 
 use crate::MAX_MONITORS;
+use crate::edid::Name;
 use crate::modes::Mode;
 
 /// The protocol a driver and a controller speak. A controller asks first and
 /// refuses a driver whose version is not its own: the two ship together.
-pub const VERSION: u32 = 1;
+/// Version 2 gave the monitors names.
+pub const VERSION: u32 = 2;
 
 const FILE_DEVICE_UNKNOWN: u32 = 0x22;
 const METHOD_BUFFERED: u32 = 0;
@@ -106,6 +108,38 @@ fn put_mode(out: &mut [u8], at: usize, mode: Mode) -> Option<()> {
     put_u32(out, at + 8, mode.refresh_hz)
 }
 
+/// A name's field: its text, then zeros to the end; all zeros for none.
+const NAME_LEN: usize = 16;
+
+fn put_name(out: &mut [u8], at: usize, name: Option<&Name>) -> Option<()> {
+    let field = out.get_mut(at..at.checked_add(NAME_LEN)?)?;
+    field.fill(0);
+    if let Some(name) = name {
+        field
+            .get_mut(..name.as_bytes().len())?
+            .copy_from_slice(name.as_bytes());
+    }
+    Some(())
+}
+
+/// A name's field read: none where it's all zeros, and refused where its
+/// text is no name or anything but zeros follows it.
+fn get_name(bytes: &[u8], at: usize) -> Result<Option<Name>, Refused> {
+    let field = bytes
+        .get(at..at.checked_add(NAME_LEN).ok_or(Refused::Short)?)
+        .ok_or(Refused::Short)?;
+    let len = field.iter().position(|&b| b == 0).unwrap_or(field.len());
+    let (text, rest) = field.split_at(len);
+    if rest.iter().any(|&b| b != 0) {
+        return Err(Refused::Range);
+    }
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let text = core::str::from_utf8(text).map_err(|_| Refused::Range)?;
+    Name::new(text).map(Some).ok_or(Refused::Range)
+}
+
 fn get_slot(bytes: &[u8], at: usize) -> Result<u8, Refused> {
     let slot = get_u32(bytes, at).ok_or(Refused::Short)?;
     usize::try_from(slot)
@@ -180,10 +214,13 @@ pub struct Plug {
     /// The slot asked for, whose identity the system knows a monitor by; any
     /// free one when none.
     pub slot: Option<u8>,
+    /// The name it shows every program, in its EDID; the EDID's own when
+    /// none.
+    pub name: Option<Name>,
 }
 
 impl Plug {
-    pub const LEN: usize = 28;
+    pub const LEN: usize = 44;
     /// [`Plug::restore`], in the flags word.
     const RESTORE: u32 = 1;
     /// No slot asked for.
@@ -197,6 +234,7 @@ impl Plug {
         put_u32(out, 20, flags).ok_or(Refused::Room)?;
         let slot = self.slot.map_or(Self::ANY_SLOT, u32::from);
         put_u32(out, 24, slot).ok_or(Refused::Room)?;
+        put_name(out, 28, self.name.as_ref()).ok_or(Refused::Room)?;
         Ok(Self::LEN)
     }
 
@@ -223,6 +261,7 @@ impl Plug {
             lifetime,
             restore,
             slot,
+            name: get_name(bytes, 28)?,
         })
     }
 }
@@ -281,22 +320,26 @@ impl Unplug {
     }
 }
 
-/// Plug a monitor again with a mode its list lacks, first and preferred: the
-/// same slot and identity, the mode added for this monitor's life. One this
-/// handle plugged, or a kept one.
+/// Plug a monitor again at the same slot: with a mode its list lacks, first
+/// and preferred, the mode added for this monitor's life; or with another
+/// name, which the system takes for another monitor. The same name keeps its
+/// identity. One this handle plugged, or a kept one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Replug {
     pub slot: u8,
     pub mode: Mode,
+    /// The name it arrives with; the EDID's own when none.
+    pub name: Option<Name>,
 }
 
 impl Replug {
-    pub const LEN: usize = 20;
+    pub const LEN: usize = 36;
 
     pub fn encode(&self, out: &mut [u8]) -> Result<usize, Refused> {
         put_u32(out, 0, length(Self::LEN)).ok_or(Refused::Room)?;
         put_u32(out, 4, u32::from(self.slot)).ok_or(Refused::Room)?;
         put_mode(out, 8, self.mode).ok_or(Refused::Room)?;
+        put_name(out, 20, self.name.as_ref()).ok_or(Refused::Room)?;
         Ok(Self::LEN)
     }
 
@@ -305,6 +348,7 @@ impl Replug {
         Ok(Self {
             slot: get_slot(bytes, 4)?,
             mode: get_mode(bytes, 8)?,
+            name: get_name(bytes, 20)?,
         })
     }
 }
@@ -329,6 +373,8 @@ pub struct Entry {
     pub render_luid: u64,
     /// Pictures the system handed over, from every swapchain the monitor had.
     pub frames: u64,
+    /// The name it was given, which its EDID shows; none for the EDID's own.
+    pub name: Option<Name>,
 }
 
 impl Entry {
@@ -341,7 +387,7 @@ impl Entry {
     pub const KEPT: u32 = 8;
     /// Plugged again when the driver starts.
     pub const RESTORE: u32 = 16;
-    pub const LEN: usize = 48;
+    pub const LEN: usize = 64;
 
     fn encode(&self, out: &mut [u8]) -> Option<()> {
         put_u32(out, 0, self.slot)?;
@@ -352,7 +398,8 @@ impl Entry {
         put_u32(out, 20, self.os_target_id)?;
         put_u64(out, 24, self.os_adapter_luid)?;
         put_u64(out, 32, self.render_luid)?;
-        put_u64(out, 40, self.frames)
+        put_u64(out, 40, self.frames)?;
+        put_name(out, 48, self.name.as_ref())
     }
 
     fn decode(bytes: &[u8]) -> Option<Self> {
@@ -366,6 +413,7 @@ impl Entry {
             os_adapter_luid: get_u64(bytes, 24)?,
             render_luid: get_u64(bytes, 32)?,
             frames: get_u64(bytes, 40)?,
+            name: get_name(bytes, 48).ok()?,
         })
     }
 }
@@ -429,7 +477,12 @@ mod tests {
             lifetime,
             restore,
             slot,
+            name: None,
         }
+    }
+
+    fn name(text: &str) -> Option<Name> {
+        Some(Name::new(text).expect("a name"))
     }
 
     #[test]
@@ -439,6 +492,14 @@ mod tests {
             plug(Lifetime::Bound, false, None),
             plug(Lifetime::Kept, false, Some(0)),
             plug(Lifetime::Kept, true, Some(15)),
+            Plug {
+                name: name("Living room"),
+                ..plug(Lifetime::Kept, true, Some(3))
+            },
+            Plug {
+                name: name("Thirteen char"),
+                ..plug(Lifetime::Bound, false, None)
+            },
         ] {
             assert_eq!(asked.encode(&mut buf), Ok(Plug::LEN));
             assert_eq!(Plug::decode(&buf), Ok(asked));
@@ -496,6 +557,44 @@ mod tests {
     }
 
     #[test]
+    fn a_name_field_holds_a_name_and_zeros_alone() {
+        let mut buf = [0u8; Plug::LEN];
+        Plug {
+            name: name("Desk"),
+            ..plug(Lifetime::Kept, true, Some(3))
+        }
+        .encode(&mut buf)
+        .expect("room");
+        assert_eq!(&buf[28..32], b"Desk");
+        assert!(buf[32..44].iter().all(|&b| b == 0), "zeros after it");
+        let good = buf;
+        for (offset, byte, why) in [
+            (35, b'x', "a byte after the zeros"),
+            (28, b' ', "a space first"),
+            (29, 0x01, "a control character"),
+            (30, 0xc3, "no ASCII"),
+        ] {
+            buf = good;
+            buf[offset] = byte;
+            assert_eq!(Plug::decode(&buf), Err(Refused::Range), "{why}");
+        }
+        buf = good;
+        buf[28..44].fill(b'a');
+        assert_eq!(Plug::decode(&buf), Err(Refused::Range), "sixteen letters");
+        buf[28..42].fill(b'a');
+        buf[42..44].fill(0);
+        assert_eq!(Plug::decode(&buf), Err(Refused::Range), "fourteen letters");
+        buf[41] = 0;
+        assert_eq!(
+            Plug::decode(&buf).map(|p| p.name),
+            Ok(name("aaaaaaaaaaaaa")),
+            "thirteen"
+        );
+        buf[28..44].fill(0);
+        assert_eq!(Plug::decode(&buf).map(|p| p.name), Ok(None), "no name");
+    }
+
+    #[test]
     fn a_request_of_another_length_is_refused_not_read_in_part() {
         let mut buf = [0u8; Plug::LEN + 4];
         plug(Lifetime::Bound, false, None)
@@ -505,8 +604,15 @@ mod tests {
         buf[0] = 16;
         assert_eq!(Plug::decode(&buf), Err(Refused::Length), "a shorter plug");
         assert_eq!(Plug::decode(&buf[..10]), Err(Refused::Length));
-        let short = [28u8, 0, 0, 0, 0, 0];
+        let short = [44u8, 0, 0, 0, 0, 0];
         assert_eq!(Plug::decode(&short), Err(Refused::Short));
+        let mut older = [0u8; 28];
+        older[0] = 28;
+        assert_eq!(
+            Plug::decode(&older),
+            Err(Refused::Length),
+            "version 1's plug"
+        );
         assert_eq!(Plug::decode(&[]), Err(Refused::Short));
     }
 
@@ -522,9 +628,22 @@ mod tests {
         let replug = Replug {
             slot: 15,
             mode: Mode::new(3000, 2000, 120),
+            name: None,
         };
         assert_eq!(replug.encode(&mut buf), Ok(Replug::LEN));
         assert_eq!(Replug::decode(&buf), Ok(replug));
+        let renamed = Replug {
+            name: name("Booth"),
+            ..replug
+        };
+        renamed.encode(&mut buf).expect("room");
+        assert_eq!(Replug::decode(&buf), Ok(renamed));
+        buf[20] = b' ';
+        assert_eq!(
+            Replug::decode(&buf),
+            Err(Refused::Range),
+            "no name a monitor shows"
+        );
         Replug { slot: 16, ..replug }
             .encode(&mut buf)
             .expect("room");
@@ -572,6 +691,12 @@ mod tests {
             os_adapter_luid: 0x0000_0001_1a2b_3c4d,
             render_luid: 0xdead_beef,
             frames: 1 << 40,
+            name: name("Stream"),
+        };
+        list.entries[9] = Entry {
+            slot: 9,
+            flags: Entry::IN_USE | Entry::OWNED,
+            ..Entry::default()
         };
         let mut big = [0u8; List::LEN];
         assert_eq!(list.encode(&mut big), Ok(List::LEN));

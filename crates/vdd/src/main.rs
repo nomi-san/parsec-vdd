@@ -31,11 +31,17 @@ mod cli {
 
     const HELP: &str = "\
 vdd [--driver parsec|idd] command [args...]
-    -a|add           - Add a virtual display; on Parsec VDD, only while the service runs
+    -a|add [NAME]    - Add a virtual display; on Parsec VDD, only while the service runs;
+                        on parsec-idd, showing NAME if given (see name)
     -r|remove        - Remove the last added virtual display
             X        - Remove the virtual display at index X (number)
             all      - Remove all the added virtual displays
     -l|list          - Show all the added virtual displays and specs
+    -n|name X NAME   - Give the virtual display at index X a name, which its monitor
+                        shows every program: up to 13 characters of plain text.
+                        parsec-idd only; Windows takes it for a new monitor, so its
+                        scale starts afresh
+            X        - Give it back its own name
     -s|set  X WxH    - Set resolution for a virtual display
                         where X is index number, WxH is size, e.g 1920x1080
             X @R     - Set only the refresh rate R, e.g @60, @120 (hz)
@@ -70,9 +76,10 @@ vdd [--driver parsec|idd] command [args...]
                     println!("{HELP}");
                     Ok(0)
                 }
-                Some("-a" | "add") => add(driver),
+                Some("-a" | "add") => add(driver, &args),
                 Some("-r" | "remove") => remove(driver, &args),
                 Some("-l" | "list") => list(driver),
+                Some("-n" | "name") => name(driver, &args),
                 Some("-s" | "set") => set(driver, &args),
                 Some("-c" | "custom") => custom(driver, &args),
                 Some("-g" | "gpu") => set_gpu(driver, &args),
@@ -146,28 +153,61 @@ vdd [--driver parsec|idd] command [args...]
         error.to_string()
     }
 
-    fn add(flag: Option<DriverKind>) -> Result<i32, String> {
+    /// The words after the command's first `skip`, as one name: none when
+    /// there are none.
+    fn words(args: &[String], skip: usize) -> Option<String> {
+        let text = args.get(skip..).unwrap_or_default().join(" ");
+        let text = text.trim();
+        (!text.is_empty()).then(|| text.to_string())
+    }
+
+    fn add(flag: Option<DriverKind>, args: &[String]) -> Result<i32, String> {
+        let name = words(args, 1);
         let driver = chosen_for_add(flag);
         // Our own driver's controller sees to copies itself.
         let before = (driver.kind() == DriverKind::Parsec)
             .then(topology::before_add)
             .flatten();
-        let index = driver.add().map_err(|error| match (driver.kind(), error) {
-            // What to do about it, which the app says with a button.
-            (DriverKind::Parsec, Error::NoKeeper) => format!(
-                "{}. Install it with 'vdd service install' as administrator.",
-                Error::NoKeeper
-            ),
-            (DriverKind::Idd, Error::NotInstalled) => {
-                "parsec-idd is not installed: run 'vdd driver install' as administrator.".into()
-            }
-            (_, error) => text(error),
-        })?;
+        let index = driver
+            .add(name.as_deref())
+            .map_err(|error| match (driver.kind(), error) {
+                // What to do about it, which the app says with a button.
+                (DriverKind::Parsec, Error::NoKeeper) => format!(
+                    "{}. Install it with 'vdd service install' as administrator.",
+                    Error::NoKeeper
+                ),
+                (DriverKind::Idd, Error::NotInstalled) => {
+                    "parsec-idd is not installed: run 'vdd driver install' as administrator.".into()
+                }
+                (_, error) => text(error),
+            })?;
         println!("Added a virtual display with index {index}.");
         if let Some(Err(error)) = before.map(topology::Before::extend_copies) {
             println!("Warning: could not extend the desktop ({error}).");
         }
         Ok(index as i32)
+    }
+
+    /// Our own driver's unless `--driver` says otherwise: only its displays
+    /// take a name.
+    fn name(flag: Option<DriverKind>, args: &[String]) -> Result<i32, String> {
+        let arg = args.get(1).ok_or("Missing display index.")?;
+        let index = arg
+            .parse::<u32>()
+            .map_err(|_| format!("Invalid display index '{arg}'."))?;
+        let name = words(args, 2);
+        let driver = driver(flag.unwrap_or(DriverKind::Idd));
+        let displays = driver.displays().map_err(text)?;
+        let display = displays
+            .iter()
+            .find(|display| display.index == index)
+            .ok_or_else(|| text(Error::NotFound(index)))?;
+        driver.rename(display, name.as_deref()).map_err(text)?;
+        match name {
+            Some(name) => println!("The display at index {index} shows '{name}'."),
+            None => println!("The display at index {index} shows its own name again."),
+        }
+        Ok(0)
     }
 
     fn remove(flag: Option<DriverKind>, args: &[String]) -> Result<i32, String> {
@@ -245,6 +285,9 @@ vdd [--driver parsec|idd] command [args...]
                 println!("  - Device: {}", display.device_name);
                 println!("  - Number: {}", display.number);
                 println!("  - Name: {}", display.monitor_id);
+                if let Some(name) = &display.monitor_name {
+                    println!("  - Monitor name: {name}");
+                }
                 match display.mode {
                     Some(mode) if display.active => println!("  - Mode: {mode}"),
                     _ => println!("  - Mode: (not on this desktop)"),

@@ -3,8 +3,8 @@
 //! Its monitors need no pings: the ones added here are kept, owned by no
 //! handle, and live until removed or until the driver stops; with the shared
 //! setting `restore = on`, the default, they come back when it starts again,
-//! as when Windows does. The GPU is a line in the driver's settings file,
-//! which the driver reads again at once.
+//! as when Windows does, with the names they were given. The GPU is a line in
+//! the driver's settings file, which the driver reads again at once.
 
 #![cfg(windows)]
 
@@ -15,7 +15,7 @@ mod file;
 
 use controller::{Controller, Error as Refusal, Monitor};
 use parsec_idd_proto::control::Lifetime;
-use parsec_idd_proto::edid::Edid;
+use parsec_idd_proto::edid::{Edid, Name};
 use parsec_idd_proto::modes::Mode as DriverMode;
 use parsec_idd_proto::settings::{Gpu as FileGpu, GpuChoice};
 use parsec_idd_proto::{MAX_MONITORS, MONITOR_ID};
@@ -39,6 +39,9 @@ pub const ADD_MODE: Mode = Mode {
 
 /// How many custom modes the driver's settings file takes.
 pub const MAX_CUSTOM_MODES: usize = parsec_idd_proto::modes::MAX_CUSTOM;
+
+/// The longest name a display shows: its EDID's field.
+pub const MAX_NAME: usize = parsec_idd_proto::edid::MAX_NAME;
 
 /// The settings a person changes on the driver's settings page.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -101,6 +104,23 @@ pub fn settings() -> Result<Settings, Error> {
 /// Whether a display of this driver may be `mode`.
 pub fn valid_mode(mode: Mode) -> bool {
     DriverMode::new(mode.width, mode.height, mode.hz).is_valid()
+}
+
+/// Whether `text` is a name a display may show: one to [`MAX_NAME`]
+/// printable ASCII characters, neither the first nor the last a space.
+pub fn valid_name(text: &str) -> bool {
+    Name::new(text).is_some()
+}
+
+/// The name `text` is, or why it is none.
+fn parse_name(text: &str) -> Result<Name, Error> {
+    Name::new(text).ok_or_else(|| {
+        Error::Failed(format!(
+            "'{text}' is no name a display may show: 1 to {MAX_NAME} characters of plain \
+             text (ASCII letters, digits, spaces and symbols), not starting or ending \
+             with a space."
+        ))
+    })
 }
 
 /// Whether `bytes` are an EDID the driver takes: one block or two, each
@@ -210,7 +230,7 @@ impl Bound {
         let mut controller = open()?;
         let mode = DriverMode::new(ADD_MODE.width, ADD_MODE.height, ADD_MODE.hz);
         let monitor = controller
-            .plug(mode, Lifetime::Bound, false, None)
+            .plug(mode, Lifetime::Bound, false, None, None)
             .map_err(refused)?;
         Ok(Self {
             controller,
@@ -274,20 +294,31 @@ impl Driver for Idd {
                     mode: shown.and_then(|d| d.mode).or(Some(mode_of(monitor))),
                     orientation: shown.map(|d| d.orientation).unwrap_or_default(),
                     restore: Some(monitor.restore),
+                    monitor_name: monitor.monitor_name.map(|name| name.to_string()),
                 }
             })
             .collect())
     }
 
     /// Kept, and back when Windows starts while the shared settings say
-    /// `restore = on`, as by default.
-    fn add(&self) -> Result<u32, Error> {
+    /// `restore = on`, as by default, with its name.
+    fn add(&self, name: Option<&str>) -> Result<u32, Error> {
+        let name = name.map(parse_name).transpose()?;
         let mode = DriverMode::new(ADD_MODE.width, ADD_MODE.height, ADD_MODE.hz);
         let restore = vdd_core::settings::Settings::load().restore;
         let monitor = open()?
-            .plug(mode, Lifetime::Kept, restore, None)
+            .plug(mode, Lifetime::Kept, restore, None, name)
             .map_err(refused)?;
         Ok(u32::from(monitor.slot))
+    }
+
+    /// Plugged again with an EDID showing the name, so Windows takes it for
+    /// another monitor: its place, turn and primary are put back, its scale
+    /// starts afresh.
+    fn rename(&self, display: &VirtualDisplay, name: Option<&str>) -> Result<(), Error> {
+        let slot = u8::try_from(display.index).map_err(|_| Error::NotFound(display.index))?;
+        let name = name.map(parse_name).transpose()?;
+        open()?.rename(slot, name).map(drop).map_err(refused)
     }
 
     fn remove(&self, index: u32) -> Result<(), Error> {
@@ -398,6 +429,9 @@ fn refused(refusal: Refusal) -> Error {
             format!("The display at slot {slot} is plugged, but Windows has not finished.")
         }
         Refusal::File => "The driver's settings file could not be read or written.".into(),
+        Refusal::NoNameField => {
+            "The EDID the driver shows has no field for a name: set another EDID, or none.".into()
+        }
         Refusal::Io(code) => format!("The driver answered error {code}."),
     };
     Error::Failed(text)

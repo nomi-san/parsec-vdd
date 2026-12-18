@@ -39,6 +39,12 @@ impl DriverKind {
         }
     }
 
+    /// Whether its displays can be given a name, which their monitors show
+    /// every program: our own driver's only, as Parsec VDD's EDID is its own.
+    pub fn names_displays(self) -> bool {
+        self == Self::Idd
+    }
+
     /// The driver a new display goes on: the one a person chose, else our own,
     /// unless it isn't installed and Parsec VDD can take the display.
     pub fn for_new(chosen: Option<Self>, ours_installed: bool, parsec_takes: bool) -> Self {
@@ -110,6 +116,10 @@ pub struct VirtualDisplay {
     /// none where the driver doesn't, as Parsec VDD, whose displays the
     /// service brings back.
     pub restore: Option<bool>,
+    /// The name its monitor shows every program, from its EDID: the one it
+    /// was given, else the EDID's own. None where the driver doesn't say, as
+    /// Parsec VDD, or the EDID carries no name.
+    pub monitor_name: Option<String>,
 }
 
 /// A GPU to render a driver's displays on.
@@ -148,6 +158,8 @@ pub enum Error {
     NotFound(u32),
     /// The system refused the mode.
     ModeRefused,
+    /// The driver's displays can't be given a name.
+    Unnamed,
     /// Anything else, as a person reads it.
     Failed(String),
 }
@@ -167,6 +179,7 @@ impl fmt::Display for Error {
             }
             Self::NotFound(index) => write!(f, "Display index {index} is not found."),
             Self::ModeRefused => f.write_str("The display mode is not supported."),
+            Self::Unnamed => f.write_str("This driver's displays can't be given a name."),
             Self::Failed(text) => f.write_str(text),
         }
     }
@@ -192,12 +205,18 @@ pub trait Driver {
     /// Its displays, in the order they were numbered.
     fn displays(&self) -> Result<Vec<VirtualDisplay>, Error>;
 
-    /// Add a display; answers its index.
-    fn add(&self) -> Result<u32, Error>;
+    /// Add a display, showing `name` where one is given ([`Self::rename`]);
+    /// answers its index.
+    fn add(&self, name: Option<&str>) -> Result<u32, Error>;
 
     fn remove(&self, index: u32) -> Result<(), Error>;
 
     fn set_mode(&self, display: &VirtualDisplay, change: ModeChange) -> Result<(), Error>;
+
+    /// Give a display a name its monitor shows every program, or its own
+    /// again with none: [`Error::Unnamed`] where the driver can't
+    /// ([`DriverKind::names_displays`]).
+    fn rename(&self, display: &VirtualDisplay, name: Option<&str>) -> Result<(), Error>;
 
     /// One line on the GPU the driver itself saves, for `vdd gpu`.
     fn saved_gpu(&self) -> String;

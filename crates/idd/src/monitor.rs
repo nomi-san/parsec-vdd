@@ -22,7 +22,7 @@ use std::thread::ThreadId;
 
 use log::{info, warn};
 use parsec_idd_proto::control::{Entry, Lifetime, List, Plug, Plugged};
-use parsec_idd_proto::edid::Edid;
+use parsec_idd_proto::edid::{Edid, Name};
 use parsec_idd_proto::modes::{Mode, ModeList};
 use parsec_idd_proto::settings::{GpuChoice, Settings};
 use parsec_idd_proto::{DEVICE, MAX_MONITORS, PROVIDER, container_id};
@@ -36,10 +36,10 @@ use crate::ffi::{
     IDDCX_FEATURE_IMPLEMENTATION_NONE, IDDCX_MONITOR__, IDDCX_MONITOR_DESCRIPTION,
     IDDCX_MONITOR_DESCRIPTION_TYPE_EDID, IDDCX_MONITOR_INFO, IDDCX_TRANSMISSION_TYPE_WIRED_OTHER,
     LUID, NTSTATUS, STATUS_ACCESS_DENIED, STATUS_DEVICE_BUSY, STATUS_INSUFFICIENT_RESOURCES,
-    STATUS_INVALID_DEVICE_STATE, STATUS_INVALID_PARAMETER, STATUS_SUCCESS, WDFDEVICE__,
-    WDFFILEOBJECT__, idd_adapter_init_async, idd_adapter_set_render_adapter, idd_monitor_arrival,
-    idd_monitor_create, idd_monitor_departure, nt_success, object_attributes, size_of,
-    wdf_object_delete,
+    STATUS_INVALID_DEVICE_STATE, STATUS_INVALID_PARAMETER, STATUS_NOT_SUPPORTED, STATUS_SUCCESS,
+    WDFDEVICE__, WDFFILEOBJECT__, idd_adapter_init_async, idd_adapter_set_render_adapter,
+    idd_monitor_arrival, idd_monitor_create, idd_monitor_departure, nt_success, object_attributes,
+    size_of, wdf_object_delete,
 };
 use crate::file;
 use crate::swapchain::Worker;
@@ -109,6 +109,11 @@ struct Slot {
     orphaned: bool,
     modes: Option<ModeList>,
     committed: Option<Mode>,
+    /// Its EDID as plugged, before any name: what a name is put into, and
+    /// what shows the EDID's own name.
+    base: Edid,
+    /// The name it was given, which its EDID shows; the EDID's own when none.
+    name: Option<Name>,
     os_target_id: u32,
     os_adapter_luid: u64,
     stats: Arc<Stats>,
@@ -131,6 +136,8 @@ impl Slot {
             orphaned: false,
             modes: None,
             committed: None,
+            base: Edid::own(),
+            name: None,
             os_target_id: 0,
             os_adapter_luid: 0,
             stats: Arc::default(),
@@ -345,12 +352,13 @@ fn read_settings() -> Settings {
         return settings;
     }
     info!(
-        "settings read, gpu={} modes={} restore={} edid={} skipped={skipped}",
+        "settings read, gpu={} modes={} restore={} names={} edid={} skipped={skipped}",
         settings
             .gpu
             .map_or_else(|| "auto".to_string(), |choice| choice.to_string()),
         settings.modes().len(),
         settings.restore.iter().filter(|m| m.is_some()).count(),
+        settings.names.iter().filter(|n| n.is_some()).count(),
         if settings.edid.is_some() {
             "dumped"
         } else {
@@ -410,8 +418,18 @@ fn restore(settings: &Settings) {
             lifetime: Lifetime::Kept,
             restore: true,
             slot: Some(slot),
+            name: settings.names.get(usize::from(slot)).copied().flatten(),
         };
-        if let Err(status) = plug_monitor(Handle::NONE, plug) {
+        let plugged = plug_monitor(Handle::NONE, plug).or_else(|status| {
+            // A name the EDID can't carry -- one dumped since -- brings the
+            // monitor back without it rather than not at all.
+            if status != STATUS_NOT_SUPPORTED || plug.name.is_none() {
+                return Err(status);
+            }
+            warn!("a kept monitor's name doesn't fit the EDID, restored without it, slot={slot}");
+            plug_monitor(Handle::NONE, Plug { name: None, ..plug })
+        });
+        if let Err(status) = plugged {
             warn!(
                 "a kept monitor not restored, slot={slot} status={:#x}",
                 status_word(status)
@@ -438,6 +456,21 @@ pub(crate) fn reload() -> NTSTATUS {
 
 pub(crate) fn status_word(status: i32) -> u32 {
     u32::from_ne_bytes(status.to_ne_bytes())
+}
+
+/// A slot's EDID showing `name`, or its own name where none is given; `None`
+/// where the EDID has no descriptor to carry one.
+fn showing(base: Edid, name: Option<&Name>) -> Option<Edid> {
+    match name {
+        Some(name) => base.named(name),
+        None => Some(base),
+    }
+}
+
+/// A given name, as a log line ends a plug's words with it.
+fn named_in_log(name: Option<&Name>) -> String {
+    name.map(|name| format!(" name='{name}'"))
+        .unwrap_or_default()
 }
 
 fn release_slot(index: usize) {
@@ -478,9 +511,12 @@ fn plug_monitor(owner: Handle<WDFFILEOBJECT__>, plug: Plug) -> Result<Plugged, N
                 .ok_or(STATUS_INSUFFICIENT_RESOURCES)?,
         };
         let modes = ModeList::for_plug(plug.mode, state.settings.modes());
-        let edid = state.settings.edid.unwrap_or_default();
         let slot = u8::try_from(index).map_err(|_| STATUS_INSUFFICIENT_RESOURCES)?;
-        set_edid(&state, index, edid.for_slot(slot));
+        let base = state.settings.edid.unwrap_or_default().for_slot(slot);
+        // A name the EDID has no descriptor for is refused, the slot as free
+        // as it was.
+        let edid = showing(base, plug.name.as_ref()).ok_or(STATUS_NOT_SUPPORTED)?;
+        set_edid(&state, index, edid);
         let entry = state
             .slots
             .get_mut(index)
@@ -491,6 +527,8 @@ fn plug_monitor(owner: Handle<WDFFILEOBJECT__>, plug: Plug) -> Result<Plugged, N
             kept: plug.lifetime == Lifetime::Kept,
             restore: plug.restore,
             modes: Some(modes),
+            base,
+            name: plug.name,
             ..Slot::free()
         };
         (state.adapter, index)
@@ -508,8 +546,9 @@ fn plug_monitor(owner: Handle<WDFFILEOBJECT__>, plug: Plug) -> Result<Plugged, N
         return Err(STATUS_INVALID_DEVICE_STATE);
     }
     info!(
-        "plugged, slot={index} mode={} {} target={target} adapter={luid:#018x}",
+        "plugged, slot={index} mode={}{} {} target={target} adapter={luid:#018x}",
         plug.mode,
+        named_in_log(plug.name.as_ref()),
         if plug.lifetime == Lifetime::Kept {
             if plug.restore {
                 "kept, restored"
@@ -631,14 +670,16 @@ pub(crate) fn unplug(asker: Handle<WDFFILEOBJECT__>, index: usize) -> Result<(),
     Ok(())
 }
 
-/// Plug a monitor again with a mode its list lacks, first and preferred: the
-/// same slot, the same identity, the slot held throughout.
+/// Plug a monitor again at its slot, held throughout: with a mode its list
+/// lacks, first and preferred, the same identity; or showing another name,
+/// another monitor to the system.
 pub(crate) fn replug(
     asker: Handle<WDFFILEOBJECT__>,
     index: usize,
     mode: Mode,
+    name: Option<Name>,
 ) -> Result<Plugged, NTSTATUS> {
-    let (adapter, monitor) = {
+    let (adapter, monitor, edid) = {
         let mut state = lock();
         let slot = state.slots.get_mut(index).ok_or(STATUS_INVALID_PARAMETER)?;
         match slot.phase {
@@ -649,9 +690,11 @@ pub(crate) fn replug(
         if !slot.answers_to(asker) {
             return Err(STATUS_ACCESS_DENIED);
         }
+        // Refused before it departs, where the EDID can't carry the name.
+        let edid = showing(slot.base, name.as_ref()).ok_or(STATUS_NOT_SUPPORTED)?;
         slot.phase = Phase::Replugging;
         let monitor = slot.monitor;
-        (state.adapter, monitor)
+        (state.adapter, monitor, edid)
     };
     leave(index, monitor);
     {
@@ -662,7 +705,11 @@ pub(crate) fn replug(
             slot.modes = Some(list);
             slot.committed = None;
             slot.leaving = false;
+            slot.name = name;
         }
+        // No monitor now, so its EDID may change: the same bytes for the
+        // same name.
+        set_edid(&state, index, edid);
     }
     let (monitor, target, luid) = match arrive(adapter, index) {
         Ok(arrived) => arrived,
@@ -676,7 +723,10 @@ pub(crate) fn replug(
         depart(index, monitor);
         return Err(STATUS_INVALID_DEVICE_STATE);
     }
-    info!("replugged, slot={index} mode={mode} target={target}");
+    info!(
+        "replugged, slot={index} mode={mode}{} target={target}",
+        named_in_log(name.as_ref())
+    );
     Ok(Plugged {
         slot: u32::try_from(index).unwrap_or(u32::MAX),
         os_target_id: target,
@@ -776,6 +826,7 @@ pub(crate) fn list(asker: Handle<WDFFILEOBJECT__>) -> List {
         entry.os_adapter_luid = slot.os_adapter_luid;
         entry.render_luid = slot.stats.render_luid.load(Ordering::Relaxed);
         entry.frames = slot.stats.frames.load(Ordering::Relaxed);
+        entry.name = slot.name;
     }
     list
 }

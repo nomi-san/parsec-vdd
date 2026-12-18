@@ -745,7 +745,7 @@ impl App {
         let before = (kind == DriverKind::Parsec)
             .then(topology::before_add)
             .flatten();
-        match driver.add() {
+        match driver.add(None) {
             Ok(index) => {
                 info!("Added {} display {index}", driver.kind().name());
                 self.extending =

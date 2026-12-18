@@ -1,6 +1,6 @@
 //! The system's display configuration, as it concerns one of the driver's
 //! monitors: whether it is shown, where and at what mode, making it active,
-//! and setting its mode.
+//! setting its mode, and putting an arrangement back.
 //!
 //! **A monitor is found by its adapter and target**, the pair the driver's
 //! plug answers with, never by its `\\.\DISPLAYn` name, which the system
@@ -11,13 +11,14 @@ use vdd_core::gpu::is_indirect;
 use windows_sys::Win32::Devices::Display::{
     DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
     DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
-    DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_VIRTUAL,
+    DISPLAYCONFIG_MODE_INFO_TYPE_TARGET, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_VIRTUAL,
     DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_WIRED, DISPLAYCONFIG_PATH_INFO,
-    DISPLAYCONFIG_ROTATION_IDENTITY, DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_SOURCE_MODE,
-    DISPLAYCONFIG_TARGET_DEVICE_NAME, DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY,
-    DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ALL_PATHS, QDC_ONLY_ACTIVE_PATHS,
-    QUERY_DISPLAY_CONFIG_FLAGS, QueryDisplayConfig, SDC_ALLOW_CHANGES, SDC_APPLY,
-    SDC_SAVE_TO_DATABASE, SDC_USE_SUPPLIED_DISPLAY_CONFIG, SetDisplayConfig,
+    DISPLAYCONFIG_ROTATION, DISPLAYCONFIG_ROTATION_IDENTITY, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
+    DISPLAYCONFIG_SOURCE_MODE, DISPLAYCONFIG_TARGET_DEVICE_NAME,
+    DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY, DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes,
+    QDC_ALL_PATHS, QDC_ONLY_ACTIVE_PATHS, QUERY_DISPLAY_CONFIG_FLAGS, QueryDisplayConfig,
+    SDC_ALLOW_CHANGES, SDC_APPLY, SDC_SAVE_TO_DATABASE, SDC_USE_SUPPLIED_DISPLAY_CONFIG,
+    SetDisplayConfig,
 };
 use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, LUID};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -157,6 +158,29 @@ pub(crate) fn shown(adapter: u64, target: u32) -> Option<Shown> {
     })
 }
 
+/// Where a monitor sits on the desktop: its top left, which says too whether
+/// it is the primary display (the one at the origin), and its turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Place {
+    pub(crate) x: i32,
+    pub(crate) y: i32,
+    pub(crate) rotation: DISPLAYCONFIG_ROTATION,
+}
+
+fn place_in(config: &Config, adapter: u64, target: u32) -> Option<Place> {
+    let (path, source, _) = showing(config, adapter, target)?;
+    Some(Place {
+        x: source.position.x,
+        y: source.position.y,
+        rotation: path.targetInfo.rotation,
+    })
+}
+
+/// Where the monitor at `adapter`'s `target` sits now, when shown.
+pub(crate) fn place(adapter: u64, target: u32) -> Option<Place> {
+    place_in(&query(QDC_ONLY_ACTIVE_PATHS)?, adapter, target)
+}
+
 /// An active path, as the save decision reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Lit {
@@ -209,6 +233,62 @@ pub(crate) struct Layout(Config);
 /// The layout now; none where this session can't see the desktop.
 pub(crate) fn layout() -> Option<Layout> {
     query(QDC_ONLY_ACTIVE_PATHS).map(Layout)
+}
+
+impl Layout {
+    /// Where the monitor at `adapter`'s `target` sat in this layout; none
+    /// where it wasn't shown.
+    pub(crate) fn place(&self, adapter: u64, target: u32) -> Option<Place> {
+        place_in(&self.0, adapter, target)
+    }
+}
+
+/// Apply `before` again, the monitor at `adapter`'s target `from` now at its
+/// target `to`: every display back at its place, mode and turn, the primary
+/// one with them. Saved to the system's store only when asked.
+pub(crate) fn arrange(
+    before: &Layout,
+    adapter: u64,
+    from: u32,
+    to: u32,
+    save: bool,
+) -> Result<(), u32> {
+    let Config {
+        mut paths,
+        mut modes,
+    } = before.0.clone();
+    for path in &mut paths {
+        if targets(path, adapter, from) {
+            path.targetInfo.id = to;
+        }
+    }
+    for mode in &mut modes {
+        if mode.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_TARGET
+            && value(mode.adapterId) == adapter
+            && mode.id == from
+        {
+            mode.id = to;
+        }
+    }
+    let mut flags = SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES;
+    if save {
+        flags |= SDC_SAVE_TO_DATABASE;
+    }
+    // SAFETY: the paths and modes of one query, a target's number changed
+    // in both alike.
+    let status = unsafe {
+        SetDisplayConfig(
+            u32::try_from(paths.len()).unwrap_or(0),
+            paths.as_ptr(),
+            u32::try_from(modes.len()).unwrap_or(0),
+            modes.as_ptr(),
+            flags,
+        )
+    };
+    if status != 0 {
+        return Err(u32::try_from(status).unwrap_or(1));
+    }
+    Ok(())
 }
 
 /// Whether the monitor at `adapter`'s `target` is lit as a copy of another,

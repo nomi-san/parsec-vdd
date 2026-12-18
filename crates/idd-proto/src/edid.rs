@@ -1,17 +1,21 @@
 //! A monitor's EDID: one block per slot.
 //!
-//! **Nothing in it changes but the serial, which carries the slot.** The system
-//! knows a monitor by its EDID, so one that changed across a replug -- a new
-//! preferred timing for a new mode, say -- would be a new monitor and lose its
-//! arrangement; the modes travel in the lists the driver answers with instead.
-//! The serial is also how the driver finds a monitor's slot when the system
-//! asks for the modes of a description and names no monitor.
+//! **Nothing in it changes but the serial, which carries the slot, and the
+//! name a person gave the monitor.** The system knows a monitor by its EDID,
+//! so one that changed across a replug -- a new preferred timing for a new
+//! mode, say -- would be a new monitor and lose its arrangement; the modes
+//! travel in the lists the driver answers with instead. A new name is a new
+//! monitor too, which is the price of the name every program shows: the
+//! controller puts its arrangement back. The serial is also how the driver
+//! finds a monitor's slot when the system asks for the modes of a description
+//! and names no monitor.
 //!
 //! The block is the driver's own, or a real monitor's a person dumped and
 //! named in the settings file; either way its serial is patched per slot. A
 //! different block is a different monitor to the system, with nothing of the
 //! old one's arrangement.
 
+use core::fmt;
 use core::ops::Range;
 
 use crate::MAX_MONITORS;
@@ -37,7 +41,19 @@ const EXTENSIONS: usize = 126;
 /// The name a person sees: the text of the base block's second descriptor.
 const NAME_AT: Range<usize> = 77..90;
 /// The longest name: its descriptor's thirteen characters.
-const MAX_NAME: usize = NAME_AT.end - NAME_AT.start;
+pub const MAX_NAME: usize = NAME_AT.end - NAME_AT.start;
+
+/// Where the base block's four descriptors start, eighteen bytes each.
+const DESCRIPTORS: [usize; 4] = [54, 72, 90, 108];
+const DESCRIPTOR_LEN: usize = 18;
+/// A display descriptor starts with three zero bytes, then its tag; its text
+/// follows a zero after the tag.
+const TAG_AT: usize = 3;
+const TEXT_AT: usize = 5;
+/// The tag of the descriptor whose text is the monitor's name.
+const NAME_TAG: u8 = 0xfc;
+/// The tag of a descriptor left unused.
+const UNUSED_TAG: u8 = 0x10;
 
 /// The generated block, before its maker, product and name.
 const TEMPLATE: [u8; LEN] = [
@@ -99,6 +115,58 @@ fn name_valid(name: &[u8]) -> bool {
     (1..=MAX_NAME).contains(&name.len()) && name.iter().all(|c| (0x20..=0x7e).contains(c))
 }
 
+/// Write a name into its descriptor's field: a name shorter than the field
+/// ends with a line feed, the rest spaces.
+fn fill_name(field: &mut [u8], name: &[u8]) -> Option<()> {
+    field.fill(b' ');
+    field.get_mut(..name.len())?.copy_from_slice(name);
+    if let Some(end) = field.get_mut(name.len()) {
+        *end = b'\n';
+    }
+    Some(())
+}
+
+/// The name a monitor shows every program, as its EDID carries it: one to
+/// thirteen printable ASCII characters, neither the first nor the last a
+/// space -- the field pads with spaces, and the settings file ends a line
+/// with the name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Name {
+    text: [u8; MAX_NAME],
+    len: u8,
+}
+
+impl Name {
+    /// The name `text` is, or `None` where it is none.
+    pub fn new(text: &str) -> Option<Self> {
+        let bytes = text.as_bytes();
+        if !name_valid(bytes) || bytes.first() == Some(&b' ') || bytes.last() == Some(&b' ') {
+            return None;
+        }
+        let mut name = Self {
+            text: [0; MAX_NAME],
+            len: u8::try_from(bytes.len()).ok()?,
+        };
+        name.text.get_mut(..bytes.len())?.copy_from_slice(bytes);
+        Some(name)
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        self.text.get(..usize::from(self.len)).unwrap_or(&[])
+    }
+
+    pub fn as_str(&self) -> &str {
+        // Printable ASCII alone, which is text.
+        core::str::from_utf8(self.as_bytes()).unwrap_or("")
+    }
+}
+
+impl fmt::Display for Name {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// The three letters a block's maker packs, five bits each, or `None` where
 /// one is not a letter.
 pub fn maker(block: &[u8]) -> Option<[u8; 3]> {
@@ -129,12 +197,7 @@ pub fn generate(maker: &[u8], product: u16, name: &[u8]) -> Option<[u8; LEN]> {
     block
         .get_mut(PRODUCT_AT)?
         .copy_from_slice(&product.to_le_bytes());
-    let field = block.get_mut(NAME_AT)?;
-    field.fill(b' ');
-    field.get_mut(..name.len())?.copy_from_slice(name);
-    if let Some(end) = field.get_mut(name.len()) {
-        *end = b'\n';
-    }
+    fill_name(block.get_mut(NAME_AT)?, name)?;
     let checksum = 0u8.wrapping_sub(sum(block.get(..LEN - 1)?));
     *block.get_mut(LEN - 1)? = checksum;
     Some(block)
@@ -200,11 +263,64 @@ impl Edid {
         if let Some(field) = edid.bytes.get_mut(SERIAL) {
             field.copy_from_slice(&serial.to_le_bytes());
         }
-        let total = sum(edid.bytes.get(..LEN - 1).unwrap_or(&[]));
-        if let Some(checksum) = edid.bytes.get_mut(LEN - 1) {
+        edid.seal();
+        edid
+    }
+
+    /// This EDID for the monitor at a slot ([`Self::for_slot`]), showing
+    /// `name` where one is given ([`Self::named`]); `None` where it has no
+    /// descriptor to carry a name in.
+    pub fn for_monitor(&self, slot: u8, name: Option<&Name>) -> Option<Self> {
+        let edid = self.for_slot(slot);
+        match name {
+            Some(name) => edid.named(name),
+            None => Some(edid),
+        }
+    }
+
+    /// The name this EDID shows: its name descriptor's text up to its line
+    /// feed, the padding dropped; `None` where it has no such descriptor, or
+    /// its text is no [`Name`].
+    pub fn name(&self) -> Option<Name> {
+        let at = self.descriptor(NAME_TAG)?;
+        let text = self.bytes.get(at + TEXT_AT..at + DESCRIPTOR_LEN)?;
+        let end = text.iter().position(|&b| b == b'\n').unwrap_or(text.len());
+        let text = core::str::from_utf8(text.get(..end)?).ok()?;
+        Name::new(text.trim_end_matches([' ', '\0']))
+    }
+
+    /// This EDID showing `name`: the text of its name descriptor replaced,
+    /// or, where it has none, its first unused descriptor made one; the base
+    /// block's checksum follows, the extension is untouched. `None` where it
+    /// has neither descriptor.
+    pub fn named(&self, name: &Name) -> Option<Self> {
+        let at = self
+            .descriptor(NAME_TAG)
+            .or_else(|| self.descriptor(UNUSED_TAG))?;
+        let mut edid = *self;
+        let descriptor = edid.bytes.get_mut(at..at + DESCRIPTOR_LEN)?;
+        descriptor
+            .get_mut(..TEXT_AT)?
+            .copy_from_slice(&[0, 0, 0, NAME_TAG, 0]);
+        fill_name(descriptor.get_mut(TEXT_AT..)?, name.as_bytes())?;
+        edid.seal();
+        Some(edid)
+    }
+
+    /// Where the base block's first display descriptor with this tag starts.
+    fn descriptor(&self, tag: u8) -> Option<usize> {
+        DESCRIPTORS.into_iter().find(|&at| {
+            self.bytes.get(at..at + TAG_AT) == Some(&[0, 0, 0][..])
+                && self.bytes.get(at + TAG_AT) == Some(&tag)
+        })
+    }
+
+    /// Make the base block's checksum right again.
+    fn seal(&mut self) {
+        let total = sum(self.bytes.get(..LEN - 1).unwrap_or(&[]));
+        if let Some(checksum) = self.bytes.get_mut(LEN - 1) {
             *checksum = 0u8.wrapping_sub(total);
         }
-        edid
     }
 
     /// The slot a description of this EDID's names, or `None` for any other.
@@ -384,6 +500,119 @@ mod tests {
             None,
             "not the driver's own block's"
         );
+    }
+
+    #[test]
+    fn a_name_is_one_to_thirteen_printable_characters_not_edged_with_a_space() {
+        for text in ["A", "Living room", "Thirteen char", "~!@#$%^&*()_+", "a  b"] {
+            let name = Name::new(text).expect(text);
+            assert_eq!(name.as_str(), text);
+            assert_eq!(name.as_bytes(), text.as_bytes());
+        }
+        for text in [
+            "",
+            "Fourteen chars",
+            " lead",
+            "trail ",
+            " ",
+            "tab\there",
+            "line\nfeed",
+            "caf\u{e9}",
+        ] {
+            assert!(Name::new(text).is_none(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_replaces_the_name_descriptors_text_alone() {
+        let own = Edid::own().for_slot(2);
+        assert_eq!(own.name().as_ref().map(Name::as_str), Some(NAME));
+        let name = Name::new("Sunshine").expect("a name");
+        let named = own.named(&name).expect("room for it");
+        assert!(valid(named.as_slice()));
+        assert_eq!(named.name(), Some(name));
+        assert_eq!(name_of(named.as_slice()), b"Sunshine\n    ");
+        for (i, (a, b)) in own.as_slice().iter().zip(named.as_slice()).enumerate() {
+            if !NAME_AT.contains(&i) && i != LEN - 1 {
+                assert_eq!(a, b, "byte {i}");
+            }
+        }
+        assert_eq!(
+            Edid::own().slot_of(named.as_slice()),
+            Some(2),
+            "its slot still found"
+        );
+        // Named its own name again: the same block, the same monitor to the
+        // system.
+        let back = named
+            .named(&Name::new(NAME).expect("the own name"))
+            .expect("room");
+        assert_eq!(back, own);
+    }
+
+    #[test]
+    fn a_monitors_block_is_its_slots_named_where_a_name_is_given() {
+        let name = Name::new("Desk").expect("a name");
+        let plain = Edid::own().for_monitor(4, None).expect("a block");
+        assert_eq!(plain, Edid::own().for_slot(4));
+        let named = Edid::own().for_monitor(4, Some(&name)).expect("a block");
+        assert_eq!(named.name(), Some(name));
+        assert_eq!(Edid::own().slot_of(named.as_slice()), Some(4));
+    }
+
+    #[test]
+    fn a_block_without_a_name_takes_its_first_unused_descriptor() {
+        // The driver's own block with its name descriptor unused: three are.
+        let mut bytes = *Edid::own()
+            .as_slice()
+            .first_chunk::<LEN>()
+            .expect("a block");
+        bytes[72 + TAG_AT] = UNUSED_TAG;
+        bytes[LEN - 1] = 0u8.wrapping_sub(sum(&bytes[..LEN - 1]));
+        let nameless = Edid::parse(&bytes).expect("valid");
+        assert_eq!(nameless.name(), None);
+        let name = Name::new("Spare").expect("a name");
+        let named = nameless.named(&name).expect("an unused descriptor");
+        assert!(valid(named.as_slice()));
+        assert_eq!(named.name(), Some(name));
+        assert_eq!(
+            named.as_slice()[72 + TAG_AT],
+            NAME_TAG,
+            "the first unused one"
+        );
+        assert_eq!(named.as_slice()[90 + TAG_AT], UNUSED_TAG, "the rest left");
+        // None unused and no name: nowhere to put one.
+        for at in [72, 90, 108] {
+            bytes[at + TAG_AT] = 0xfe;
+        }
+        bytes[LEN - 1] = 0u8.wrapping_sub(sum(&bytes[..LEN - 1]));
+        let full = Edid::parse(&bytes).expect("valid");
+        assert_eq!(full.named(&name), None);
+        assert_eq!(full.for_monitor(0, Some(&name)), None);
+        assert!(full.for_monitor(0, None).is_some());
+    }
+
+    #[test]
+    fn a_dumped_edids_name_is_read_and_replaced_its_extension_kept() {
+        let bytes = dumped();
+        let edid = Edid::parse(&bytes).expect("valid");
+        assert_eq!(edid.name().as_ref().map(Name::as_str), Some("Dell"));
+        let name = Name::new("Booth").expect("a name");
+        let named = edid.for_monitor(1, Some(&name)).expect("a block");
+        assert!(valid(named.as_slice()), "both checksums");
+        assert_eq!(named.name(), Some(name));
+        assert_eq!(
+            &named.as_slice()[LEN..],
+            &bytes[LEN..],
+            "the extension untouched"
+        );
+        assert_eq!(edid.slot_of(named.as_slice()), Some(1));
+        // A name padded with zeros, as some monitors write it.
+        let mut zeros = bytes;
+        zeros[72 + TEXT_AT + 4..72 + DESCRIPTOR_LEN].fill(0);
+        zeros[LEN - 1] = 0u8.wrapping_sub(sum(&zeros[..LEN - 1]));
+        let zeros = Edid::parse(&zeros).expect("valid");
+        assert_eq!(zeros.name().as_ref().map(Name::as_str), Some("Dell"));
     }
 
     #[test]

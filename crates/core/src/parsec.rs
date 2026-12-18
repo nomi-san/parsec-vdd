@@ -62,13 +62,17 @@ impl Driver for Parsec {
                 mode: d.mode,
                 orientation: d.orientation,
                 restore: None,
+                monitor_name: None,
             })
             .collect())
     }
 
     /// Refused unless something pings: a display added with nothing pinging
-    /// is gone about a second later.
-    fn add(&self) -> Result<u32, Error> {
+    /// is gone about a second later. A name is refused: the EDID is mm.dll's.
+    fn add(&self, name: Option<&str>) -> Result<u32, Error> {
+        if name.is_some() {
+            return Err(Error::Unnamed);
+        }
         if self.displays()?.len() >= MAX_DISPLAYS {
             return Err(Error::Full(MAX_DISPLAYS));
         }
@@ -86,6 +90,11 @@ impl Driver for Parsec {
                 "Failed to remove the display at index {index} ({error})."
             ))
         })
+    }
+
+    /// Its EDID is mm.dll's, whose name no one sets.
+    fn rename(&self, _: &VirtualDisplay, _: Option<&str>) -> Result<(), Error> {
+        Err(Error::Unnamed)
     }
 
     fn set_mode(&self, display: &VirtualDisplay, change: ModeChange) -> Result<(), Error> {

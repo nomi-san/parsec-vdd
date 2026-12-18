@@ -14,11 +14,15 @@
 //! monitor's is, so it comes back after a reboot at its mode and place --
 //! unless only virtual displays would be active, an arrangement that holds a
 //! later boot waiting for their driver. **A bound monitor's never is.**
+//!
+//! **A monitor's name goes with it.** A name given to one that comes back is
+//! written beside its line in the file, and goes when the line does.
 
 use std::time::{Duration, Instant};
 
 use parsec_idd_proto::MAX_MONITORS;
 use parsec_idd_proto::control::{Entry, Lifetime, Plug};
+use parsec_idd_proto::edid::Name;
 use parsec_idd_proto::modes::Mode;
 use parsec_idd_proto::settings::Settings;
 
@@ -74,6 +78,8 @@ pub enum Error {
     NotReady(u8),
     /// The settings file could not be read or written.
     File,
+    /// The EDID the driver shows has no descriptor to carry a name in.
+    NoNameField,
     /// Any other answer from the system, its error code.
     Io(u32),
 }
@@ -99,6 +105,11 @@ pub struct Monitor {
     pub y: i32,
     /// The system's name for the display when shown, `\\.\DISPLAYn`.
     pub name: String,
+    /// The name it was given, which its EDID shows; none for the EDID's own.
+    pub given_name: Option<Name>,
+    /// The name it shows every program: the given one, else its EDID's own;
+    /// none where the EDID carries none.
+    pub monitor_name: Option<Name>,
     pub os_target_id: u32,
     pub os_adapter_luid: u64,
     /// The GPU the system renders it on, from its last swapchain.
@@ -122,8 +133,9 @@ fn comes_back(file: Option<&Settings>, slot: u8, flags: u32) -> bool {
 }
 
 /// Have no monitor come back when the driver starts: every line goes, a
-/// plugged monitor's or one the driver could not bring back. The file alone,
-/// so it holds with the driver stopped too. How many lines went.
+/// plugged monitor's or one the driver could not bring back, and the names
+/// with them. The file alone, so it holds with the driver stopped too. How
+/// many lines went.
 pub(crate) fn restore_none() -> Result<usize, Error> {
     let mut lines = 0;
     file::change(Instant::now() + BOUND, |settings| {
@@ -133,8 +145,20 @@ pub(crate) fn restore_none() -> Result<usize, Error> {
             .filter(|line| line.is_some())
             .count();
         settings.restore = [None; MAX_MONITORS];
+        settings.names = [None; MAX_MONITORS];
     })?;
     Ok(lines)
+}
+
+/// Write the slot's lines: the mode it comes back at and its name, or none.
+fn come_back(settings: &mut Settings, slot: u8, mode: Option<Mode>, name: Option<Name>) {
+    let slot = usize::from(slot);
+    if let (Some(line), Some(named)) =
+        (settings.restore.get_mut(slot), settings.names.get_mut(slot))
+    {
+        *line = mode;
+        *named = mode.and(name);
+    }
 }
 
 /// Wait until `ready` answers, or the deadline.
@@ -166,13 +190,15 @@ impl Controller {
 
     /// Plug a monitor at `mode`: bound to this handle, or kept and, with
     /// `restore`, plugged again whenever the driver starts. `slot` asks for
-    /// a slot, whose identity the system remembers the monitor's place by.
+    /// a slot, whose identity the system remembers the monitor's place by;
+    /// `name` is the one it shows, the EDID's own when none.
     pub fn plug(
         &mut self,
         mode: Mode,
         lifetime: Lifetime,
         restore: bool,
         slot: Option<u8>,
+        name: Option<Name>,
     ) -> Result<Monitor, Error> {
         if !mode.is_valid() {
             return Err(Error::Mode);
@@ -190,13 +216,12 @@ impl Controller {
             lifetime,
             restore,
             slot,
+            name,
         })?;
         let slot = u8::try_from(plugged.slot).map_err(|_| Error::Version(0))?;
         if restore {
             let kept = file::change(deadline, |settings| {
-                if let Some(entry) = settings.restore.get_mut(usize::from(slot)) {
-                    *entry = Some(mode);
-                }
+                come_back(settings, slot, Some(mode), name);
             });
             if let Err(error) = kept {
                 // Not plugged at all rather than plugged without coming back.
@@ -220,9 +245,7 @@ impl Controller {
             // the request stays behind -- neither the monitor nor its line.
             if restore {
                 let _ = file::change(Instant::now() + BOUND, |settings| {
-                    if let Some(entry) = settings.restore.get_mut(usize::from(slot)) {
-                        *entry = None;
-                    }
+                    come_back(settings, slot, None, None);
                 });
             }
             let _ = self.device.unplug(slot);
@@ -315,11 +338,7 @@ impl Controller {
         // stays plugged and no longer comes back, where the other order
         // would bring a removed one back at the driver's next start.
         if comes_back(file::read().ok().as_ref(), slot, entry.flags) {
-            file::change(deadline, |settings| {
-                if let Some(entry) = settings.restore.get_mut(usize::from(slot)) {
-                    *entry = None;
-                }
-            })?;
+            file::change(deadline, |settings| come_back(settings, slot, None, None))?;
         }
         self.device.unplug(slot)?;
         wait(deadline, || {
@@ -353,7 +372,7 @@ impl Controller {
             self.show(slot, adapter, target, Some(mode), kept, None, deadline)?;
         } else {
             let before = display::layout();
-            let plugged = self.device.replug(slot, mode)?;
+            let plugged = self.device.replug(slot, mode, entry.name)?;
             self.show(
                 slot,
                 plugged.os_adapter_luid,
@@ -366,12 +385,97 @@ impl Controller {
         }
         if comes_back(file::read().ok().as_ref(), slot, entry.flags) {
             file::change(deadline, |settings| {
-                if let Some(entry) = settings.restore.get_mut(usize::from(slot)) {
-                    *entry = Some(mode);
-                }
+                come_back(settings, slot, Some(mode), entry.name);
             })?;
         }
         self.monitor(slot)
+    }
+
+    /// Give a monitor this handle plugged, or a kept one, another name --
+    /// none for its EDID's own -- which every program then shows. **The
+    /// system takes it for another monitor**, so it is plugged again at its
+    /// slot and mode, and its arrangement put back: its place, its turn,
+    /// whether it is primary. What the system keeps for a monitor alone, its
+    /// scale among it, starts afresh. One that comes back when the driver
+    /// starts comes back with the name.
+    pub fn rename(&mut self, slot: u8, name: Option<Name>) -> Result<Monitor, Error> {
+        let deadline = Instant::now() + BOUND;
+        let entry = self.entry(slot)?;
+        let kept = entry.flags & Entry::KEPT != 0;
+        if !kept && entry.flags & Entry::OWNED == 0 {
+            return Err(Error::NotOwner);
+        }
+        if entry.name == name {
+            return self.monitor(slot);
+        }
+        let (adapter, target) = (entry.os_adapter_luid, entry.os_target_id);
+        // What the driver holds: the mode the system committed it to, in the
+        // monitor's own sides.
+        let mode = Mode::new(entry.width, entry.height, entry.refresh_hz);
+        let before = display::layout();
+        let plugged = self.device.replug(slot, mode, name)?;
+        if comes_back(file::read().ok().as_ref(), slot, entry.flags) {
+            file::change(deadline, |settings| {
+                come_back(settings, slot, Some(mode), name);
+            })?;
+        }
+        self.show(
+            slot,
+            plugged.os_adapter_luid,
+            plugged.os_target_id,
+            Some(mode),
+            kept,
+            before.as_ref(),
+            deadline,
+        )?;
+        // The same driver's adapter, or the layout names none of it.
+        if let Some(before) = &before
+            && plugged.os_adapter_luid == adapter
+        {
+            self.put_back(
+                slot,
+                before,
+                adapter,
+                (target, plugged.os_target_id),
+                kept,
+                deadline,
+            )?;
+        }
+        self.monitor(slot)
+    }
+
+    /// Put the arrangement `before` back, the monitor at target `moved.0`
+    /// now at `moved.1`: again whenever the system has it elsewhere, until
+    /// the bound. Nothing where it wasn't shown before.
+    fn put_back(
+        &self,
+        slot: u8,
+        before: &Layout,
+        adapter: u64,
+        moved: (u32, u32),
+        kept: bool,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        let (from, to) = moved;
+        let Some(place) = before.place(adapter, from) else {
+            return Ok(());
+        };
+        let save = kept && display::others_active(adapter);
+        loop {
+            display::arrange(before, adapter, from, to, save)
+                .map_err(|code| Error::Display(i32::try_from(code).unwrap_or(i32::MAX)))?;
+            let settle = (Instant::now() + RESETTLE).min(deadline);
+            if wait(settle, || {
+                display::place(adapter, to).filter(|now| *now == place)
+            })
+            .is_some()
+            {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(Error::NotReady(slot));
+            }
+        }
     }
 
     /// Have a kept monitor come back when the driver starts, at the mode it
@@ -383,12 +487,10 @@ impl Controller {
             return Err(Error::Argument);
         }
         // What the driver holds: the mode the system committed it to, in the
-        // monitor's own sides, which the driver plugs it at.
+        // monitor's own sides, which the driver plugs it at, and its name.
         let mode = Mode::new(entry.width, entry.height, entry.refresh_hz);
         file::change(Instant::now() + BOUND, |settings| {
-            if let Some(line) = settings.restore.get_mut(usize::from(slot)) {
-                *line = restore.then_some(mode);
-            }
+            come_back(settings, slot, restore.then_some(mode), entry.name);
         })?;
         self.monitor(slot)
     }
@@ -422,6 +524,10 @@ impl Controller {
             x: shown.as_ref().map_or(0, |shown| shown.x),
             y: shown.as_ref().map_or(0, |shown| shown.y),
             name: shown.map(|shown| shown.name).unwrap_or_default(),
+            given_name: entry.name,
+            monitor_name: entry
+                .name
+                .or_else(|| file.and_then(|file| file.edid).unwrap_or_default().name()),
             os_target_id: entry.os_target_id,
             os_adapter_luid: entry.os_adapter_luid,
             render_luid: entry.render_luid,
@@ -475,5 +581,23 @@ mod tests {
         // No file to read: the driver's flag.
         assert!(comes_back(None, 2, Entry::KEPT | Entry::RESTORE));
         assert!(!comes_back(None, 2, Entry::KEPT));
+    }
+
+    /// **A name goes with its monitor's line**: written with it, gone with
+    /// it, and never alone.
+    #[test]
+    fn a_name_comes_back_with_its_monitor_alone() {
+        let mut file = Settings::default();
+        let mode = Mode::new(1920, 1080, 60);
+        let name = Name::new("Desk");
+        come_back(&mut file, 3, Some(mode), name);
+        assert_eq!((file.restore[3], file.names[3]), (Some(mode), name));
+        come_back(&mut file, 3, None, name);
+        assert_eq!((file.restore[3], file.names[3]), (None, None));
+        come_back(&mut file, 4, Some(mode), None);
+        assert_eq!((file.restore[4], file.names[4]), (Some(mode), None));
+        // Past the slots, nothing.
+        come_back(&mut file, 200, Some(mode), name);
+        assert_eq!(file.restore.iter().filter(|line| line.is_some()).count(), 1);
     }
 }

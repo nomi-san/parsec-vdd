@@ -15,6 +15,8 @@
 //! mode 3000x2000@120        a custom mode every monitor plugged after lists
 //! monitor 3 2560x1440@120   a kept monitor the driver plugs at that slot when
 //!                           it starts
+//! name 3 Living room        the name that monitor shows; a monitor's name
+//!                           goes with it, so a name has its monitor's line
 //! edid 00ffffffffffff00...  a dumped EDID, one block or two in hexadecimal,
 //!                           for every slot
 //! ```
@@ -25,7 +27,7 @@
 use core::fmt::{self, Write};
 
 use crate::MAX_MONITORS;
-use crate::edid::{self, Edid};
+use crate::edid::{self, Edid, Name};
 use crate::modes::{MAX_CUSTOM, Mode};
 
 /// The most of the file the driver reads.
@@ -101,6 +103,8 @@ pub struct Settings {
     /// The kept monitors the driver plugs when it starts, by slot, each at
     /// its mode.
     pub restore: [Option<Mode>; MAX_MONITORS],
+    /// The names those monitors show, by slot; the EDID's own where none.
+    pub names: [Option<Name>; MAX_MONITORS],
     /// A dumped EDID for every slot; the driver's own when none.
     pub edid: Option<Edid>,
 }
@@ -112,6 +116,7 @@ impl Default for Settings {
             modes: [Mode::default(); MAX_CUSTOM],
             mode_count: 0,
             restore: [None; MAX_MONITORS],
+            names: [None; MAX_MONITORS],
             edid: None,
         }
     }
@@ -141,6 +146,14 @@ fn hex16(text: &str) -> Option<u16> {
         return None;
     }
     u16::from_str_radix(text, 16).ok()
+}
+
+/// A slot as a line writes it: one digit or two.
+fn read_slot(text: &str) -> Option<usize> {
+    if text.is_empty() || text.len() > 2 || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
 }
 
 fn nibble(digit: u8) -> Option<u8> {
@@ -219,6 +232,7 @@ impl Settings {
             "gpu" => self.read_gpu(rest),
             "mode" => Mode::parse(rest).is_some_and(|mode| self.add_mode(mode)),
             "monitor" => self.read_monitor(rest),
+            "name" => self.read_name(rest),
             "edid" => self.read_edid(rest),
             // A word from a newer version.
             _ => true,
@@ -250,10 +264,7 @@ impl Settings {
         let Some((slot, mode)) = text.split_once(char::is_whitespace) else {
             return false;
         };
-        if slot.is_empty() || slot.len() > 2 || !slot.bytes().all(|b| b.is_ascii_digit()) {
-            return false;
-        }
-        let (Ok(slot), Some(mode)) = (slot.parse::<usize>(), Mode::parse(mode.trim())) else {
+        let (Some(slot), Some(mode)) = (read_slot(slot), Mode::parse(mode.trim())) else {
             return false;
         };
         if !mode.is_valid() {
@@ -262,6 +273,24 @@ impl Settings {
         match self.restore.get_mut(slot) {
             Some(entry) => {
                 *entry = Some(mode);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The rest of the line past the slot is the name, spaces inside it and
+    /// all; it neither starts nor ends with one.
+    fn read_name(&mut self, text: &str) -> bool {
+        let Some((slot, name)) = text.split_once(char::is_whitespace) else {
+            return false;
+        };
+        let (Some(slot), Some(name)) = (read_slot(slot), Name::new(name.trim())) else {
+            return false;
+        };
+        match self.names.get_mut(slot) {
+            Some(entry) => {
+                *entry = Some(name);
                 true
             }
             None => false,
@@ -319,6 +348,11 @@ impl Settings {
                 writeln!(out, "monitor {slot} {mode}")?;
             }
         }
+        for (slot, name) in self.names.iter().enumerate() {
+            if let Some(name) = name {
+                writeln!(out, "name {slot} {name}")?;
+            }
+        }
         if let Some(edid) = &self.edid {
             out.write_str("edid ")?;
             for byte in edid.as_slice() {
@@ -357,6 +391,8 @@ mod tests {
         assert!(settings.add_mode(Mode::new(1920, 1080, 75)));
         settings.restore[0] = Some(Mode::new(2560, 1440, 120));
         settings.restore[15] = Some(Mode::new(1920, 1080, 60));
+        settings.names[0] = Name::new("Living room");
+        settings.names[15] = Name::new("X");
         settings
     }
 
@@ -404,6 +440,8 @@ mod tests {
             "mode 1920x1080@75",
             "monitor 0 2560x1440@120",
             "monitor 15 1920x1080@60",
+            "name 0 Living room",
+            "name 15 X",
         ] {
             assert!(text.lines().any(|l| l == line), "{line} in\n{text}");
         }
@@ -456,6 +494,18 @@ mod tests {
     }
 
     #[test]
+    fn a_name_is_the_rest_of_its_line_spaces_inside_kept() {
+        let (settings, skipped) = Settings::parse(b"name 2   Living  room  \r\nname 7 A\n");
+        assert_eq!(skipped, 0);
+        assert_eq!(settings.names[2], Name::new("Living  room"));
+        assert_eq!(settings.names[7], Name::new("A"));
+        assert!(
+            settings.restore.iter().all(Option::is_none),
+            "a name brings no monitor back"
+        );
+    }
+
+    #[test]
     fn a_word_from_a_newer_version_is_skipped_quietly() {
         let (settings, skipped) = Settings::parse(b"brightness 50\nmode 3000x2000@120\n");
         assert_eq!(skipped, 0);
@@ -464,7 +514,7 @@ mod tests {
 
     #[test]
     fn a_line_that_cannot_be_read_is_skipped_and_counted() {
-        let bad: [&[u8]; 18] = [
+        let bad: [&[u8]; 24] = [
             b"gpu nvidia",
             b"gpu igpus",
             b"gpu 12345",
@@ -478,6 +528,12 @@ mod tests {
             b"monitor 3",
             b"monitor 3 1920x1080@500",
             b"monitor 003 1920x1080@60",
+            b"name 16 A",
+            b"name x A",
+            b"name 3",
+            b"name 003 A",
+            b"name 3 Fourteen chars",
+            b"name 3 caf\xc3\xa9",
             b"edid 00ff",
             b"edid zz",
             b"edid 0",

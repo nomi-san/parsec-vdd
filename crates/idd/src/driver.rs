@@ -447,7 +447,7 @@ fn control(
                 Ok(replug) => replug,
                 Err(status) => return (status, 0),
             };
-            match monitor::replug(owner, usize::from(replug.slot), replug.mode) {
+            match monitor::replug(owner, usize::from(replug.slot), replug.mode, replug.name) {
                 Ok(plugged) => reply(request, |out| plugged.encode(out)),
                 Err(status) => (status, 0),
             }

@@ -16,6 +16,7 @@ use parsec_idd_proto::control::{
     IOCTL_LIST, IOCTL_PLUG, IOCTL_RELOAD, IOCTL_REPLUG, IOCTL_UNPLUG, IOCTL_VERSION, List, Plug,
     Plugged, Replug, Unplug, VERSION, Version,
 };
+use parsec_idd_proto::edid::Name;
 use parsec_idd_proto::modes::Mode;
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
     CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_Get_Device_Interface_List_SizeW,
@@ -27,8 +28,8 @@ use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
 };
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_BAD_COMMAND, ERROR_BUSY, ERROR_DRIVER_PROCESS_TERMINATED,
-    ERROR_GEN_FAILURE, ERROR_INVALID_PARAMETER, ERROR_NO_SYSTEM_RESOURCES, ERROR_SUCCESS,
-    GENERIC_READ, GENERIC_WRITE, GetLastError, INVALID_HANDLE_VALUE,
+    ERROR_GEN_FAILURE, ERROR_INVALID_PARAMETER, ERROR_NO_SYSTEM_RESOURCES, ERROR_NOT_SUPPORTED,
+    ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, GetLastError, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
@@ -266,6 +267,7 @@ impl Device {
             Error::Io(ERROR_BUSY) => Error::Busy,
             Error::Io(ERROR_INVALID_PARAMETER) => Error::NoMonitor,
             Error::Io(ERROR_BAD_COMMAND) => Error::Starting,
+            Error::Io(ERROR_NOT_SUPPORTED) => Error::NoNameField,
             other => other,
         }
     }
@@ -290,9 +292,14 @@ impl Device {
         Ok(())
     }
 
-    pub(crate) fn replug(&self, slot: u8, mode: Mode) -> Result<Plugged, Error> {
+    pub(crate) fn replug(
+        &self,
+        slot: u8,
+        mode: Mode,
+        name: Option<Name>,
+    ) -> Result<Plugged, Error> {
         let mut input = [0u8; Replug::LEN];
-        Replug { slot, mode }
+        Replug { slot, mode, name }
             .encode(&mut input)
             .map_err(|_| Error::Argument)?;
         let mut out = [0u8; Plugged::LEN];
