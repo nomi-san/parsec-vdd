@@ -1,6 +1,6 @@
 //! Which monitors show a picture of their own. When a display is added,
 //! Windows 10 can make it, or one that's already there, a copy of another
-//! monitor.
+//! monitor. And which display is the primary one.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -9,9 +9,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Devices::Display::{
-    DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO, GetDisplayConfigBufferSizes, QDC_ALL_PATHS,
-    QDC_ONLY_ACTIVE_PATHS, QUERY_DISPLAY_CONFIG_FLAGS, QueryDisplayConfig, SDC_APPLY,
-    SDC_TOPOLOGY_EXTEND, SetDisplayConfig,
+    DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_MODE_INFO,
+    DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
+    DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ALL_PATHS, QDC_ONLY_ACTIVE_PATHS,
+    QUERY_DISPLAY_CONFIG_FLAGS, QueryDisplayConfig, SDC_APPLY, SDC_SAVE_TO_DATABASE,
+    SDC_TOPOLOGY_EXTEND, SDC_USE_SUPPLIED_DISPLAY_CONFIG, SetDisplayConfig,
 };
 use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, LUID};
 use windows_sys::Win32::Graphics::Gdi::DISPLAYCONFIG_PATH_ACTIVE;
@@ -67,6 +69,14 @@ impl Before {
 /// monitor that's on, or all there could be. None where Windows won't say, as
 /// outside of the console's session.
 fn paths(which: QUERY_DISPLAY_CONFIG_FLAGS) -> Option<Vec<DISPLAYCONFIG_PATH_INFO>> {
+    config(which).map(|(paths, _)| paths)
+}
+
+/// The paths and their modes, as asked; none where this session can't see
+/// the desktop.
+fn config(
+    which: QUERY_DISPLAY_CONFIG_FLAGS,
+) -> Option<(Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_MODE_INFO>)> {
     // Again when the monitors change between the two calls.
     for _ in 0..5 {
         let (mut path_count, mut mode_count) = (0, 0);
@@ -90,7 +100,8 @@ fn paths(which: QUERY_DISPLAY_CONFIG_FLAGS) -> Option<Vec<DISPLAYCONFIG_PATH_INF
         match error {
             0 => {
                 paths.truncate(path_count as usize);
-                return Some(paths);
+                modes.truncate(mode_count as usize);
+                return Some((paths, modes));
             }
             ERROR_INSUFFICIENT_BUFFER => {}
             _ => return None,
@@ -119,6 +130,90 @@ fn has_one_off(all: &[DISPLAYCONFIG_PATH_INFO]) -> bool {
         .collect();
     all.iter()
         .any(|path| path.targetInfo.targetAvailable != 0 && !on.contains(&monitor(path)))
+}
+
+/// Make the display `\\.\DISPLAYn` the primary one: every picture moves by
+/// its position, so it lands at the desktop's origin, which is what makes a
+/// display primary; all at once, and saved as Settings saves it. **The
+/// positions alone change**, where v1's way -- each display's position written
+/// to its own record, then every record applied -- put a display back at
+/// whatever mode its record still held: a 120 Hz monitor at 60, measured.
+/// False when the display isn't on, or the system refused.
+pub(crate) fn make_primary(device_name: &str) -> bool {
+    let Some((paths, mut modes)) = config(QDC_ONLY_ACTIVE_PATHS) else {
+        return false;
+    };
+    let Some(at) = paths
+        .iter()
+        .find(|path| source_name(path).eq_ignore_ascii_case(device_name))
+        .and_then(|path| picture(&modes, path))
+    else {
+        return false;
+    };
+    if at == (0, 0) {
+        return true;
+    }
+    shift(&mut modes, at);
+    // SAFETY: the paths and modes of one query, the pictures moved.
+    let error = unsafe {
+        SetDisplayConfig(
+            paths.len() as u32,
+            paths.as_ptr(),
+            modes.len() as u32,
+            modes.as_ptr(),
+            SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_SAVE_TO_DATABASE,
+        )
+    };
+    error == 0
+}
+
+/// Where a path's picture sits on the desktop.
+fn picture(
+    modes: &[DISPLAYCONFIG_MODE_INFO],
+    path: &DISPLAYCONFIG_PATH_INFO,
+) -> Option<(i32, i32)> {
+    // SAFETY: the plain index, as the configuration was asked without the
+    // virtual-mode layout.
+    let index = unsafe { path.sourceInfo.Anonymous.modeInfoIdx };
+    let mode = modes
+        .get(index as usize)
+        .filter(|mode| mode.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)?;
+    // SAFETY: a picture's mode, as its type says.
+    let position = unsafe { mode.Anonymous.sourceMode.position };
+    Some((position.x, position.y))
+}
+
+/// Move every picture by `by`, back: the one at `by` lands at the origin.
+fn shift(modes: &mut [DISPLAYCONFIG_MODE_INFO], by: (i32, i32)) {
+    for mode in modes
+        .iter_mut()
+        .filter(|mode| mode.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
+    {
+        // SAFETY: a picture's mode, as its type says.
+        let position = unsafe { &mut mode.Anonymous.sourceMode.position };
+        position.x -= by.0;
+        position.y -= by.1;
+    }
+}
+
+/// The system's name for a path's picture, `\\.\DISPLAYn`; empty when it
+/// won't say.
+fn source_name(path: &DISPLAYCONFIG_PATH_INFO) -> String {
+    let mut name = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+    name.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+    name.header.size = size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
+    name.header.adapterId = path.sourceInfo.adapterId;
+    name.header.id = path.sourceInfo.id;
+    // SAFETY: a request of the size it says.
+    if unsafe { DisplayConfigGetDeviceInfo(&mut name.header) } != 0 {
+        return String::new();
+    }
+    let end = name
+        .viewGdiDeviceName
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(name.viewGdiDeviceName.len());
+    String::from_utf16_lossy(&name.viewGdiDeviceName[..end])
 }
 
 /// A picture or a monitor: each adapter numbers its own.
@@ -157,6 +252,52 @@ mod tests {
         ];
         assert!(has_copies(&copied));
         assert!(!has_copies(&[]));
+    }
+
+    /// A picture's mode at `at`, or a monitor's.
+    fn mode(source: bool, at: (i32, i32)) -> DISPLAYCONFIG_MODE_INFO {
+        let mut mode = DISPLAYCONFIG_MODE_INFO::default();
+        if source {
+            mode.infoType = DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE;
+            mode.Anonymous.sourceMode.position.x = at.0;
+            mode.Anonymous.sourceMode.position.y = at.1;
+        }
+        mode
+    }
+
+    fn at(mode: &DISPLAYCONFIG_MODE_INFO) -> (i32, i32) {
+        // SAFETY: plain data.
+        let position = unsafe { mode.Anonymous.sourceMode.position };
+        (position.x, position.y)
+    }
+
+    /// **The new primary lands at the origin and every picture keeps its
+    /// place beside it**; a monitor's mode is no picture and stays as it is.
+    #[test]
+    fn a_new_primary_moves_every_picture_by_its_place() {
+        let mut modes = [
+            mode(true, (0, 0)),
+            mode(false, (0, 0)),
+            mode(true, (2560, 0)),
+            mode(false, (0, 0)),
+            mode(true, (4480, -200)),
+        ];
+        let before_monitor = modes[1];
+        let mut path = DISPLAYCONFIG_PATH_INFO::default();
+        path.sourceInfo.Anonymous.modeInfoIdx = 2;
+        let place = picture(&modes, &path).expect("a picture");
+        assert_eq!(place, (2560, 0));
+        shift(&mut modes, place);
+        assert_eq!(at(&modes[0]), (-2560, 0));
+        assert_eq!(at(&modes[2]), (0, 0), "the new primary");
+        assert_eq!(at(&modes[4]), (1920, -200));
+        assert_eq!(modes[1].infoType, before_monitor.infoType);
+        assert_eq!(at(&modes[1]), at(&before_monitor), "a monitor's mode");
+        // A path whose index is a monitor's mode, or past the list, has none.
+        path.sourceInfo.Anonymous.modeInfoIdx = 1;
+        assert_eq!(picture(&modes, &path), None);
+        path.sourceInfo.Anonymous.modeInfoIdx = 9;
+        assert_eq!(picture(&modes, &path), None);
     }
 
     #[test]

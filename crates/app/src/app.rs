@@ -509,7 +509,6 @@ impl App {
                             Some((width, height)),
                             Some(hz),
                             None,
-                            false,
                         ),
                     );
                 }
@@ -518,13 +517,7 @@ impl App {
                 if let Some(display) = find(target) {
                     changed(
                         &display,
-                        vdd_core::display::change(
-                            &display.device_name,
-                            None,
-                            Some(hz),
-                            None,
-                            false,
-                        ),
+                        vdd_core::display::change(&display.device_name, None, Some(hz), None),
                     );
                 }
             }
@@ -537,7 +530,6 @@ impl App {
                             None,
                             None,
                             Some(orientation),
-                            false,
                         ),
                     );
                 }

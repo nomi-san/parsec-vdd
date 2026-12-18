@@ -104,7 +104,7 @@ impl Driver for Parsec {
                 display.index
             )));
         }
-        if display::change(&display.device_name, change.size, change.hz, None, false) {
+        if display::change(&display.device_name, change.size, change.hz, None) {
             Ok(())
         } else {
             Err(Error::ModeRefused)

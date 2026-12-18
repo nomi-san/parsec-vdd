@@ -5,11 +5,10 @@ use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Graphics::Gdi::{
-    CDS_NORESET, CDS_SET_PRIMARY, CDS_TYPE, CDS_UPDATEREGISTRY, ChangeDisplaySettingsExW, DEVMODEW,
-    DISP_CHANGE_SUCCESSFUL, DISPLAY_DEVICE_ACTIVE, DISPLAY_DEVICE_ATTACHED,
-    DISPLAY_DEVICE_PRIMARY_DEVICE, DISPLAY_DEVICEW, DM_DISPLAYFREQUENCY, DM_DISPLAYORIENTATION,
-    DM_PELSHEIGHT, DM_PELSWIDTH, DM_POSITION, ENUM_CURRENT_SETTINGS, EnumDisplayDevicesW,
-    EnumDisplaySettingsW,
+    CDS_UPDATEREGISTRY, ChangeDisplaySettingsExW, DEVMODEW, DISP_CHANGE_SUCCESSFUL,
+    DISPLAY_DEVICE_ACTIVE, DISPLAY_DEVICE_ATTACHED, DISPLAY_DEVICE_PRIMARY_DEVICE, DISPLAY_DEVICEW,
+    DM_DISPLAYFREQUENCY, DM_DISPLAYORIENTATION, DM_PELSHEIGHT, DM_PELSWIDTH, ENUM_CURRENT_SETTINGS,
+    EnumDisplayDevicesW, EnumDisplaySettingsW,
 };
 
 use crate::mode::{Mode, Orientation};
@@ -196,14 +195,12 @@ pub fn current(device_name: &str) -> Option<(Mode, Orientation, (i32, i32))> {
 
 /// Change a display's size, refresh rate or orientation, saved for the
 /// display as a person would. Turning it a quarter trades width and height.
-/// With `defer`, the change waits for [`commit`]. False when the system
-/// refused it.
+/// False when the system refused it.
 pub fn change(
     device_name: &str,
     size: Option<(u32, u32)>,
     hz: Option<u32>,
     orientation: Option<Orientation>,
-    defer: bool,
 ) -> bool {
     let Some(mut mode) = settings(device_name) else {
         return false;
@@ -229,69 +226,20 @@ pub fn change(
             mode.dmFields |= DM_PELSWIDTH | DM_PELSHEIGHT;
         }
     }
-    let flags = if defer {
-        CDS_UPDATEREGISTRY | CDS_NORESET
-    } else {
-        CDS_UPDATEREGISTRY
-    };
-    apply(Some(device_name), Some(&mode), flags)
-}
-
-/// Apply every change made with `defer`, at once.
-pub fn commit() -> bool {
-    apply(None, None, 0)
-}
-
-/// Make this display the primary one: every active display moves by its
-/// position so it lands at the origin, then all of it applies at once.
-pub fn set_primary(device_name: &str) -> bool {
-    let Some((_, _, (dx, dy))) = current(device_name) else {
-        return false;
-    };
-    let mut done = false;
-    for index in 0.. {
-        let Some(adapter) = device(None, index, 0) else {
-            break;
-        };
-        if adapter.StateFlags & DISPLAY_DEVICE_ACTIVE == 0 {
-            continue;
-        }
-        let name = from_wide(&adapter.DeviceName);
-        let Some(mut mode) = settings(&name) else {
-            continue;
-        };
-        // SAFETY: a display's DEVMODE uses the display member of the union.
-        unsafe {
-            mode.Anonymous1.Anonymous2.dmPosition.x -= dx;
-            mode.Anonymous1.Anonymous2.dmPosition.y -= dy;
-        }
-        mode.dmFields = DM_POSITION;
-        let target = name == device_name;
-        let mut flags = CDS_UPDATEREGISTRY | CDS_NORESET;
-        if target {
-            flags |= CDS_SET_PRIMARY;
-        }
-        if apply(Some(&name), Some(&mode), flags) && target {
-            done = true;
-        }
-    }
-    commit();
-    done
-}
-
-fn apply(device_name: Option<&str>, mode: Option<&DEVMODEW>, flags: CDS_TYPE) -> bool {
-    let name = device_name.map(to_wide);
-    // SAFETY: a NUL-terminated name or none, a filled DEVMODE or none.
+    let name = to_wide(device_name);
+    // SAFETY: a NUL-terminated name and a filled DEVMODE. **One display, at
+    // once**: no record but this display's is applied.
     let answer = unsafe {
-        ChangeDisplaySettingsExW(
-            name.as_ref().map_or(null(), |name| name.as_ptr()),
-            mode.map_or(null(), |mode| mode as *const DEVMODEW),
-            null_mut(),
-            flags,
-            null(),
-        )
+        ChangeDisplaySettingsExW(name.as_ptr(), &mode, null_mut(), CDS_UPDATEREGISTRY, null())
     };
     answer == DISP_CHANGE_SUCCESSFUL
+}
+
+/// Make this display the primary one, every display keeping its mode and
+/// its place beside the others, through the display configuration
+/// ([`crate::topology`]). False when it isn't on, or the system refused.
+pub fn set_primary(device_name: &str) -> bool {
+    crate::topology::make_primary(device_name)
 }
 
 /// A resolution a display supports, and its refresh rates, lowest first.
