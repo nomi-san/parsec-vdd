@@ -4,7 +4,8 @@
 //! the app waits for holds the picture up.
 //!
 //! It takes no input for the display: a double click takes the pointer there,
-//! and a hotkey brings it back (`pointer`).
+//! and a hotkey brings it back (`pointer`). A right click opens its menu:
+//! how many pictures a second to draw.
 
 use std::path::PathBuf;
 use std::ptr::null_mut;
@@ -66,6 +67,8 @@ enum Ask {
     Size(u32, u32),
     /// Save what the display shows to this file.
     Shot(PathBuf),
+    /// The least time from one picture to the next, from now on.
+    Gap(Duration),
     Stop,
 }
 
@@ -86,6 +89,8 @@ pub enum Answer {
     Close,
     /// Take the pointer to the display.
     Jump(Jump),
+    /// Open the window's menu.
+    Menu,
 }
 
 pub struct Mirror {
@@ -153,13 +158,13 @@ impl Mirror {
                     asks: heard,
                     size: (size.width, size.height),
                     sized_at: now,
-                    gap: prefs::mirroring_fps()
-                        .map_or(Duration::ZERO, |fps| Duration::from_secs(1) / fps),
+                    gap: gap(prefs::mirroring_fps()),
                     live: None,
                     stale: false,
                     shown: false,
                     drawn: 0,
                     drawn_at: now,
+                    counted: (0, now),
                     look_at: now,
                     trouble: "the display gave no picture".into(),
                 }
@@ -182,6 +187,17 @@ impl Mirror {
 
     pub fn id(&self) -> WindowId {
         self.window.id()
+    }
+
+    /// The window, for its menu.
+    pub fn hwnd(&self) -> HWND {
+        view::hwnd(&self.window)
+    }
+
+    /// Draw at most `fps` pictures a second from now on; as many as the
+    /// display has with none.
+    pub fn set_fps(&self, fps: Option<u32>) {
+        let _ = self.asks.send(Ask::Gap(gap(fps)));
     }
 
     /// Still shows the display, and isn't on its way out.
@@ -312,6 +328,12 @@ impl Mirror {
                 }
                 ElementState::Released => {}
             },
+            // As Windows' own context menus, when the button comes up.
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Right,
+                ..
+            } => return Answer::Menu,
             _ => {}
         }
         Answer::Nothing
@@ -405,6 +427,13 @@ fn window_size(display: (u32, u32), scale: f32, room: (i32, i32)) -> (u32, u32) 
     )
 }
 
+/// The least time from one picture to the next, for at most `fps` a second;
+/// none with no most.
+fn gap(fps: Option<u32>) -> Duration {
+    fps.filter(|fps| *fps > 0)
+        .map_or(Duration::ZERO, |fps| Duration::from_secs(1) / fps)
+}
+
 /// The thread's side: it watches the display and draws on the window.
 struct Worker {
     target: Target,
@@ -426,6 +455,8 @@ struct Worker {
     shown: bool,
     drawn: u64,
     drawn_at: Instant,
+    /// The pictures drawn by the last change of the gap, and when.
+    counted: (u64, Instant),
     /// When to look for the display again, while it isn't watched.
     look_at: Instant,
     /// Why it last couldn't be.
@@ -494,6 +525,20 @@ impl Worker {
                 }
                 Ok(Ask::Shot(path)) => {
                     self.shoot(path);
+                    continue;
+                }
+                Ok(Ask::Gap(gap)) => {
+                    let (drawn, since) = self.counted;
+                    let seconds = since.elapsed().as_secs_f32();
+                    info!(
+                        "The mirror of {} drew {:.1} pictures a second in {seconds:.1} s; \
+                         now at most one each {} ms",
+                        self.name,
+                        (self.drawn - drawn) as f32 / seconds.max(0.001),
+                        gap.as_millis()
+                    );
+                    self.counted = (self.drawn, Instant::now());
+                    self.gap = gap;
                     continue;
                 }
                 Err(RecvTimeoutError::Timeout) => {}
@@ -721,5 +766,13 @@ mod tests {
         assert_eq!(window_size((1080, 1920), 1.0, (2560, 1400)), (540, 960));
         // A mode not known yet.
         assert_eq!(window_size((0, 0), 1.0, room), (960, 540));
+    }
+
+    #[test]
+    fn paces_pictures_by_the_most_a_second() {
+        assert_eq!(gap(None), Duration::ZERO);
+        assert_eq!(gap(Some(0)), Duration::ZERO);
+        assert_eq!(gap(Some(60)), Duration::from_secs(1) / 60);
+        assert_eq!(gap(Some(30)), Duration::from_secs(1) / 30);
     }
 }

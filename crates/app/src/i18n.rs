@@ -95,8 +95,8 @@ mod tests {
     fn has_every_v1_string() {
         let table = parse(FILES[0].1);
         // v1's but its question on exit, which went with the app's keeping;
-        // the settings page's, the mirrors' and the drivers'.
-        assert_eq!(table.len(), 54);
+        // the settings page's, the mirrors' and their menu's, the drivers'.
+        assert_eq!(table.len(), 56);
         assert_eq!(table["t_add_display"], "Add display");
         assert!(table["t_msg_update_available"].contains('\n'));
         assert_eq!(

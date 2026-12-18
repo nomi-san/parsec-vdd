@@ -52,3 +52,5 @@ t_install_driver = Install driver
 t_parsec_needs_service = Parsec VDD needs the ParsecDisplay service
 t_msg_install_declined = Could not install the driver, access denied!
 t_msg_install_failed = Could not install the driver: {0}
+t_frame_rate = Frame rate
+t_follow_display = Follow the display

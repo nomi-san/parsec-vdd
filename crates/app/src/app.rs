@@ -483,6 +483,10 @@ impl App {
                 self.request_redraw();
                 return;
             }
+            Pick::MirrorFps(fps) => {
+                self.set_mirroring_fps(fps);
+                return;
+            }
             Pick::Add(kind) => self.add_display(kind),
             Pick::Install => self.install_driver(),
             Pick::Remove(target) => self.remove_display(target),
@@ -610,6 +614,30 @@ impl App {
                     self.cannot("mirror the display", &why);
                 }
             }
+        }
+    }
+
+    /// A mirror's menu, over its window.
+    fn mirror_menu(&self, id: WindowId) {
+        let Some(mirror) = self.mirrors.iter().find(|mirror| mirror.id() == id) else {
+            return;
+        };
+        match menus::mirror(prefs::mirroring_fps()) {
+            Ok(menu) => menus::show(&menu, mirror.hwnd(), None),
+            Err(error) => warn!("Can't make the mirror's menu ({error})"),
+        }
+    }
+
+    /// How many pictures a second the mirrors draw, saved, and taken by the
+    /// open ones at once.
+    fn set_mirroring_fps(&self, fps: Option<u32>) {
+        match fps {
+            Some(fps) => info!("Mirrors draw at most {fps} pictures a second"),
+            None => info!("Mirrors draw as many pictures a second as their display has"),
+        }
+        prefs::set_mirroring_fps(fps);
+        for mirror in &self.mirrors {
+            mirror.set_fps(fps);
         }
     }
 
@@ -907,6 +935,7 @@ impl ApplicationHandler<UserEvent> for App {
                 Answer::Nothing => {}
                 Answer::Close => self.close_mirrors(|mirror| mirror.id() == id),
                 Answer::Jump(jump) => self.jump = Some(jump),
+                Answer::Menu => self.mirror_menu(id),
             }
             return;
         }

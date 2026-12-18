@@ -1,5 +1,5 @@
 //! The native menus the window opens: a tile's, as v1's, and the add
-//! button's, with every installed driver.
+//! button's, with every installed driver; and a mirror's.
 
 use parsec_idd::{GpuName, GpuSetting};
 use tray_icon::menu::{
@@ -29,6 +29,8 @@ pub enum Pick {
     Primary(Target),
     Screenshot(Target),
     Mirror(Target),
+    /// The most pictures a second the mirrors draw; none follows the display.
+    MirrorFps(Option<u32>),
     Remove(Target),
     Add(DriverKind),
     /// Install our own driver.
@@ -47,6 +49,9 @@ impl Pick {
         match parts.as_slice() {
             ["add", driver] => Some(Self::Add(DriverKind::parse(driver)?)),
             ["install"] => Some(Self::Install),
+            ["mirror", "fps", fps] => Some(Self::MirrorFps(
+                Some(fps.parse().ok()?).filter(|fps| *fps > 0),
+            )),
             ["page", "parent", "auto"] => Some(Self::Parent(None)),
             ["page", "parent", vendor] => {
                 Some(Self::Parent(Some(u32::from_str_radix(vendor, 16).ok()?)))
@@ -241,6 +246,35 @@ pub fn tile(display: &VirtualDisplay) -> Result<Menu, String> {
     Ok(menu)
 }
 
+/// A mirror's menu: how many pictures a second the mirrors draw, `fps` as
+/// now, none following the display.
+pub fn mirror(fps: Option<u32>) -> Result<Menu, String> {
+    let failed = |error: tray_icon::menu::Error| error.to_string();
+    let menu = Menu::new();
+    let rate = Submenu::new(t("t_frame_rate"), true);
+    let mut choices = vec![
+        (0, t("t_follow_display")),
+        (60, "60 FPS".to_string()),
+        (30, "30 FPS".to_string()),
+    ];
+    // Another most, set by hand: shown as it is.
+    if let Some(other) = fps.filter(|fps| !matches!(fps, 30 | 60)) {
+        choices.push((other, format!("{other} FPS")));
+    }
+    for (choice, words) in choices {
+        rate.append(&CheckMenuItem::with_id(
+            format!("mirror/fps/{choice}"),
+            words,
+            true,
+            fps.unwrap_or(0) == choice,
+            None,
+        ))
+        .map_err(failed)?;
+    }
+    menu.append(&rate).map_err(failed)?;
+    Ok(menu)
+}
+
 /// The add button's menu: add a display on each installed driver, greyed out
 /// with the reason where one would not last, and install ours where it's
 /// missing.
@@ -391,6 +425,16 @@ mod tests {
             Pick::from_id(&id("tile/idd/3/screenshot")),
             Some(Pick::Screenshot(target))
         );
+        assert_eq!(
+            Pick::from_id(&id("mirror/fps/30")),
+            Some(Pick::MirrorFps(Some(30)))
+        );
+        // Following the display.
+        assert_eq!(
+            Pick::from_id(&id("mirror/fps/0")),
+            Some(Pick::MirrorFps(None))
+        );
+        assert_eq!(Pick::from_id(&id("mirror/fps/many")), None);
         assert_eq!(
             Pick::from_id(&id("add/parsec")),
             Some(Pick::Add(DriverKind::Parsec))

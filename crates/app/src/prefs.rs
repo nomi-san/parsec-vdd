@@ -158,6 +158,15 @@ pub fn mirroring_fps() -> Option<u32> {
     get_u32(KEY, "MirroringFPS").filter(|fps| *fps > 0)
 }
 
+/// Set the most pictures a second a mirror draws; with none, as many as the
+/// display has.
+pub fn set_mirroring_fps(fps: Option<u32>) {
+    match fps {
+        Some(fps) => set_u32(KEY, "MirroringFPS", fps),
+        None => delete(KEY, "MirroringFPS"),
+    }
+}
+
 /// The keys that bring the pointer back to its mirror, such as `Ctrl+Alt+Z`,
 /// for someone who needs those for something else.
 pub fn mirror_hotkey() -> Keys {

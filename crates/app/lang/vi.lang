@@ -52,3 +52,5 @@ t_install_driver = Cài đặt driver
 t_parsec_needs_service = Parsec VDD cần dịch vụ ParsecDisplay
 t_msg_install_declined = Không thể cài đặt driver, quyền truy cập bị từ chối!
 t_msg_install_failed = Không thể cài đặt driver: {0}
+t_frame_rate = Tốc độ khung hình
+t_follow_display = Theo màn hình
