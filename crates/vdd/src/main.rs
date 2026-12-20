@@ -47,6 +47,9 @@ vdd [--driver parsec|idd] command [args...]
             X @R     - Set only the refresh rate R, e.g @60, @120 (hz)
                         on Powershell, you should replace '@' with 'r'
             X WxH@R  - Set full display mode as above, e.g 1920x1080@144
+    hdr X on|off     - Turn HDR on or off on the virtual display at index X, as
+                        Windows' Settings does, where Windows offers it: on
+                        parsec-idd's displays from Windows 11 23H2
     -c|custom        - List Parsec VDD's custom modes and parent GPU, which the
                         driver reads when it starts
             WxH@R... - Save up to 5 custom modes, e.g 2560x1440@144 (as administrator)
@@ -81,6 +84,7 @@ vdd [--driver parsec|idd] command [args...]
                 Some("-l" | "list") => list(driver),
                 Some("-n" | "name") => name(driver, &args),
                 Some("-s" | "set") => set(driver, &args),
+                Some("hdr") => hdr(driver, &args),
                 Some("-c" | "custom") => custom(driver, &args),
                 Some("-g" | "gpu") => set_gpu(driver, &args),
                 Some("-v" | "version") => version(driver),
@@ -214,6 +218,47 @@ vdd [--driver parsec|idd] command [args...]
         Ok(0)
     }
 
+    /// Turn a display's HDR on or off, as Windows' Settings does: where
+    /// Windows offers HDR on it, as on our own driver's displays from Windows
+    /// 11 23H2.
+    fn hdr(flag: Option<DriverKind>, args: &[String]) -> Result<i32, String> {
+        let arg = args.get(1).ok_or("Missing display index.")?;
+        let index = arg
+            .parse::<u32>()
+            .map_err(|_| format!("Invalid display index '{arg}'."))?;
+        let on = match args.get(2).map(String::as_str) {
+            Some("on") => true,
+            Some("off") => false,
+            Some(other) => return Err(format!("Invalid HDR setting '{other}': use on or off.")),
+            None => return Err("Missing HDR setting: on or off.".into()),
+        };
+        let driver = chosen(flag);
+        let displays = driver.displays().map_err(text)?;
+        let display = displays
+            .iter()
+            .find(|display| display.index == index)
+            .ok_or_else(|| text(Error::NotFound(index)))?;
+        if !display.active || display.device_name.is_empty() {
+            return Err(format!(
+                "Display index {index} is not on this session's desktop."
+            ));
+        }
+        if display.hdr.is_none() {
+            return Err(format!(
+                "Windows offers no HDR on display index {index}; parsec-idd's displays have it \
+                 from Windows 11 23H2."
+            ));
+        }
+        let word = if on { "on" } else { "off" };
+        if !vdd_core::display::set_hdr(&display.device_name, on) {
+            return Err(format!(
+                "Windows refused to turn HDR {word} on display index {index}."
+            ));
+        }
+        println!("Display index {index} has HDR {word}.");
+        Ok(0)
+    }
+
     fn remove(flag: Option<DriverKind>, args: &[String]) -> Result<i32, String> {
         let arg = args.get(1).map_or("", String::as_str);
         let all = arg == "all" || arg == "*";
@@ -304,6 +349,10 @@ vdd [--driver parsec|idd] command [args...]
                 // Back when Windows starts: parsec-idd's say so each.
                 if let Some(restore) = display.restore {
                     println!("  - Restore: {}", if restore { "on" } else { "off" });
+                }
+                // Where Windows offers HDR on it.
+                if let Some(on) = display.hdr {
+                    println!("  - HDR: {}", if on { "on" } else { "off" });
                 }
             }
             count += displays.len();
