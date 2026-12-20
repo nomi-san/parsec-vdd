@@ -14,6 +14,10 @@
 //! named in the settings file; either way its serial is patched per slot. A
 //! different block is a different monitor to the system, with nothing of the
 //! old one's arrangement.
+//!
+//! The driver's own comes in two: the block alone, and the block with an
+//! extension that tells of HDR ([`Edid::own_hdr`]), which the system asks of
+//! a monitor before it offers HDR on it.
 
 use core::fmt;
 use core::ops::Range;
@@ -86,6 +90,25 @@ const TEMPLATE: [u8; LEN] = [
     0x00, 0x00, //
     // No extension; the checksum.
     0x00, 0x00,
+];
+
+/// Where the base block says what input it takes: digital or not, its bits a
+/// component (bits 6 to 4), its interface (bits 3 to 0).
+const INPUT: usize = 20;
+/// Digital, ten bits a component, over DisplayPort: what an HDR signal takes.
+const INPUT_HDR: u8 = 0xb5;
+
+/// The extension the HDR EDID carries, up to its padding: a CTA-861 block of
+/// BT.2020 and HDR static metadata. No timings; the mode lists carry those.
+const HDR_EXTENSION: [u8; 15] = [
+    // CTA-861 revision 3; timings would start at byte 15, past the data
+    // blocks, though none follow; no underscan, audio or YCbCr.
+    0x02, 0x03, 0x0f, 0x00, //
+    // Colorimetry: BT.2020 RGB.
+    0xe3, 0x05, 0x80, 0x00, //
+    // HDR static metadata: SDR gamma and SMPTE ST 2084 (PQ), metadata type
+    // 1; content up to 993 cd/m2, a whole frame as bright, and down to black.
+    0xe6, 0x06, 0x05, 0x01, 0x8a, 0x8a, 0x00,
 ];
 
 /// The sum of a block's bytes, which a valid block's checksum makes zero.
@@ -233,6 +256,31 @@ impl Edid {
             *to = from;
         }
         Self { bytes, len: LEN }
+    }
+
+    /// The driver's own for HDR: the base block saying ten bits a component,
+    /// and a CTA-861 extension of BT.2020 and HDR static metadata.
+    pub fn own_hdr() -> Self {
+        let mut edid = Self::own();
+        edid.len = MAX_LEN;
+        if let Some(input) = edid.bytes.get_mut(INPUT) {
+            *input = INPUT_HDR;
+        }
+        if let Some(count) = edid.bytes.get_mut(EXTENSIONS) {
+            *count = 1;
+        }
+        if let Some(extension) = edid.bytes.get_mut(LEN..) {
+            // The rest of the extension stays zeros, its padding.
+            for (to, from) in extension.iter_mut().zip(HDR_EXTENSION) {
+                *to = from;
+            }
+            let total = sum(extension.get(..LEN - 1).unwrap_or(&[]));
+            if let Some(checksum) = extension.last_mut() {
+                *checksum = 0u8.wrapping_sub(total);
+            }
+        }
+        edid.seal();
+        edid
     }
 
     /// A dumped EDID: one block or two, the header first, each block's
@@ -653,5 +701,81 @@ mod tests {
         );
         let own = Edid::own().for_slot(0);
         assert!(Edid::parse(own.as_slice()).is_some(), "the driver's own");
+    }
+
+    /// The payload of a CTA-861 extension's data block with this extended
+    /// tag, after the tag.
+    fn extended_block(extension: &[u8], tag: u8) -> Option<&[u8]> {
+        let end = usize::from(extension[2]);
+        let mut at = 4;
+        while at < end {
+            let len = usize::from(extension[at] & 0x1f);
+            if extension[at] >> 5 == 7 && extension[at + 1] == tag {
+                return Some(&extension[at + 2..at + 1 + len]);
+            }
+            at += 1 + len;
+        }
+        None
+    }
+
+    #[test]
+    fn the_hdr_edid_is_the_drivers_own_with_ten_bits_and_a_cta_extension() {
+        let own = Edid::own();
+        let hdr = Edid::own_hdr();
+        assert!(valid(hdr.as_slice()), "both checksums and the count");
+        assert_eq!(hdr.as_slice().len(), MAX_LEN);
+        assert!(Edid::parse(hdr.as_slice()).is_some(), "as a dump would be");
+        for (i, (a, b)) in own.as_slice().iter().zip(hdr.as_slice()).enumerate() {
+            if ![INPUT, EXTENSIONS, LEN - 1].contains(&i) {
+                assert_eq!(a, b, "base byte {i}");
+            }
+        }
+        assert_eq!(
+            hdr.as_slice()[INPUT],
+            0xb5,
+            "digital, ten bits, DisplayPort"
+        );
+        assert_eq!(hdr.name(), own.name(), "the same name");
+        let extension = &hdr.as_slice()[LEN..];
+        assert_eq!(&extension[..2], &[0x02, 0x03], "CTA-861, revision 3");
+        // The data blocks fill bytes 4 up to where timings would start, and
+        // only padding follows them.
+        let end = usize::from(extension[2]);
+        let mut at = 4;
+        while at < end {
+            at += 1 + usize::from(extension[at] & 0x1f);
+        }
+        assert_eq!(at, end, "the data blocks end where timings would start");
+        assert!(
+            extension[end..LEN - 1].iter().all(|&b| b == 0),
+            "no timings"
+        );
+        let colorimetry = extended_block(extension, 0x05).expect("colorimetry");
+        assert_eq!(colorimetry[0] & 0x80, 0x80, "BT.2020 RGB");
+        let metadata = extended_block(extension, 0x06).expect("HDR static metadata");
+        assert_eq!(metadata[0], 0b0101, "SDR gamma and SMPTE ST 2084");
+        assert_eq!(metadata[1], 1, "static metadata type 1");
+        let luminance = |code: u8| 50.0 * 2f64.powf(f64::from(code) / 32.0);
+        let max = luminance(metadata[2]);
+        assert!((990.0..1000.0).contains(&max), "max {max} cd/m2");
+        assert_eq!(metadata[3], metadata[2], "a whole frame as bright");
+        assert_eq!(metadata[4], 0, "down to black");
+    }
+
+    #[test]
+    fn the_hdr_edid_keeps_its_extension_per_slot_and_name() {
+        let hdr = Edid::own_hdr();
+        let name = Name::new("HDR Five").expect("a name");
+        for slot in 0..u8::try_from(MAX_MONITORS).expect("fits") {
+            let edid = hdr.for_monitor(slot, Some(&name)).expect("named");
+            assert!(valid(edid.as_slice()), "slot {slot}: the checksums");
+            assert_eq!(hdr.slot_of(edid.as_slice()), Some(slot));
+            assert_eq!(edid.name(), Some(name));
+            assert_eq!(
+                &edid.as_slice()[LEN..],
+                &hdr.as_slice()[LEN..],
+                "slot {slot}: the extension untouched"
+            );
+        }
     }
 }

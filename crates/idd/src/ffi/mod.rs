@@ -244,11 +244,20 @@ idd_calls! {
     fn idd_monitor_query_hardware_cursor =
         PFN_IDDCXMONITORQUERYHARDWARECURSOR [IddCxMonitorQueryHardwareCursorTableIndex]
         (monitor: IDDCX_MONITOR, args: *const IDARG_IN_QUERY_HWCURSOR, out: *mut IDARG_OUT_QUERY_HWCURSOR) -> NTSTATUS => MISSING;
+    /// 1.10: an HDR (FP16) adapter's, which answers the SDR white level too;
+    /// the one above answers it "not supported".
+    fn idd_monitor_query_hardware_cursor3 =
+        PFN_IDDCXMONITORQUERYHARDWARECURSOR3 [IddCxMonitorQueryHardwareCursor3TableIndex]
+        (monitor: IDDCX_MONITOR, args: *const IDARG_IN_QUERY_HWCURSOR, out: *mut IDARG_OUT_QUERY_HWCURSOR3) -> HRESULT => MISSING_HR;
     fn idd_swapchain_set_device = PFN_IDDCXSWAPCHAINSETDEVICE [IddCxSwapChainSetDeviceTableIndex]
         (swapchain: IDDCX_SWAPCHAIN, args: *const IDARG_IN_SWAPCHAINSETDEVICE) -> HRESULT => MISSING_HR;
     fn idd_swapchain_release_and_acquire_buffer =
         PFN_IDDCXSWAPCHAINRELEASEANDACQUIREBUFFER [IddCxSwapChainReleaseAndAcquireBufferTableIndex]
         (swapchain: IDDCX_SWAPCHAIN, out: *mut IDARG_OUT_RELEASEANDACQUIREBUFFER) -> HRESULT => MISSING_HR;
+    /// 1.10: an HDR (FP16) adapter's, in place of the one above.
+    fn idd_swapchain_release_and_acquire_buffer2 =
+        PFN_IDDCXSWAPCHAINRELEASEANDACQUIREBUFFER2 [IddCxSwapChainReleaseAndAcquireBuffer2TableIndex]
+        (swapchain: IDDCX_SWAPCHAIN, args: *mut IDARG_IN_RELEASEANDACQUIREBUFFER2, out: *mut IDARG_OUT_RELEASEANDACQUIREBUFFER2) -> HRESULT => MISSING_HR;
     fn idd_swapchain_finished_processing_frame =
         PFN_IDDCXSWAPCHAINFINISHEDPROCESSINGFRAME [IddCxSwapChainFinishedProcessingFrameTableIndex]
         (swapchain: IDDCX_SWAPCHAIN) -> HRESULT => MISSING_HR;

@@ -1683,6 +1683,36 @@ const _: () = {
     ["Offset of field: DXGI_SAMPLE_DESC::Quality"]
         [::std::mem::offset_of!(DXGI_SAMPLE_DESC, Quality) - 4usize];
 };
+pub const DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709: DXGI_COLOR_SPACE_TYPE = 0;
+pub const DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709: DXGI_COLOR_SPACE_TYPE = 1;
+pub const DXGI_COLOR_SPACE_RGB_STUDIO_G22_NONE_P709: DXGI_COLOR_SPACE_TYPE = 2;
+pub const DXGI_COLOR_SPACE_RGB_STUDIO_G22_NONE_P2020: DXGI_COLOR_SPACE_TYPE = 3;
+pub const DXGI_COLOR_SPACE_RESERVED: DXGI_COLOR_SPACE_TYPE = 4;
+pub const DXGI_COLOR_SPACE_YCBCR_FULL_G22_NONE_P709_X601: DXGI_COLOR_SPACE_TYPE = 5;
+pub const DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601: DXGI_COLOR_SPACE_TYPE = 6;
+pub const DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P601: DXGI_COLOR_SPACE_TYPE = 7;
+pub const DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709: DXGI_COLOR_SPACE_TYPE = 8;
+pub const DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709: DXGI_COLOR_SPACE_TYPE = 9;
+pub const DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P2020: DXGI_COLOR_SPACE_TYPE = 10;
+pub const DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P2020: DXGI_COLOR_SPACE_TYPE = 11;
+pub const DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020: DXGI_COLOR_SPACE_TYPE = 12;
+pub const DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020: DXGI_COLOR_SPACE_TYPE = 13;
+pub const DXGI_COLOR_SPACE_RGB_STUDIO_G2084_NONE_P2020: DXGI_COLOR_SPACE_TYPE = 14;
+pub const DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_TOPLEFT_P2020: DXGI_COLOR_SPACE_TYPE = 15;
+pub const DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_TOPLEFT_P2020: DXGI_COLOR_SPACE_TYPE = 16;
+pub const DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P2020: DXGI_COLOR_SPACE_TYPE = 17;
+pub const DXGI_COLOR_SPACE_YCBCR_STUDIO_GHLG_TOPLEFT_P2020: DXGI_COLOR_SPACE_TYPE = 18;
+pub const DXGI_COLOR_SPACE_YCBCR_FULL_GHLG_TOPLEFT_P2020: DXGI_COLOR_SPACE_TYPE = 19;
+pub const DXGI_COLOR_SPACE_RGB_STUDIO_G24_NONE_P709: DXGI_COLOR_SPACE_TYPE = 20;
+pub const DXGI_COLOR_SPACE_RGB_STUDIO_G24_NONE_P2020: DXGI_COLOR_SPACE_TYPE = 21;
+pub const DXGI_COLOR_SPACE_YCBCR_STUDIO_G24_LEFT_P709: DXGI_COLOR_SPACE_TYPE = 22;
+pub const DXGI_COLOR_SPACE_YCBCR_STUDIO_G24_LEFT_P2020: DXGI_COLOR_SPACE_TYPE = 23;
+pub const DXGI_COLOR_SPACE_YCBCR_STUDIO_G24_TOPLEFT_P2020: DXGI_COLOR_SPACE_TYPE = 24;
+pub const DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P2020: DXGI_COLOR_SPACE_TYPE = 25;
+pub const DXGI_COLOR_SPACE_RGB_FULL_G22EXT_NONE_P709: DXGI_COLOR_SPACE_TYPE = 26;
+pub const DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P3: DXGI_COLOR_SPACE_TYPE = 27;
+pub const DXGI_COLOR_SPACE_CUSTOM: DXGI_COLOR_SPACE_TYPE = -1;
+pub type DXGI_COLOR_SPACE_TYPE = ::std::os::raw::c_int;
 pub const DXGI_FORMAT_UNKNOWN: DXGI_FORMAT = 0;
 pub const DXGI_FORMAT_R32G32B32A32_TYPELESS: DXGI_FORMAT = 1;
 pub const DXGI_FORMAT_R32G32B32A32_FLOAT: DXGI_FORMAT = 2;
@@ -2369,6 +2399,15 @@ pub const IDDCX_COLOR_SPACE_G22_P709: IDDCX_COLOR_SPACE = 1;
 pub const IDDCX_COLOR_SPACE_G2084_P2020: IDDCX_COLOR_SPACE = 2;
 pub const IDDCX_COLOR_SPACE_G22_P709_WCG: IDDCX_COLOR_SPACE = 3;
 pub type IDDCX_COLOR_SPACE = UINT;
+pub const IDDCX_METADATA2_VALID_FLAGS_NONE: IDDCX_METADATA2_VALID_FLAGS = 0;
+pub const IDDCX_METADATA2_VALID_FLAGS_SYSTEMBUFFERINFO: IDDCX_METADATA2_VALID_FLAGS = 1;
+pub const IDDCX_METADATA2_VALID_FLAGS_HDR10METADATA: IDDCX_METADATA2_VALID_FLAGS = 2;
+pub type IDDCX_METADATA2_VALID_FLAGS = UINT;
+pub const IDDCX_HDR10_FRAME_METADATA_TYPE_UNINITIALIZED: IDDCX_HDR10_FRAME_METADATA_TYPE = 0;
+pub const IDDCX_HDR10_FRAME_METADATA_TYPE_DEFAULT: IDDCX_HDR10_FRAME_METADATA_TYPE = 1;
+pub const IDDCX_HDR10_FRAME_METADATA_TYPE_UNCHANGED: IDDCX_HDR10_FRAME_METADATA_TYPE = 2;
+pub const IDDCX_HDR10_FRAME_METADATA_TYPE_NEW: IDDCX_HDR10_FRAME_METADATA_TYPE = 3;
+pub type IDDCX_HDR10_FRAME_METADATA_TYPE = UINT;
 pub type PFN_IDD_CX = ::std::option::Option<unsafe extern "C" fn()>;
 pub type PIDD_DRIVER_GLOBALS = *mut IDD_DRIVER_GLOBALS;
 pub const IddCxDeviceInitConfigTableIndex: _IDDFUNCENUM = 0;
@@ -4125,6 +4164,44 @@ const _: () = {
 };
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
+pub struct IDDCX_SYSTEM_BUFFER_INFO {
+    pub Size: UINT,
+    pub Pitch: UINT,
+    pub Height: UINT,
+    pub Width: UINT,
+    pub Format: DXGI_FORMAT,
+    pub pBuffer: *mut ::std::os::raw::c_void,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of IDDCX_SYSTEM_BUFFER_INFO"]
+        [::std::mem::size_of::<IDDCX_SYSTEM_BUFFER_INFO>() - 32usize];
+    ["Alignment of IDDCX_SYSTEM_BUFFER_INFO"]
+        [::std::mem::align_of::<IDDCX_SYSTEM_BUFFER_INFO>() - 8usize];
+    ["Offset of field: IDDCX_SYSTEM_BUFFER_INFO::Size"]
+        [::std::mem::offset_of!(IDDCX_SYSTEM_BUFFER_INFO, Size) - 0usize];
+    ["Offset of field: IDDCX_SYSTEM_BUFFER_INFO::Pitch"]
+        [::std::mem::offset_of!(IDDCX_SYSTEM_BUFFER_INFO, Pitch) - 4usize];
+    ["Offset of field: IDDCX_SYSTEM_BUFFER_INFO::Height"]
+        [::std::mem::offset_of!(IDDCX_SYSTEM_BUFFER_INFO, Height) - 8usize];
+    ["Offset of field: IDDCX_SYSTEM_BUFFER_INFO::Width"]
+        [::std::mem::offset_of!(IDDCX_SYSTEM_BUFFER_INFO, Width) - 12usize];
+    ["Offset of field: IDDCX_SYSTEM_BUFFER_INFO::Format"]
+        [::std::mem::offset_of!(IDDCX_SYSTEM_BUFFER_INFO, Format) - 16usize];
+    ["Offset of field: IDDCX_SYSTEM_BUFFER_INFO::pBuffer"]
+        [::std::mem::offset_of!(IDDCX_SYSTEM_BUFFER_INFO, pBuffer) - 24usize];
+};
+impl Default for IDDCX_SYSTEM_BUFFER_INFO {
+    fn default() -> Self {
+        let mut s = ::std::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::std::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
 pub struct IDDCX_WIRE_BITS_PER_COMPONENT {
     pub Rgb: IDDCX_BITS_PER_COMPONENT,
     pub YCbCr444: IDDCX_BITS_PER_COMPONENT,
@@ -4486,6 +4563,169 @@ impl Default for IDARG_IN_COMMITMODES2 {
         }
     }
 }
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct IDARG_IN_RELEASEANDACQUIREBUFFER2 {
+    pub Size: UINT,
+    pub AcquireSystemMemoryBuffer: BOOL,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of IDARG_IN_RELEASEANDACQUIREBUFFER2"]
+        [::std::mem::size_of::<IDARG_IN_RELEASEANDACQUIREBUFFER2>() - 8usize];
+    ["Alignment of IDARG_IN_RELEASEANDACQUIREBUFFER2"]
+        [::std::mem::align_of::<IDARG_IN_RELEASEANDACQUIREBUFFER2>() - 4usize];
+    ["Offset of field: IDARG_IN_RELEASEANDACQUIREBUFFER2::Size"]
+        [::std::mem::offset_of!(IDARG_IN_RELEASEANDACQUIREBUFFER2, Size) - 0usize];
+    ["Offset of field: IDARG_IN_RELEASEANDACQUIREBUFFER2::AcquireSystemMemoryBuffer"][::std::mem::offset_of!(
+        IDARG_IN_RELEASEANDACQUIREBUFFER2,
+        AcquireSystemMemoryBuffer
+    ) - 4usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct IDDCX_HDR10_FRAME_METADATA {
+    pub Type: IDDCX_HDR10_FRAME_METADATA_TYPE,
+    pub NewMetaData: IDDCX_HDR10_METADATA,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of IDDCX_HDR10_FRAME_METADATA"]
+        [::std::mem::size_of::<IDDCX_HDR10_FRAME_METADATA>() - 28usize];
+    ["Alignment of IDDCX_HDR10_FRAME_METADATA"]
+        [::std::mem::align_of::<IDDCX_HDR10_FRAME_METADATA>() - 4usize];
+    ["Offset of field: IDDCX_HDR10_FRAME_METADATA::Type"]
+        [::std::mem::offset_of!(IDDCX_HDR10_FRAME_METADATA, Type) - 0usize];
+    ["Offset of field: IDDCX_HDR10_FRAME_METADATA::NewMetaData"]
+        [::std::mem::offset_of!(IDDCX_HDR10_FRAME_METADATA, NewMetaData) - 4usize];
+};
+impl Default for IDDCX_HDR10_FRAME_METADATA {
+    fn default() -> Self {
+        let mut s = ::std::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::std::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct IDDCX_METADATA2 {
+    pub Size: UINT,
+    pub ValidFlags: IDDCX_METADATA2_VALID_FLAGS,
+    pub PresentationFrameNumber: UINT,
+    pub DirtyRectCount: UINT,
+    pub HwProtectedSurface: BOOL,
+    pub PresentDisplayQPCTime: UINT64,
+    pub pSurface: *mut IDXGIResource,
+    pub SurfaceColorSpace: DXGI_COLOR_SPACE_TYPE,
+    pub SdrWhiteLevel: UINT,
+    pub SystemBufferInfo: IDDCX_SYSTEM_BUFFER_INFO,
+    pub Hdr10FrameMetaData: IDDCX_HDR10_FRAME_METADATA,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of IDDCX_METADATA2"][::std::mem::size_of::<IDDCX_METADATA2>() - 112usize];
+    ["Alignment of IDDCX_METADATA2"][::std::mem::align_of::<IDDCX_METADATA2>() - 8usize];
+    ["Offset of field: IDDCX_METADATA2::Size"]
+        [::std::mem::offset_of!(IDDCX_METADATA2, Size) - 0usize];
+    ["Offset of field: IDDCX_METADATA2::ValidFlags"]
+        [::std::mem::offset_of!(IDDCX_METADATA2, ValidFlags) - 4usize];
+    ["Offset of field: IDDCX_METADATA2::PresentationFrameNumber"]
+        [::std::mem::offset_of!(IDDCX_METADATA2, PresentationFrameNumber) - 8usize];
+    ["Offset of field: IDDCX_METADATA2::DirtyRectCount"]
+        [::std::mem::offset_of!(IDDCX_METADATA2, DirtyRectCount) - 12usize];
+    ["Offset of field: IDDCX_METADATA2::HwProtectedSurface"]
+        [::std::mem::offset_of!(IDDCX_METADATA2, HwProtectedSurface) - 16usize];
+    ["Offset of field: IDDCX_METADATA2::PresentDisplayQPCTime"]
+        [::std::mem::offset_of!(IDDCX_METADATA2, PresentDisplayQPCTime) - 24usize];
+    ["Offset of field: IDDCX_METADATA2::pSurface"]
+        [::std::mem::offset_of!(IDDCX_METADATA2, pSurface) - 32usize];
+    ["Offset of field: IDDCX_METADATA2::SurfaceColorSpace"]
+        [::std::mem::offset_of!(IDDCX_METADATA2, SurfaceColorSpace) - 40usize];
+    ["Offset of field: IDDCX_METADATA2::SdrWhiteLevel"]
+        [::std::mem::offset_of!(IDDCX_METADATA2, SdrWhiteLevel) - 44usize];
+    ["Offset of field: IDDCX_METADATA2::SystemBufferInfo"]
+        [::std::mem::offset_of!(IDDCX_METADATA2, SystemBufferInfo) - 48usize];
+    ["Offset of field: IDDCX_METADATA2::Hdr10FrameMetaData"]
+        [::std::mem::offset_of!(IDDCX_METADATA2, Hdr10FrameMetaData) - 80usize];
+};
+impl Default for IDDCX_METADATA2 {
+    fn default() -> Self {
+        let mut s = ::std::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::std::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct IDARG_OUT_RELEASEANDACQUIREBUFFER2 {
+    pub MetaData: IDDCX_METADATA2,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of IDARG_OUT_RELEASEANDACQUIREBUFFER2"]
+        [::std::mem::size_of::<IDARG_OUT_RELEASEANDACQUIREBUFFER2>() - 112usize];
+    ["Alignment of IDARG_OUT_RELEASEANDACQUIREBUFFER2"]
+        [::std::mem::align_of::<IDARG_OUT_RELEASEANDACQUIREBUFFER2>() - 8usize];
+    ["Offset of field: IDARG_OUT_RELEASEANDACQUIREBUFFER2::MetaData"]
+        [::std::mem::offset_of!(IDARG_OUT_RELEASEANDACQUIREBUFFER2, MetaData) - 0usize];
+};
+impl Default for IDARG_OUT_RELEASEANDACQUIREBUFFER2 {
+    fn default() -> Self {
+        let mut s = ::std::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::std::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct IDARG_OUT_QUERY_HWCURSOR3 {
+    pub IsCursorVisible: BOOL,
+    pub X: INT,
+    pub Y: INT,
+    pub IsCursorShapeUpdated: BOOL,
+    pub CursorShapeInfo: IDDCX_CURSOR_SHAPE_INFO,
+    pub PositionValid: BOOL,
+    pub PositionId: UINT,
+    pub SdrWhiteLevel: UINT,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of IDARG_OUT_QUERY_HWCURSOR3"]
+        [::std::mem::size_of::<IDARG_OUT_QUERY_HWCURSOR3>() - 60usize];
+    ["Alignment of IDARG_OUT_QUERY_HWCURSOR3"]
+        [::std::mem::align_of::<IDARG_OUT_QUERY_HWCURSOR3>() - 4usize];
+    ["Offset of field: IDARG_OUT_QUERY_HWCURSOR3::IsCursorVisible"]
+        [::std::mem::offset_of!(IDARG_OUT_QUERY_HWCURSOR3, IsCursorVisible) - 0usize];
+    ["Offset of field: IDARG_OUT_QUERY_HWCURSOR3::X"]
+        [::std::mem::offset_of!(IDARG_OUT_QUERY_HWCURSOR3, X) - 4usize];
+    ["Offset of field: IDARG_OUT_QUERY_HWCURSOR3::Y"]
+        [::std::mem::offset_of!(IDARG_OUT_QUERY_HWCURSOR3, Y) - 8usize];
+    ["Offset of field: IDARG_OUT_QUERY_HWCURSOR3::IsCursorShapeUpdated"]
+        [::std::mem::offset_of!(IDARG_OUT_QUERY_HWCURSOR3, IsCursorShapeUpdated) - 12usize];
+    ["Offset of field: IDARG_OUT_QUERY_HWCURSOR3::CursorShapeInfo"]
+        [::std::mem::offset_of!(IDARG_OUT_QUERY_HWCURSOR3, CursorShapeInfo) - 16usize];
+    ["Offset of field: IDARG_OUT_QUERY_HWCURSOR3::PositionValid"]
+        [::std::mem::offset_of!(IDARG_OUT_QUERY_HWCURSOR3, PositionValid) - 48usize];
+    ["Offset of field: IDARG_OUT_QUERY_HWCURSOR3::PositionId"]
+        [::std::mem::offset_of!(IDARG_OUT_QUERY_HWCURSOR3, PositionId) - 52usize];
+    ["Offset of field: IDARG_OUT_QUERY_HWCURSOR3::SdrWhiteLevel"]
+        [::std::mem::offset_of!(IDARG_OUT_QUERY_HWCURSOR3, SdrWhiteLevel) - 56usize];
+};
+impl Default for IDARG_OUT_QUERY_HWCURSOR3 {
+    fn default() -> Self {
+        let mut s = ::std::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::std::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
 pub type PFN_IDDCXDEVICEINITCONFIG = ::std::option::Option<
     unsafe extern "C" fn(
         DriverGlobals: PIDD_DRIVER_GLOBALS,
@@ -4586,6 +4826,22 @@ pub type PFN_IDDCXADAPTERSETRENDERADAPTER = ::std::option::Option<
         AdapterObject: IDDCX_ADAPTER,
         pInArgs: *const IDARG_IN_ADAPTERSETRENDERADAPTER,
     ),
+>;
+pub type PFN_IDDCXSWAPCHAINRELEASEANDACQUIREBUFFER2 = ::std::option::Option<
+    unsafe extern "C" fn(
+        DriverGlobals: PIDD_DRIVER_GLOBALS,
+        SwapChainObject: IDDCX_SWAPCHAIN,
+        pInArgs: *mut IDARG_IN_RELEASEANDACQUIREBUFFER2,
+        pOutArgs: *mut IDARG_OUT_RELEASEANDACQUIREBUFFER2,
+    ) -> HRESULT,
+>;
+pub type PFN_IDDCXMONITORQUERYHARDWARECURSOR3 = ::std::option::Option<
+    unsafe extern "C" fn(
+        DriverGlobals: PIDD_DRIVER_GLOBALS,
+        MonitorObject: IDDCX_MONITOR,
+        pInArgs: *const IDARG_IN_QUERY_HWCURSOR,
+        pOutArgs: *mut IDARG_OUT_QUERY_HWCURSOR3,
+    ) -> HRESULT,
 >;
 unsafe extern "C" {
     pub static mut WdfFunctions_02025: *const WDFFUNC;

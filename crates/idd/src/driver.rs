@@ -2,6 +2,8 @@
 //! adapter's start, the modes, and the control interface's requests
 //!.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use log::{info, warn};
 use parsec_idd_proto::CONTROL_INTERFACE;
 use parsec_idd_proto::control::{
@@ -14,21 +16,29 @@ use crate::ffi::{
     DISPLAYCONFIG_2DREGION, DISPLAYCONFIG_RATIONAL, DISPLAYCONFIG_SCANLINE_ORDERING_PROGRESSIVE,
     DISPLAYCONFIG_TARGET_MODE, DISPLAYCONFIG_VIDEO_SIGNAL_INFO,
     DISPLAYCONFIG_VIDEO_SIGNAL_INFO__bindgen_ty_1, IDARG_IN_ADAPTER_INIT_FINISHED,
-    IDARG_IN_COMMITMODES, IDARG_IN_GETDEFAULTDESCRIPTIONMODES, IDARG_IN_PARSEMONITORDESCRIPTION,
-    IDARG_IN_QUERYTARGETMODES, IDARG_OUT_GETDEFAULTDESCRIPTIONMODES, IDARG_OUT_GETVERSION,
-    IDARG_OUT_PARSEMONITORDESCRIPTION, IDARG_OUT_QUERYTARGETMODES, IDD_CX_CLIENT_CONFIG,
-    IDDCX_ADAPTER, IDDCX_MONITOR, IDDCX_MONITOR_MODE, IDDCX_MONITOR_MODE_ORIGIN,
+    IDARG_IN_COMMITMODES, IDARG_IN_COMMITMODES2, IDARG_IN_GETDEFAULTDESCRIPTIONMODES,
+    IDARG_IN_MONITOR_SET_DEFAULT_HDR_METADATA, IDARG_IN_PARSEMONITORDESCRIPTION,
+    IDARG_IN_PARSEMONITORDESCRIPTION2, IDARG_IN_QUERYTARGET_INFO, IDARG_IN_QUERYTARGETMODES,
+    IDARG_IN_QUERYTARGETMODES2, IDARG_IN_SET_GAMMARAMP, IDARG_OUT_GETDEFAULTDESCRIPTIONMODES,
+    IDARG_OUT_GETVERSION, IDARG_OUT_PARSEMONITORDESCRIPTION, IDARG_OUT_QUERYTARGET_INFO,
+    IDARG_OUT_QUERYTARGETMODES, IDD_CX_CLIENT_CONFIG, IDDCX_ADAPTER, IDDCX_BITS_PER_COMPONENT_8,
+    IDDCX_BITS_PER_COMPONENT_10, IDDCX_BITS_PER_COMPONENT_NONE, IDDCX_COLOR_SPACE_G2084_P2020,
+    IDDCX_MONITOR, IDDCX_MONITOR_DESCRIPTION, IDDCX_MONITOR_MODE, IDDCX_MONITOR_MODE_ORIGIN,
     IDDCX_MONITOR_MODE_ORIGIN_DRIVER, IDDCX_MONITOR_MODE_ORIGIN_MONITORDESCRIPTOR,
-    IDDCX_PATH_FLAGS_ACTIVE, IDDCX_TARGET_MODE, INDEX_IDD_CX_CLIENT_CONFIG,
-    INDEX_IDDCX_MONITOR_MODE, INDEX_IDDCX_TARGET_MODE, NTSTATUS, PCUNICODE_STRING, PDRIVER_OBJECT,
-    PVOID, PWDFDEVICE_INIT, STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_DEVICE_REQUEST,
-    STATUS_INVALID_PARAMETER, STATUS_SUCCESS, ULONG, ULONG_PTR, WDF_DRIVER_CONFIG,
-    WDF_FILEOBJECT_CONFIG, WDF_PNPPOWER_EVENT_CALLBACKS, WDF_POWER_DEVICE_STATE, WDFDEVICE,
-    WDFDRIVER, WDFFILEOBJECT, WDFREQUEST, WdfFileObjectWdfCannotUseFsContexts, WdfUseDefault,
-    bound_down, idd_device_init_config, idd_device_initialize, idd_get_version, idd_size,
-    nt_success, object_attributes, size_of, wdf_device_create, wdf_device_create_device_interface,
-    wdf_device_init_set_file_object_config, wdf_device_init_set_pnp_power_event_callbacks,
-    wdf_driver_create, wdf_request_complete_with_information, wdf_request_get_file_object,
+    IDDCX_MONITOR_MODE2, IDDCX_PATH_FLAGS_ACTIVE, IDDCX_TARGET_CAPS_HIGH_COLOR_SPACE,
+    IDDCX_TARGET_CAPS_WIDE_COLOR_SPACE, IDDCX_TARGET_MODE, IDDCX_TARGET_MODE2,
+    IDDCX_WIRE_BITS_PER_COMPONENT, INDEX_IDD_CX_CLIENT_CONFIG, INDEX_IDDCX_MONITOR_MODE,
+    INDEX_IDDCX_MONITOR_MODE2, INDEX_IDDCX_TARGET_MODE, INDEX_IDDCX_TARGET_MODE2,
+    IddCxMonitorQueryHardwareCursor3TableIndex, IddCxSwapChainReleaseAndAcquireBuffer2TableIndex,
+    NTSTATUS, PCUNICODE_STRING, PDRIVER_OBJECT, PVOID, PWDFDEVICE_INIT, STATUS_BUFFER_TOO_SMALL,
+    STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_PARAMETER, STATUS_SUCCESS, ULONG, ULONG_PTR,
+    WDF_DRIVER_CONFIG, WDF_FILEOBJECT_CONFIG, WDF_PNPPOWER_EVENT_CALLBACKS, WDF_POWER_DEVICE_STATE,
+    WDFDEVICE, WDFDRIVER, WDFFILEOBJECT, WDFREQUEST, WdfFileObjectWdfCannotUseFsContexts,
+    WdfUseDefault, bound_down, idd_device_init_config, idd_device_initialize, idd_get_version,
+    idd_has, idd_size, nt_success, object_attributes, size_of, wdf_device_create,
+    wdf_device_create_device_interface, wdf_device_init_set_file_object_config,
+    wdf_device_init_set_pnp_power_event_callbacks, wdf_driver_create,
+    wdf_request_complete_with_information, wdf_request_get_file_object,
     wdf_request_retrieve_input_buffer, wdf_request_retrieve_output_buffer,
 };
 use crate::monitor::{self, Handle, status_word};
@@ -65,6 +75,16 @@ pub(crate) unsafe fn entry(driver: PDRIVER_OBJECT, registry: PCUNICODE_STRING) -
     status
 }
 
+/// Whether the adapter declares HDR (FP16): where the class is 1.10 or newer,
+/// the first with the calls such an adapter must use in place of the old ones.
+/// Set at device add, before anything reads it.
+static HDR: AtomicBool = AtomicBool::new(false);
+
+/// Whether this adapter declared HDR to the class.
+pub(crate) fn hdr() -> bool {
+    HDR.load(Ordering::Relaxed)
+}
+
 unsafe extern "C" fn device_add(_driver: WDFDRIVER, init: PWDFDEVICE_INIT) -> NTSTATUS {
     let mut init = init;
     let mut power = WDF_PNPPOWER_EVENT_CALLBACKS {
@@ -81,7 +101,10 @@ unsafe extern "C" fn device_add(_driver: WDFDRIVER, init: PWDFDEVICE_INIT) -> NT
         FileObjectClass: WdfFileObjectWdfCannotUseFsContexts,
         ..Default::default()
     };
-    let config = IDD_CX_CLIENT_CONFIG {
+    let hdr = idd_has(IddCxSwapChainReleaseAndAcquireBuffer2TableIndex)
+        && idd_has(IddCxMonitorQueryHardwareCursor3TableIndex);
+    HDR.store(hdr, Ordering::Relaxed);
+    let mut config = IDD_CX_CLIENT_CONFIG {
         Size: idd_size::<IDD_CX_CLIENT_CONFIG>(INDEX_IDD_CX_CLIENT_CONFIG),
         EvtIddCxDeviceIoControl: Some(io_control),
         EvtIddCxParseMonitorDescription: Some(parse_monitor_description),
@@ -93,6 +116,17 @@ unsafe extern "C" fn device_add(_driver: WDFDRIVER, init: PWDFDEVICE_INIT) -> NT
         EvtIddCxMonitorUnassignSwapChain: Some(swapchain::unassign),
         ..Default::default()
     };
+    if hdr {
+        // What an FP16 adapter must answer: the modes with their wire format,
+        // the paths with theirs, what the targets can show, and the HDR
+        // metadata and gamma ramp Windows hands down.
+        config.EvtIddCxParseMonitorDescription2 = Some(parse_monitor_description2);
+        config.EvtIddCxMonitorQueryTargetModes2 = Some(query_target_modes2);
+        config.EvtIddCxAdapterCommitModes2 = Some(commit_modes2);
+        config.EvtIddCxAdapterQueryTargetInfo = Some(query_target_info);
+        config.EvtIddCxMonitorSetDefaultHdrMetaData = Some(set_default_hdr_metadata);
+        config.EvtIddCxMonitorSetGammaRamp = Some(set_gamma_ramp);
+    }
     // SAFETY: the framework's device init, before the device is created;
     // live configuration for each call.
     let status = unsafe {
@@ -142,11 +176,12 @@ unsafe extern "C" fn device_add(_driver: WDFDRIVER, init: PWDFDEVICE_INIT) -> NT
     } else {
         0
     };
+    let hdr = if hdr { ", HDR" } else { "" };
     match bound_down() {
         Some((calls, structures)) => info!(
-            "device added, class={class:#x}, bound down to its {calls} calls and {structures} structures"
+            "device added, class={class:#x}, bound down to its {calls} calls and {structures} structures{hdr}"
         ),
-        None => info!("device added, class={class:#x}"),
+        None => info!("device added, class={class:#x}{hdr}"),
     }
     STATUS_SUCCESS
 }
@@ -224,19 +259,56 @@ fn target_mode(mode: Mode) -> IDDCX_TARGET_MODE {
     }
 }
 
+// The HDR callbacks' modes, which only a class from 1.10 on asks for: the
+// same size there, so again the driver's stride is the class's.
+const _: () = assert!(core::mem::size_of::<IDDCX_MONITOR_MODE2>() == 72);
+const _: () = assert!(core::mem::size_of::<IDDCX_TARGET_MODE2>() == 80);
+
+/// What every mode may carry on the wire, for the HDR callbacks: RGB at 8
+/// bits a component, or 10 for HDR.
+fn wire_bits() -> IDDCX_WIRE_BITS_PER_COMPONENT {
+    IDDCX_WIRE_BITS_PER_COMPONENT {
+        Rgb: IDDCX_BITS_PER_COMPONENT_8 | IDDCX_BITS_PER_COMPONENT_10,
+        YCbCr444: IDDCX_BITS_PER_COMPONENT_NONE,
+        YCbCr422: IDDCX_BITS_PER_COMPONENT_NONE,
+        YCbCr420: IDDCX_BITS_PER_COMPONENT_NONE,
+    }
+}
+
+fn monitor_mode2(mode: Mode, origin: IDDCX_MONITOR_MODE_ORIGIN) -> IDDCX_MONITOR_MODE2 {
+    IDDCX_MONITOR_MODE2 {
+        Size: idd_size::<IDDCX_MONITOR_MODE2>(INDEX_IDDCX_MONITOR_MODE2),
+        Origin: origin,
+        MonitorVideoSignalInfo: signal(mode, 0),
+        BitsPerComponent: wire_bits(),
+    }
+}
+
+fn target_mode2(mode: Mode) -> IDDCX_TARGET_MODE2 {
+    IDDCX_TARGET_MODE2 {
+        Size: idd_size::<IDDCX_TARGET_MODE2>(INDEX_IDDCX_TARGET_MODE2),
+        TargetVideoSignalInfo: DISPLAYCONFIG_TARGET_MODE {
+            targetVideoSignalInfo: signal(mode, 1),
+        },
+        // As in `target_mode`.
+        RequiredBandwidth: 0,
+        BitsPerComponent: wire_bits(),
+    }
+}
+
 /// Answer a mode query: the count alone when no buffer came, the modes when
-/// it is large enough, too small otherwise.
+/// it is large enough, too small otherwise; each made by `make`.
 ///
 /// # Safety
 ///
 /// `buffer` holds `capacity` modes, or is null with a capacity of zero.
-unsafe fn fill_monitor_modes(
+unsafe fn fill_monitor_modes<T>(
     modes: &ModeList,
-    origin: IDDCX_MONITOR_MODE_ORIGIN,
     capacity: u32,
-    buffer: *mut IDDCX_MONITOR_MODE,
+    buffer: *mut T,
     count: &mut u32,
     preferred: &mut u32,
+    make: impl Fn(Mode) -> T,
 ) -> NTSTATUS {
     let modes = modes.as_slice();
     *count = u32::try_from(modes.len()).unwrap_or(0);
@@ -249,10 +321,26 @@ unsafe fn fill_monitor_modes(
     }
     for (i, mode) in modes.iter().enumerate() {
         // SAFETY: within the caller's buffer, checked above.
-        unsafe { buffer.add(i).write(monitor_mode(*mode, origin)) };
+        unsafe { buffer.add(i).write(make(*mode)) };
     }
     *preferred = 0;
     STATUS_SUCCESS
+}
+
+/// The modes of the monitor whose EDID a description is.
+fn description_modes(description: &IDDCX_MONITOR_DESCRIPTION) -> Option<ModeList> {
+    let length = usize::try_from(description.DataSize).unwrap_or(0);
+    let bytes = if description.pData.is_null() {
+        &[][..]
+    } else {
+        // SAFETY: the description the class handed over, `DataSize` bytes.
+        unsafe { core::slice::from_raw_parts(description.pData.cast::<u8>(), length) }
+    };
+    let modes = monitor::modes_for_description(bytes);
+    if modes.is_none() {
+        warn!("a description of no slot, length={length}");
+    }
+    modes
 }
 
 unsafe extern "C" fn parse_monitor_description(
@@ -263,27 +351,44 @@ unsafe extern "C" fn parse_monitor_description(
     let (Some(args), Some(out)) = (unsafe { args.as_ref() }, unsafe { out.as_mut() }) else {
         return STATUS_INVALID_PARAMETER;
     };
-    let description = args.MonitorDescription;
-    let length = usize::try_from(description.DataSize).unwrap_or(0);
-    let bytes = if description.pData.is_null() {
-        &[][..]
-    } else {
-        // SAFETY: the description the class handed over, `DataSize` bytes.
-        unsafe { core::slice::from_raw_parts(description.pData.cast::<u8>(), length) }
-    };
-    let Some(modes) = monitor::modes_for_description(bytes) else {
-        warn!("a description of no slot, length={length}");
+    let Some(modes) = description_modes(&args.MonitorDescription) else {
         return STATUS_INVALID_PARAMETER;
     };
     // SAFETY: the class's buffer and its count.
     unsafe {
         fill_monitor_modes(
             &modes,
-            IDDCX_MONITOR_MODE_ORIGIN_MONITORDESCRIPTOR,
             args.MonitorModeBufferInputCount,
             args.pMonitorModes,
             &mut out.MonitorModeBufferOutputCount,
             &mut out.PreferredMonitorModeIdx,
+            |mode| monitor_mode(mode, IDDCX_MONITOR_MODE_ORIGIN_MONITORDESCRIPTOR),
+        )
+    }
+}
+
+/// [`parse_monitor_description`], for an HDR adapter: the same modes, with
+/// their wire format.
+unsafe extern "C" fn parse_monitor_description2(
+    args: *const IDARG_IN_PARSEMONITORDESCRIPTION2,
+    out: *mut IDARG_OUT_PARSEMONITORDESCRIPTION,
+) -> NTSTATUS {
+    // SAFETY: the class's arguments, live for the call.
+    let (Some(args), Some(out)) = (unsafe { args.as_ref() }, unsafe { out.as_mut() }) else {
+        return STATUS_INVALID_PARAMETER;
+    };
+    let Some(modes) = description_modes(&args.MonitorDescription) else {
+        return STATUS_INVALID_PARAMETER;
+    };
+    // SAFETY: the class's buffer and its count.
+    unsafe {
+        fill_monitor_modes(
+            &modes,
+            args.MonitorModeBufferInputCount,
+            args.pMonitorModes,
+            &mut out.MonitorModeBufferOutputCount,
+            &mut out.PreferredMonitorModeIdx,
+            |mode| monitor_mode2(mode, IDDCX_MONITOR_MODE_ORIGIN_MONITORDESCRIPTOR),
         )
     }
 }
@@ -304,13 +409,40 @@ unsafe extern "C" fn default_description_modes(
     unsafe {
         fill_monitor_modes(
             &modes,
-            IDDCX_MONITOR_MODE_ORIGIN_DRIVER,
             args.DefaultMonitorModeBufferInputCount,
             args.pDefaultMonitorModes,
             &mut out.DefaultMonitorModeBufferOutputCount,
             &mut out.PreferredMonitorModeIdx,
+            |mode| monitor_mode(mode, IDDCX_MONITOR_MODE_ORIGIN_DRIVER),
         )
     }
+}
+
+/// Answer a target mode query with the monitor's modes, each made by `make`;
+/// the count alone when the buffer is too small.
+///
+/// # Safety
+///
+/// `buffer` holds `capacity` modes, or is null.
+unsafe fn fill_target_modes<T>(
+    monitor: IDDCX_MONITOR,
+    capacity: u32,
+    buffer: *mut T,
+    out: &mut IDARG_OUT_QUERYTARGETMODES,
+    make: fn(Mode) -> T,
+) -> NTSTATUS {
+    let Some(modes) = monitor::modes_for_monitor(Handle(monitor)) else {
+        return STATUS_INVALID_PARAMETER;
+    };
+    let modes = modes.as_slice();
+    out.TargetModeBufferOutputCount = u32::try_from(modes.len()).unwrap_or(0);
+    if usize::try_from(capacity).unwrap_or(0) >= modes.len() && !buffer.is_null() {
+        for (i, mode) in modes.iter().enumerate() {
+            // SAFETY: within the class's buffer, checked above.
+            unsafe { buffer.add(i).write(make(*mode)) };
+        }
+    }
+    STATUS_SUCCESS
 }
 
 unsafe extern "C" fn query_target_modes(
@@ -322,19 +454,49 @@ unsafe extern "C" fn query_target_modes(
     let (Some(args), Some(out)) = (unsafe { args.as_ref() }, unsafe { out.as_mut() }) else {
         return STATUS_INVALID_PARAMETER;
     };
-    let Some(modes) = monitor::modes_for_monitor(Handle(monitor)) else {
+    // SAFETY: the class's buffer and its count.
+    unsafe {
+        fill_target_modes(
+            monitor,
+            args.TargetModeBufferInputCount,
+            args.pTargetModes,
+            out,
+            target_mode,
+        )
+    }
+}
+
+/// [`query_target_modes`], for an HDR adapter: with their wire format.
+unsafe extern "C" fn query_target_modes2(
+    monitor: IDDCX_MONITOR,
+    args: *const IDARG_IN_QUERYTARGETMODES2,
+    out: *mut IDARG_OUT_QUERYTARGETMODES,
+) -> NTSTATUS {
+    // SAFETY: the class's arguments, live for the call.
+    let (Some(args), Some(out)) = (unsafe { args.as_ref() }, unsafe { out.as_mut() }) else {
         return STATUS_INVALID_PARAMETER;
     };
-    let modes = modes.as_slice();
-    out.TargetModeBufferOutputCount = u32::try_from(modes.len()).unwrap_or(0);
-    let capacity = usize::try_from(args.TargetModeBufferInputCount).unwrap_or(0);
-    if capacity >= modes.len() && !args.pTargetModes.is_null() {
-        for (i, mode) in modes.iter().enumerate() {
-            // SAFETY: within the class's buffer, checked above.
-            unsafe { args.pTargetModes.add(i).write(target_mode(*mode)) };
-        }
+    // SAFETY: the class's buffer and its count.
+    unsafe {
+        fill_target_modes(
+            monitor,
+            args.TargetModeBufferInputCount,
+            args.pTargetModes,
+            out,
+            target_mode2,
+        )
     }
-    STATUS_SUCCESS
+}
+
+/// The mode a path's signal is, its refresh rounded to whole hertz.
+fn signal_mode(signal: &DISPLAYCONFIG_VIDEO_SIGNAL_INFO) -> Mode {
+    let rate = signal.vSyncFreq;
+    let refresh_hz = rate
+        .Numerator
+        .saturating_add(rate.Denominator / 2)
+        .checked_div(rate.Denominator)
+        .unwrap_or(0);
+    Mode::new(signal.activeSize.cx, signal.activeSize.cy, refresh_hz)
 }
 
 unsafe extern "C" fn commit_modes(
@@ -355,18 +517,74 @@ unsafe extern "C" fn commit_modes(
         .iter()
         .filter(|path| path.Flags & IDDCX_PATH_FLAGS_ACTIVE != 0)
     {
-        let signal = path.TargetVideoSignalInfo;
-        let rate = signal.vSyncFreq;
-        let refresh_hz = rate
-            .Numerator
-            .saturating_add(rate.Denominator / 2)
-            .checked_div(rate.Denominator)
-            .unwrap_or(0);
         monitor::committed(
             Handle(path.MonitorObject),
-            Mode::new(signal.activeSize.cx, signal.activeSize.cy, refresh_hz),
+            signal_mode(&path.TargetVideoSignalInfo),
+            false,
         );
     }
+    STATUS_SUCCESS
+}
+
+/// [`commit_modes`], for an HDR adapter: each path says its wire format too,
+/// HDR when it carries PQ in BT.2020.
+unsafe extern "C" fn commit_modes2(
+    _adapter: IDDCX_ADAPTER,
+    args: *const IDARG_IN_COMMITMODES2,
+) -> NTSTATUS {
+    // SAFETY: the class's arguments, live for the call.
+    let Some(args) = (unsafe { args.as_ref() }) else {
+        return STATUS_INVALID_PARAMETER;
+    };
+    let count = usize::try_from(args.PathCount).unwrap_or(0);
+    if count == 0 || args.pPaths.is_null() {
+        return STATUS_SUCCESS;
+    }
+    // SAFETY: the class's paths, `PathCount` of them.
+    let paths = unsafe { core::slice::from_raw_parts(args.pPaths, count) };
+    for path in paths
+        .iter()
+        .filter(|path| path.Flags & IDDCX_PATH_FLAGS_ACTIVE != 0)
+    {
+        monitor::committed(
+            Handle(path.MonitorObject),
+            signal_mode(&path.TargetVideoSignalInfo),
+            path.WireFormatInfo.ColorSpace == IDDCX_COLOR_SPACE_G2084_P2020,
+        );
+    }
+    STATUS_SUCCESS
+}
+
+/// What the targets can show, for an HDR adapter: wide and high colour. No
+/// dithering, as every mode may carry 10 bits.
+unsafe extern "C" fn query_target_info(
+    _adapter: IDDCX_ADAPTER,
+    _args: *mut IDARG_IN_QUERYTARGET_INFO,
+    out: *mut IDARG_OUT_QUERYTARGET_INFO,
+) -> NTSTATUS {
+    // SAFETY: the class's output, live for the call.
+    let Some(out) = (unsafe { out.as_mut() }) else {
+        return STATUS_INVALID_PARAMETER;
+    };
+    out.TargetCaps = IDDCX_TARGET_CAPS_WIDE_COLOR_SPACE | IDDCX_TARGET_CAPS_HIGH_COLOR_SPACE;
+    out.DitheringSupport = IDDCX_WIRE_BITS_PER_COMPONENT::default();
+    STATUS_SUCCESS
+}
+
+/// The HDR metadata Windows has a monitor assume: taken and let be, as
+/// nothing shows the driver's pictures.
+unsafe extern "C" fn set_default_hdr_metadata(
+    _monitor: IDDCX_MONITOR,
+    _args: *const IDARG_IN_MONITOR_SET_DEFAULT_HDR_METADATA,
+) -> NTSTATUS {
+    STATUS_SUCCESS
+}
+
+/// A gamma ramp, which an HDR adapter must take: let be, as above.
+unsafe extern "C" fn set_gamma_ramp(
+    _monitor: IDDCX_MONITOR,
+    _args: *const IDARG_IN_SET_GAMMARAMP,
+) -> NTSTATUS {
     STATUS_SUCCESS
 }
 

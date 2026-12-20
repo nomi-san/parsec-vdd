@@ -32,8 +32,9 @@ use crate::ffi::{
     DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EXTERNAL, GUID, IDARG_IN_ADAPTER_INIT,
     IDARG_IN_ADAPTERSETRENDERADAPTER, IDARG_IN_MONITORCREATE, IDARG_OUT_ADAPTER_INIT,
     IDARG_OUT_MONITORARRIVAL, IDARG_OUT_MONITORCREATE, IDDCX_ADAPTER__, IDDCX_ADAPTER_CAPS,
-    IDDCX_ADAPTER_FLAGS_USE_SMALLEST_MODE, IDDCX_ENDPOINT_DIAGNOSTIC_INFO, IDDCX_ENDPOINT_VERSION,
-    IDDCX_FEATURE_IMPLEMENTATION_NONE, IDDCX_MONITOR__, IDDCX_MONITOR_DESCRIPTION,
+    IDDCX_ADAPTER_FLAGS_CAN_PROCESS_FP16, IDDCX_ADAPTER_FLAGS_USE_SMALLEST_MODE,
+    IDDCX_ENDPOINT_DIAGNOSTIC_INFO, IDDCX_ENDPOINT_VERSION, IDDCX_FEATURE_IMPLEMENTATION_NONE,
+    IDDCX_FEATURE_IMPLEMENTATION_SOFTWARE, IDDCX_MONITOR__, IDDCX_MONITOR_DESCRIPTION,
     IDDCX_MONITOR_DESCRIPTION_TYPE_EDID, IDDCX_MONITOR_INFO, IDDCX_TRANSMISSION_TYPE_WIRED_OTHER,
     INDEX_IDDCX_ADAPTER_CAPS, INDEX_IDDCX_ENDPOINT_DIAGNOSTIC_INFO, INDEX_IDDCX_ENDPOINT_VERSION,
     INDEX_IDDCX_MONITOR_DESCRIPTION, INDEX_IDDCX_MONITOR_INFO,
@@ -292,7 +293,14 @@ pub(crate) fn start_adapter(device: Handle<WDFDEVICE__>) -> NTSTATUS {
         Size: idd_size::<IDDCX_ADAPTER_CAPS>(INDEX_IDDCX_ADAPTER_CAPS),
         // Without it the system sometimes refuses a monitor, and a desktop
         // smaller than the mode is scaled rather than given a mode of its own.
-        Flags: IDDCX_ADAPTER_FLAGS_USE_SMALLEST_MODE,
+        Flags: IDDCX_ADAPTER_FLAGS_USE_SMALLEST_MODE
+            | if crate::driver::hdr() {
+                // HDR where the class can, which also obliges the callbacks
+                // the device registered and a gamma ramp.
+                IDDCX_ADAPTER_FLAGS_CAN_PROCESS_FP16
+            } else {
+                0
+            },
         MaxMonitorsSupported: u32::try_from(MAX_MONITORS).unwrap_or(1),
         EndPointDiagnostics: IDDCX_ENDPOINT_DIAGNOSTIC_INFO {
             Size: idd_size::<IDDCX_ENDPOINT_DIAGNOSTIC_INFO>(INDEX_IDDCX_ENDPOINT_DIAGNOSTIC_INFO),
@@ -302,7 +310,11 @@ pub(crate) fn start_adapter(device: Handle<WDFDEVICE__>) -> NTSTATUS {
             pEndPointManufacturerName: NAME.as_ptr(),
             pHardwareVersion: &raw mut version,
             pFirmwareVersion: &raw mut version,
-            GammaSupport: IDDCX_FEATURE_IMPLEMENTATION_NONE,
+            GammaSupport: if crate::driver::hdr() {
+                IDDCX_FEATURE_IMPLEMENTATION_SOFTWARE
+            } else {
+                IDDCX_FEATURE_IMPLEMENTATION_NONE
+            },
         },
         // One picture again after the desktop stills; the host's own clock
         // makes any more it wants.
@@ -465,6 +477,17 @@ pub(crate) fn status_word(status: i32) -> u32 {
     u32::from_ne_bytes(status.to_ne_bytes())
 }
 
+/// The driver's own EDID: the one telling of HDR where the system can show
+/// HDR on our monitors, the block alone on an older system, so that its
+/// monitors stay the ones it knew.
+fn own_edid() -> Edid {
+    if crate::driver::hdr() {
+        Edid::own_hdr()
+    } else {
+        Edid::own()
+    }
+}
+
 /// A slot's EDID showing `name`, or its own name where none is given; `None`
 /// where the EDID has no descriptor to carry one.
 fn showing(base: Edid, name: Option<&Name>) -> Option<Edid> {
@@ -519,7 +542,7 @@ fn plug_monitor(owner: Handle<WDFFILEOBJECT__>, plug: Plug) -> Result<Plugged, N
         };
         let modes = ModeList::for_plug(plug.mode, state.settings.modes());
         let slot = u8::try_from(index).map_err(|_| STATUS_INSUFFICIENT_RESOURCES)?;
-        let base = state.settings.edid.unwrap_or_default().for_slot(slot);
+        let base = state.settings.edid.unwrap_or_else(own_edid).for_slot(slot);
         // A name the EDID has no descriptor for is refused, the slot as free
         // as it was.
         let edid = showing(base, plug.name.as_ref()).ok_or(STATUS_NOT_SUPPORTED)?;
@@ -868,13 +891,14 @@ pub(crate) fn modes_for_monitor(monitor: Handle<IDDCX_MONITOR__>) -> Option<Mode
 }
 
 /// The mode the system committed this monitor to.
-pub(crate) fn committed(monitor: Handle<IDDCX_MONITOR__>, mode: Mode) {
+pub(crate) fn committed(monitor: Handle<IDDCX_MONITOR__>, mode: Mode, hdr: bool) {
     let mut state = lock();
     if let Some(index) = find(&state, monitor) {
         if let Some(slot) = state.slots.get_mut(index) {
             slot.committed = Some(mode);
         }
-        info!("mode committed, slot={index} mode={mode}");
+        let hdr = if hdr { ", HDR" } else { "" };
+        info!("mode committed, slot={index} mode={mode}{hdr}");
     }
 }
 

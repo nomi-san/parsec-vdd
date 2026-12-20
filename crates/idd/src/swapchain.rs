@@ -28,7 +28,8 @@ use log::{debug, info, warn};
 use windows::Win32::Foundation::{HMODULE, LUID};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11CreateDevice,
+    ID3D11Device, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, IDXGIAdapter, IDXGIDevice, IDXGIFactory4,
@@ -41,13 +42,19 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use crate::ffi::{
-    DXGI_ERROR_ACCESS_LOST, E_PENDING, IDARG_IN_QUERY_HWCURSOR, IDARG_IN_SETSWAPCHAIN,
+    DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+    DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_COLOR_SPACE_TYPE, DXGI_ERROR_ACCESS_LOST,
+    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
+    E_PENDING, IDARG_IN_QUERY_HWCURSOR, IDARG_IN_RELEASEANDACQUIREBUFFER2, IDARG_IN_SETSWAPCHAIN,
     IDARG_IN_SETUP_HWCURSOR, IDARG_IN_SWAPCHAINSETDEVICE, IDARG_OUT_QUERY_HWCURSOR,
-    IDARG_OUT_RELEASEANDACQUIREBUFFER, IDDCX_CURSOR_CAPS, IDDCX_MONITOR, IDDCX_MONITOR__,
-    IDDCX_SWAPCHAIN__, IDDCX_XOR_CURSOR_SUPPORT_FULL, INDEX_IDDCX_CURSOR_CAPS, NTSTATUS,
-    STATUS_GRAPHICS_INDIRECT_DISPLAY_ABANDON_SWAPCHAIN, STATUS_SUCCESS,
-    idd_monitor_query_hardware_cursor, idd_monitor_setup_hardware_cursor, idd_size,
-    idd_swapchain_finished_processing_frame, idd_swapchain_release_and_acquire_buffer,
+    IDARG_OUT_QUERY_HWCURSOR3, IDARG_OUT_RELEASEANDACQUIREBUFFER,
+    IDARG_OUT_RELEASEANDACQUIREBUFFER2, IDDCX_CURSOR_CAPS, IDDCX_METADATA2, IDDCX_MONITOR,
+    IDDCX_MONITOR__, IDDCX_SWAPCHAIN__, IDDCX_XOR_CURSOR_SUPPORT_FULL,
+    INDEX_IDARG_IN_RELEASEANDACQUIREBUFFER2, INDEX_IDDCX_CURSOR_CAPS, INDEX_IDDCX_METADATA2,
+    NTSTATUS, STATUS_GRAPHICS_INDIRECT_DISPLAY_ABANDON_SWAPCHAIN, STATUS_SUCCESS,
+    idd_monitor_query_hardware_cursor, idd_monitor_query_hardware_cursor3,
+    idd_monitor_setup_hardware_cursor, idd_size, idd_swapchain_finished_processing_frame,
+    idd_swapchain_release_and_acquire_buffer, idd_swapchain_release_and_acquire_buffer2,
     idd_swapchain_set_device, nt_success, wdf_object_delete,
 };
 use crate::monitor::{self, Handle, Stats, status_word};
@@ -323,11 +330,43 @@ impl Run {
 
     fn take_pictures(&self, mut cursor: Option<&mut Cursor>) {
         let slot = self.slot;
+        let hdr = crate::driver::hdr();
+        // The colour space the log last told, with the format of a picture in
+        // it: told for the swapchain's first picture and again on a change.
+        let mut told = None;
         while !self.shared.stop.is_set() {
-            let mut acquired = IDARG_OUT_RELEASEANDACQUIREBUFFER::default();
-            // SAFETY: the swapchain this worker took.
-            let hr = unsafe {
-                idd_swapchain_release_and_acquire_buffer(self.swapchain.0, &raw mut acquired)
+            let (hr, surface, space) = if hdr {
+                let mut args = IDARG_IN_RELEASEANDACQUIREBUFFER2 {
+                    Size: idd_size::<IDARG_IN_RELEASEANDACQUIREBUFFER2>(
+                        INDEX_IDARG_IN_RELEASEANDACQUIREBUFFER2,
+                    ),
+                    AcquireSystemMemoryBuffer: 0,
+                };
+                let mut acquired = IDARG_OUT_RELEASEANDACQUIREBUFFER2 {
+                    MetaData: IDDCX_METADATA2 {
+                        Size: idd_size::<IDDCX_METADATA2>(INDEX_IDDCX_METADATA2),
+                        ..Default::default()
+                    },
+                };
+                // SAFETY: the swapchain this worker took; live arguments.
+                let hr = unsafe {
+                    idd_swapchain_release_and_acquire_buffer2(
+                        self.swapchain.0,
+                        &raw mut args,
+                        &raw mut acquired,
+                    )
+                };
+                let picture = &acquired.MetaData;
+                (hr, picture.pSurface, picture.SurfaceColorSpace)
+            } else {
+                let mut acquired = IDARG_OUT_RELEASEANDACQUIREBUFFER::default();
+                // SAFETY: the swapchain this worker took.
+                let hr = unsafe {
+                    idd_swapchain_release_and_acquire_buffer(self.swapchain.0, &raw mut acquired)
+                };
+                // This call's pictures are all sRGB.
+                let space = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+                (hr, acquired.MetaData.pSurface, space)
             };
             if hr == E_PENDING {
                 // The pointer's event when there is one: a wait may not name
@@ -364,11 +403,19 @@ impl Run {
                 return;
             }
             self.stats.frames.fetch_add(1, Ordering::Relaxed);
-            let surface = acquired.MetaData.pSurface;
             if !surface.is_null() {
                 // SAFETY: the reference the acquire handed over, the driver's
                 // to release.
-                drop(unsafe { IUnknown::from_raw(surface.cast()) });
+                let picture = unsafe { IUnknown::from_raw(surface.cast()) };
+                if told != Some(space) {
+                    info!(
+                        "pictures, slot={slot} format={} colour={}",
+                        format_name(&picture),
+                        colour_name(space)
+                    );
+                    told = Some(space);
+                }
+                drop(picture);
             }
             // SAFETY: the swapchain this worker took.
             let hr = unsafe { idd_swapchain_finished_processing_frame(self.swapchain.0) };
@@ -377,6 +424,34 @@ impl Run {
                 return;
             }
         }
+    }
+}
+
+/// A picture's format as the log tells it: the three the system composes in
+/// by name, any other by number.
+fn format_name(picture: &IUnknown) -> String {
+    let Ok(texture) = picture.cast::<ID3D11Texture2D>() else {
+        return "unknown".to_string();
+    };
+    let mut desc = D3D11_TEXTURE2D_DESC::default();
+    // SAFETY: a live texture, filling a description of our own.
+    unsafe { texture.GetDesc(&raw mut desc) };
+    match desc.Format.0 {
+        DXGI_FORMAT_B8G8R8A8_UNORM => "BGRA8".to_string(),
+        DXGI_FORMAT_R10G10B10A2_UNORM => "RGB10A2".to_string(),
+        DXGI_FORMAT_R16G16B16A16_FLOAT => "RGBA16F".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// A colour space as the log tells it: SDR's, HDR10's, and the linear one
+/// the system composes HDR in, by name; any other by number.
+fn colour_name(space: DXGI_COLOR_SPACE_TYPE) -> String {
+    match space {
+        DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 => "sRGB".to_string(),
+        DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 => "HDR10".to_string(),
+        DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709 => "scRGB".to_string(),
+        other => other.to_string(),
     }
 }
 
@@ -434,10 +509,26 @@ impl Cursor {
             ShapeBufferSizeInBytes: self.shape.len() as u32,
             pShapeBuffer: self.shape.as_mut_ptr(),
         };
-        let mut out = IDARG_OUT_QUERY_HWCURSOR::default();
-        // SAFETY: a live monitor; the shape buffer is the size it says.
-        let status = unsafe {
-            idd_monitor_query_hardware_cursor(self.monitor.0, &raw const args, &raw mut out)
+        // An HDR adapter must ask the newest query; the old one answers it
+        // "not supported".
+        let (status, updated, shape) = if crate::driver::hdr() {
+            let mut out = IDARG_OUT_QUERY_HWCURSOR3::default();
+            // SAFETY: a live monitor; the shape buffer is the size it says.
+            let hr = unsafe {
+                idd_monitor_query_hardware_cursor3(self.monitor.0, &raw const args, &raw mut out)
+            };
+            (hr, out.IsCursorShapeUpdated, out.CursorShapeInfo.ShapeId)
+        } else {
+            let mut out = IDARG_OUT_QUERY_HWCURSOR::default();
+            // SAFETY: as above.
+            let status = unsafe {
+                idd_monitor_query_hardware_cursor(self.monitor.0, &raw const args, &raw mut out)
+            };
+            (
+                status,
+                out.IsCursorShapeUpdated,
+                out.CursorShapeInfo.ShapeId,
+            )
         };
         if !nt_success(status) {
             debug!(
@@ -445,8 +536,8 @@ impl Cursor {
                 self.slot,
                 status_word(status)
             );
-        } else if out.IsCursorShapeUpdated != 0 && out.CursorShapeInfo.ShapeId != 0 {
-            self.last_shape = out.CursorShapeInfo.ShapeId;
+        } else if updated != 0 && shape != 0 {
+            self.last_shape = shape;
         }
     }
 }
