@@ -17,11 +17,11 @@ CatalogFile=parsec-idd.cat
 DriverVer=01/01/2026,0.0.0.0
 
 [Manufacturer]
-%ProviderName%=Standard,NTamd64.10.0...18362
+%ProviderName%=Standard,NTamd64.10.0...17763
 
-; Windows 10 1903 on: the first whose display class lets a driver name the GPU
-; to render on.
-[Standard.NTamd64.10.0...18362]
+; Windows 10 1809 on: an older display class starts an adapter only for a
+; driver Microsoft signed.
+[Standard.NTamd64.10.0...17763]
 %DeviceName%=Idd_Install, Root\parsec-idd
 
 [SourceDisksFiles]

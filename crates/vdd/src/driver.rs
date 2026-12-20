@@ -12,7 +12,7 @@ use std::ptr::{null, null_mut};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use parsec_idd::{ADAPTER_NAME, HARDWARE_ID};
+use parsec_idd::{ADAPTER_NAME, HARDWARE_ID, OLDEST_BUILD};
 use vdd_core::pnp::{self, DISPLAY_CLASS};
 use vdd_core::{DeviceState, settings};
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
@@ -26,8 +26,9 @@ use windows_sys::Win32::Foundation::{
     CERT_E_UNTRUSTEDROOT, ERROR_ACCESS_DENIED, ERROR_AUTHENTICODE_PUBLISHER_NOT_TRUSTED,
     ERROR_AUTHENTICODE_TRUST_NOT_ESTABLISHED, ERROR_DRIVER_STORE_ADD_FAILED,
     ERROR_ENVVAR_NOT_FOUND, ERROR_FILE_NOT_FOUND, ERROR_GEN_FAILURE, ERROR_NO_CATALOG_FOR_OEM_INF,
-    ERROR_SUCCESS_REBOOT_REQUIRED, INVALID_HANDLE_VALUE,
+    ERROR_OLD_WIN_VERSION, ERROR_SUCCESS, ERROR_SUCCESS_REBOOT_REQUIRED, INVALID_HANDLE_VALUE,
 };
+use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows_sys::Win32::UI::Shell::IsUserAnAdmin;
 
 use crate::service::{SETTINGS_SDDL, multi, secure, wide, wide_path};
@@ -101,6 +102,16 @@ fn as_administrator() -> Result<(), Refusal> {
 }
 
 fn install(folder: Option<PathBuf>) -> Result<i32, Refusal> {
+    // Before anything is made: Windows itself would only say it found no
+    // driver for this device.
+    if let Some(build) = windows_build().filter(|build| *build < OLDEST_BUILD) {
+        return Err(Refusal::new(
+            ERROR_OLD_WIN_VERSION,
+            format!(
+                "{ADAPTER_NAME} needs Windows 10 1809 (build {OLDEST_BUILD}) or later; this is build {build}."
+            ),
+        ));
+    }
     let folder = match folder {
         Some(folder) => folder,
         None => std::env::current_exe()
@@ -167,6 +178,38 @@ fn install(folder: Option<PathBuf>) -> Result<i32, Refusal> {
         }
         thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// Windows' build number, from its version key: the version calls answer
+/// what the program's manifest claims instead. None where it can't be read.
+fn windows_build() -> Option<u32> {
+    let key = wide(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+    let value = wide("CurrentBuildNumber");
+    let mut text = [0u16; 16];
+    let mut size = u32::try_from(size_of_val(&text)).ok()?;
+    // SAFETY: NUL-terminated names; a buffer of `size` bytes, which the call
+    // sets to what it wrote.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            null_mut(),
+            text.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    let written = &text[..usize::try_from(size).ok()? / 2];
+    String::from_utf16(written)
+        .ok()?
+        .trim_end_matches('\0')
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// Put the package in Windows' store and on the device; whether Windows must
@@ -426,5 +469,12 @@ mod tests {
             assert!(inf.contains(file), "{file}");
         }
         assert!(parsec_idd_proto::FOLDER.ends_with(r"\idd"));
+        // The models start where the install refuses below.
+        assert!(inf.contains(&format!("NTamd64.10.0...{OLDEST_BUILD}")));
+    }
+
+    #[test]
+    fn reads_the_windows_build() {
+        assert!(windows_build().is_some_and(|build| build >= 10_240));
     }
 }

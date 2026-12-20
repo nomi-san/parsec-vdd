@@ -36,12 +36,13 @@ use crate::ffi::{
     IDDCX_FEATURE_IMPLEMENTATION_NONE, IDDCX_MONITOR__, IDDCX_MONITOR_DESCRIPTION,
     IDDCX_MONITOR_DESCRIPTION_TYPE_EDID, IDDCX_MONITOR_INFO, IDDCX_TRANSMISSION_TYPE_WIRED_OTHER,
     INDEX_IDDCX_ADAPTER_CAPS, INDEX_IDDCX_ENDPOINT_DIAGNOSTIC_INFO, INDEX_IDDCX_ENDPOINT_VERSION,
-    INDEX_IDDCX_MONITOR_DESCRIPTION, INDEX_IDDCX_MONITOR_INFO, LUID, NTSTATUS,
-    STATUS_ACCESS_DENIED, STATUS_DEVICE_BUSY, STATUS_INSUFFICIENT_RESOURCES,
-    STATUS_INVALID_DEVICE_STATE, STATUS_INVALID_PARAMETER, STATUS_NOT_SUPPORTED, STATUS_SUCCESS,
-    WDFDEVICE__, WDFFILEOBJECT__, idd_adapter_init_async, idd_adapter_set_render_adapter,
-    idd_monitor_arrival, idd_monitor_create, idd_monitor_departure, idd_size, nt_success,
-    object_attributes, wdf_object_delete,
+    INDEX_IDDCX_MONITOR_DESCRIPTION, INDEX_IDDCX_MONITOR_INFO,
+    IddCxAdapterSetRenderAdapterTableIndex, LUID, NTSTATUS, STATUS_ACCESS_DENIED,
+    STATUS_DEVICE_BUSY, STATUS_INSUFFICIENT_RESOURCES, STATUS_INVALID_DEVICE_STATE,
+    STATUS_INVALID_PARAMETER, STATUS_NOT_SUPPORTED, STATUS_SUCCESS, WDFDEVICE__, WDFFILEOBJECT__,
+    idd_adapter_init_async, idd_adapter_set_render_adapter, idd_has, idd_monitor_arrival,
+    idd_monitor_create, idd_monitor_departure, idd_size, nt_success, object_attributes,
+    wdf_object_delete,
 };
 use crate::file;
 use crate::swapchain::Worker;
@@ -374,6 +375,10 @@ fn read_settings() -> Settings {
 /// choice takes, in the order it says, else the first in the system's
 /// high-performance order.
 fn name_gpu(adapter: Handle<IDDCX_ADAPTER__>, gpu: Option<GpuChoice>) {
+    if !idd_has(IddCxAdapterSetRenderAdapterTableIndex) {
+        info!("this class names no render GPU (before IddCx 1.4): Windows picks it");
+        return;
+    }
     let order = if gpu.is_some_and(GpuChoice::power_saving) {
         Order::Power
     } else {

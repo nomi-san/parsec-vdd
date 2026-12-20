@@ -98,6 +98,12 @@ unsafe fn idd_entry(index: IDDFUNCENUM) -> PFN_IDD_CX {
     unsafe { *table.add(index) }
 }
 
+/// Whether the class that bound the driver has the call at `index`.
+pub(crate) fn idd_has(index: IDDFUNCENUM) -> bool {
+    // SAFETY: every call of the driver's comes after the bind.
+    unsafe { idd_entry(index) }.is_some()
+}
+
 /// What the bind of a class older than the headers left: its count of calls
 /// and of structures. None where the class is as new as the headers or newer.
 pub(crate) fn bound_down() -> Option<(u32, u32)> {

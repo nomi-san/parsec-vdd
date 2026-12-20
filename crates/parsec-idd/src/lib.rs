@@ -30,6 +30,11 @@ pub const ADAPTER_NAME: &str = parsec_idd_proto::DEVICE;
 
 pub use parsec_idd_proto::HARDWARE_ID;
 
+/// The oldest Windows build the driver installs on: Windows 10 1809. An older
+/// display class starts an adapter only for a driver Microsoft signed. The
+/// INF's models name the same build.
+pub const OLDEST_BUILD: u32 = 17_763;
+
 /// The mode a display is added at.
 pub const ADD_MODE: Mode = Mode {
     width: 1920,

@@ -21,12 +21,14 @@ mod swapchain;
 
 use ffi::{NTSTATUS, PCUNICODE_STRING, PDRIVER_OBJECT, ULONG};
 
-/// The oldest indirect display class this driver runs on: 1.4, the first that
-/// lets a driver name the GPU to render on. The class's stub reads it.
+/// The oldest indirect display class this driver runs on: 1.3, Windows 10
+/// 1809's. Older ones start an adapter only for a driver Microsoft signed, and
+/// 1.3 is the first an older class's table of sizes comes from. The GPU to
+/// render on can be named from 1.4. The class's stub reads it.
 #[allow(non_upper_case_globals)]
 #[unsafe(no_mangle)]
 #[used]
-pub static IddMinimumVersionRequired: ULONG = 4;
+pub static IddMinimumVersionRequired: ULONG = 3;
 
 /// The driver's entry, called by the framework's own once it has bound.
 ///

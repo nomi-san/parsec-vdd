@@ -65,7 +65,7 @@ sign() {
     "$signtool" sign /q /fd SHA256 /s My /sha1 "$thumbprint" "$(win "$1")"
 }
 sign "$out/parsec_idd.dll"
-"$inf2cat" /driver:"$(win "$out")" /os:10_19H1_X64,10_VB_X64,10_CO_X64,10_NI_X64,10_GE_X64
+"$inf2cat" /driver:"$(win "$out")" /os:10_RS5_X64,ServerRS5_X64,10_19H1_X64,10_VB_X64,10_CO_X64,10_NI_X64,10_GE_X64
 sign "$out/parsec-idd.cat"
 if [ -n "$thumbprint" ]; then
     "$signtool" verify /q /pa /c "$(win "$out/parsec-idd.cat")" "$(win "$out/parsec_idd.dll")" ||

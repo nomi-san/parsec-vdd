@@ -62,7 +62,7 @@ cat > "$work/idd.h" <<'EOF'
 #include <wdf.h>
 #define IDDCX_VERSION_MAJOR 1
 #define IDDCX_VERSION_MINOR 10
-#define IDDCX_MINIMUM_VERSION_REQUIRED 4
+#define IDDCX_MINIMUM_VERSION_REQUIRED 3
 #define IDD_STUB
 #include <IddCx.h>
 EOF
