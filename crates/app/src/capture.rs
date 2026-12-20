@@ -15,14 +15,15 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
+    DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM,
+    DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_NOT_CURRENTLY_AVAILABLE,
-    DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_POINTER_SHAPE_INFO,
-    DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME,
-    IDXGIAdapter, IDXGIAdapter1, IDXGIFactory1, IDXGIOutput1, IDXGIOutputDuplication,
-    IDXGIResource,
+    DXGI_ERROR_UNSUPPORTED, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
+    DXGI_OUTDUPL_POINTER_SHAPE_INFO, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR,
+    DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME, IDXGIAdapter, IDXGIAdapter1, IDXGIFactory1,
+    IDXGIOutput1, IDXGIOutput5, IDXGIOutput6, IDXGIOutputDuplication, IDXGIResource,
 };
 use windows::core::{Interface, Result};
 
@@ -31,14 +32,20 @@ use crate::wide::wide;
 /// How long a display has to hand over its first picture: it comes within
 /// tens of milliseconds, on a still display too.
 const FIRST_PICTURE: Duration = Duration::from_secs(2);
+/// How often a display with HDR on is asked again how it lights its picture:
+/// Settings' SDR brightness moves it, and nothing says so.
+const LIGHT_CHECK: Duration = Duration::from_secs(2);
 
 /// A display's output and the GPU Windows lists it under, the only one that
 /// can duplicate it.
+#[derive(Clone)]
 pub struct Output {
     adapter: IDXGIAdapter1,
     output: IDXGIOutput1,
     /// The GPU, by its LUID.
     pub gpu: i64,
+    /// `\\.\DISPLAYn`.
+    device_name: String,
 }
 
 impl Output {
@@ -61,6 +68,7 @@ impl Output {
                             output: output.cast().ok()?,
                             adapter,
                             gpu: (i64::from(gpu.HighPart) << 32) | i64::from(gpu.LowPart),
+                            device_name: device_name.to_string(),
                         });
                     }
                 }
@@ -68,6 +76,37 @@ impl Output {
         }
         None
     }
+
+    /// How the display lights a picture composed for HDR or wide colour.
+    fn light(&self) -> Light {
+        let white = vdd_core::display::sdr_white(&self.device_name).unwrap_or(1.0);
+        // SAFETY: plain queries of a live output.
+        let desc = unsafe {
+            self.output
+                .cast::<IDXGIOutput6>()
+                .and_then(|six| six.GetDesc1())
+        };
+        // Nothing is brighter than SDR white but with HDR on.
+        let peak = match desc {
+            Ok(desc)
+                if desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
+                    && desc.MaxLuminance > 0.0 =>
+            {
+                desc.MaxLuminance / 80.0
+            }
+            _ => white,
+        };
+        Light { white, peak }
+    }
+}
+
+/// How a display lights a picture composed for HDR or wide colour, in
+/// scRGB's units, 80 nits: the white of SDR content, and the brightest it
+/// shows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Light {
+    pub white: f32,
+    pub peak: f32,
 }
 
 /// The last picture a display handed over.
@@ -79,6 +118,10 @@ pub struct Picture {
     pub height: u32,
     /// The display's quarter turns: the picture comes as the panel has it.
     pub turn: i32,
+    format: DXGI_FORMAT,
+    /// A picture in scRGB, linear, to tone-map: a display with HDR or wide
+    /// colour on. None for eight-bit sRGB.
+    pub light: Option<Light>,
 }
 
 impl Picture {
@@ -100,6 +143,8 @@ impl Picture {
             width,
             height,
             turn,
+            format,
+            light: None,
         })
     }
 
@@ -109,6 +154,18 @@ impl Picture {
         let mut picture = Self::new(device, panel, DXGI_FORMAT_B8G8R8A8_UNORM, turn).unwrap();
         picture.texture = texture(device, panel, DXGI_FORMAT_B8G8R8A8_UNORM, Some(bgra)).unwrap();
         picture.view = view(device, &picture.texture).unwrap();
+        picture
+    }
+
+    /// One in scRGB with these RGBA pixels, upright, for tests.
+    #[cfg(test)]
+    pub fn from_scrgb(device: &ID3D11Device, size: (u32, u32), light: Light, rgba: &[f32]) -> Self {
+        let format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        let bytes: Vec<u8> = rgba.iter().flat_map(|value| value.to_ne_bytes()).collect();
+        let mut picture = Self::new(device, size, format, 0).unwrap();
+        picture.texture = texture(device, size, format, Some(&bytes)).unwrap();
+        picture.view = view(device, &picture.texture).unwrap();
+        picture.light = Some(light);
         picture
     }
 }
@@ -221,6 +278,8 @@ pub struct Screen {
     fresh: bool,
     /// Where a pointer's shape is read into.
     bytes: Vec<u8>,
+    /// The output watched, and how it lit a picture in scRGB when last asked.
+    watched: Option<(Output, Light, Instant)>,
 }
 
 impl Screen {
@@ -254,13 +313,30 @@ impl Screen {
             pointer: Pointer::default(),
             fresh: false,
             bytes: Vec::new(),
+            watched: None,
         })
     }
 
     /// Start watching. A process may watch a display once at a time.
     pub fn connect(&mut self, output: &Output) -> Result<()> {
+        // A display with HDR or wide colour on in scRGB, 16-bit float, which
+        // the painter tone-maps; any other in eight-bit BGRA. The older call
+        // takes eight bits of everything, an HDR display's highlights cut.
+        let formats = [DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_B8G8R8A8_UNORM];
         // SAFETY: a live output, and a device on its adapter.
-        self.duplication = Some(unsafe { output.output.DuplicateOutput(&self.device) }?);
+        let duplication = unsafe {
+            match output.output.cast::<IDXGIOutput5>() {
+                Ok(five) => match five.DuplicateOutput1(&self.device, 0, &formats) {
+                    Err(error) if error.code() == DXGI_ERROR_UNSUPPORTED => {
+                        output.output.DuplicateOutput(&self.device)
+                    }
+                    other => other,
+                },
+                Err(_) => output.output.DuplicateOutput(&self.device),
+            }
+        }?;
+        self.duplication = Some(duplication);
+        self.watched = Some((output.clone(), output.light(), Instant::now()));
         self.fresh = false;
         // Its first frame says where the pointer is, if it's there.
         self.pointer.shown = false;
@@ -339,15 +415,34 @@ impl Screen {
             (duplication.GetDesc().Rotation.0 - 1).max(0)
         };
         let panel = (desc.Width, desc.Height);
-        let picture = match self.picture.take() {
-            Some(kept) if kept.is(panel, turn) => kept,
+        let mut picture = match self.picture.take() {
+            Some(kept) if kept.is(panel, turn, desc.Format) => kept,
             _ => Picture::new(&self.device, panel, desc.Format, turn)?,
         };
         // SAFETY: both textures are this device's, of one size and format.
         unsafe { self.context.CopyResource(&picture.texture, &frame) };
+        picture.light = (desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT).then(|| self.light());
         self.picture = Some(picture);
         self.fresh = true;
         Ok(())
+    }
+
+    /// How the display watched lights a picture in scRGB, asked again when
+    /// the answer is old.
+    fn light(&mut self) -> Light {
+        match &mut self.watched {
+            Some((output, light, asked)) => {
+                if asked.elapsed() > LIGHT_CHECK {
+                    *light = output.light();
+                    *asked = Instant::now();
+                }
+                *light
+            }
+            None => Light {
+                white: 1.0,
+                peak: 1.0,
+            },
+        }
     }
 
     /// Take in what a frame says of the pointer; whether it shows.
@@ -394,27 +489,34 @@ impl Screen {
 }
 
 impl Picture {
-    fn is(&self, panel: (u32, u32), turn: i32) -> bool {
+    fn is(&self, panel: (u32, u32), turn: i32, format: DXGI_FORMAT) -> bool {
         let size = if turn % 2 == 1 {
             (self.height, self.width)
         } else {
             (self.width, self.height)
         };
-        size == panel && self.turn == turn
+        size == panel && self.turn == turn && self.format == format
     }
 }
 
-/// A texture a shader reads: to copy into, or with these BGRA pixels.
+/// A texture a shader reads: to copy into, or with these pixels, rows of the
+/// format's with nothing between them.
 fn texture(
     device: &ID3D11Device,
     (width, height): (u32, u32),
     format: DXGI_FORMAT,
     pixels: Option<&[u8]>,
 ) -> Result<ID3D11Texture2D> {
-    assert!(pixels.is_none_or(|pixels| pixels.len() == width as usize * height as usize * 4));
+    // Four bytes a pixel but in 32-bit float, which tests give.
+    let pixel = if format == DXGI_FORMAT_R32G32B32A32_FLOAT {
+        16
+    } else {
+        4
+    };
+    assert!(pixels.is_none_or(|pixels| pixels.len() == (width * height * pixel) as usize));
     let data = pixels.map(|pixels| D3D11_SUBRESOURCE_DATA {
         pSysMem: pixels.as_ptr().cast(),
-        SysMemPitch: width * 4,
+        SysMemPitch: width * pixel,
         SysMemSlicePitch: 0,
     });
     let desc = D3D11_TEXTURE2D_DESC {

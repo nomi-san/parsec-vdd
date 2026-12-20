@@ -6,9 +6,10 @@
 //! show HDR from 23H2 on, so the older calls serve 23H2 and say no below it.
 
 use windows_sys::Win32::Devices::Display::{
-    DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
+    DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, DISPLAYCONFIG_DEVICE_INFO_HEADER,
     DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE, DISPLAYCONFIG_DEVICE_INFO_TYPE,
-    DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO, DISPLAYCONFIG_PATH_INFO,
+    DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SDR_WHITE_LEVEL,
     DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE, DisplayConfigGetDeviceInfo, DisplayConfigSetDeviceInfo,
     QDC_ONLY_ACTIVE_PATHS,
 };
@@ -66,11 +67,7 @@ pub(crate) fn offered() -> Vec<(String, bool)> {
 /// false where it isn't on this desktop or Windows refused, as where it
 /// offers no HDR.
 pub(crate) fn set(device_name: &str, on: bool) -> bool {
-    let Some(path) = paths(QDC_ONLY_ACTIVE_PATHS)
-        .unwrap_or_default()
-        .into_iter()
-        .find(|path| source_name(path).eq_ignore_ascii_case(device_name))
-    else {
+    let Some(path) = path_of(device_name) else {
         return false;
     };
     // 24H2's switch where Windows has it: the older one there could turn
@@ -95,6 +92,33 @@ pub(crate) fn set(device_name: &str, on: bool) -> bool {
     // SAFETY: as above.
     let error = unsafe { DisplayConfigSetDeviceInfo((&raw const state).cast()) };
     error == 0
+}
+
+/// The white of SDR content on the display at `\\.\DISPLAYn`, in scRGB's
+/// units, 80 nits: where Windows puts it in a picture composed for HDR, as
+/// Settings' SDR brightness has it. None where it isn't on this desktop or
+/// Windows won't say.
+pub(crate) fn sdr_white(device_name: &str) -> Option<f32> {
+    let path = path_of(device_name)?;
+    let mut level = DISPLAYCONFIG_SDR_WHITE_LEVEL {
+        header: header(
+            DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL,
+            size_of::<DISPLAYCONFIG_SDR_WHITE_LEVEL>(),
+            &path,
+        ),
+        SDRWhiteLevel: 0,
+    };
+    // SAFETY: a request of the size its header says, written whole.
+    let error = unsafe { DisplayConfigGetDeviceInfo((&raw mut level).cast()) };
+    // In thousandths of 80 nits.
+    (error == 0 && level.SDRWhiteLevel > 0).then(|| level.SDRWhiteLevel as f32 / 1000.0)
+}
+
+/// The path in use to the display at `\\.\DISPLAYn`.
+fn path_of(device_name: &str) -> Option<DISPLAYCONFIG_PATH_INFO> {
+    paths(QDC_ONLY_ACTIVE_PATHS)?
+        .into_iter()
+        .find(|path| source_name(path).eq_ignore_ascii_case(device_name))
 }
 
 /// Whether Windows offers HDR on a path's monitor, and whether it's on; none

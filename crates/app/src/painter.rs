@@ -24,6 +24,11 @@ struct Constants {
     kind: i32,
     corner: [i32; 2],
     extent: [i32; 2],
+    light: i32,
+    white: f32,
+    peak: f32,
+    /// To the buffer's sixteen-byte step.
+    pad: f32,
 }
 
 pub struct Painter {
@@ -84,7 +89,16 @@ impl Painter {
             kind: 0,
             corner: [0; 2],
             extent: [0; 2],
+            light: 0,
+            white: 1.0,
+            peak: 1.0,
+            pad: 0.0,
         };
+        if let Some(light) = picture.light {
+            values.light = 1;
+            values.white = light.white;
+            values.peak = light.peak;
+        }
         if let Some((corner, shape)) = shape {
             values.kind = shape.kind as i32;
             values.corner = [corner.0, corner.1];
@@ -144,7 +158,7 @@ pub fn fit(picture: (u32, u32), target: (u32, u32)) -> (u32, u32, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capture::{Kind, Pixels, Shape};
+    use crate::capture::{Kind, Light, Pixels, Shape};
     use crate::gfx::Offscreen;
 
     #[test]
@@ -158,6 +172,96 @@ mod tests {
         assert_eq!(fit((1366, 768), (1366, 768)), (0, 0, 1366, 768));
         // Never nothing, however thin the window.
         assert_eq!(fit((1920, 1080), (1, 540)), (0, 269, 1, 1));
+    }
+
+    /// The tone map worked out apart from the shader: a colour in scRGB as
+    /// sRGB, 0 to 1.
+    fn toned(scrgb: [f32; 3], light: Light) -> [f32; 3] {
+        const KNEE: f32 = 0.8;
+        let mut c = scrgb.map(|v| (v / light.white).max(0.0));
+        let top = c[0].max(c[1]).max(c[2]);
+        if top > KNEE {
+            let room = 1.0 - KNEE;
+            let most = (light.peak / light.white - KNEE).max(room);
+            let over = top - KNEE;
+            let eased = KNEE + over / (1.0 + over * (1.0 / room - 1.0 / most));
+            c = c.map(|v| v * eased / top);
+        }
+        c.map(|v| {
+            let v = v.clamp(0.0, 1.0);
+            if v < 0.003_130_8 {
+                v * 12.92
+            } else {
+                1.055 * v.powf(1.0 / 2.4) - 0.055
+            }
+        })
+    }
+
+    #[test]
+    fn tone_maps_a_picture_in_scrgb() {
+        // As this PC's display with HDR on: SDR white at 240 nits, 993 at most.
+        let light = Light {
+            white: 3.0,
+            peak: 993.0 / 80.0,
+        };
+        let peak = light.peak / light.white;
+        // In SDR whites: black, a step above sRGB's toe, mid grey, the knee,
+        // SDR white, twice it, the peak, past it, out of sRGB, and colours.
+        let shades: [[f32; 3]; 12] = [
+            [0.0; 3],
+            [0.002; 3],
+            [0.18; 3],
+            [0.8; 3],
+            [1.0; 3],
+            [2.0; 3],
+            [peak; 3],
+            [10.0; 3],
+            [-0.1, 0.5, 1.2],
+            [3.0, 0.5, 0.1],
+            [0.2, 0.6, 0.9],
+            [1.5, 1.5, 0.2],
+        ];
+        let width = shades.len() as u32;
+        let rgba: Vec<f32> = shades
+            .iter()
+            .flat_map(|[r, g, b]| [r * light.white, g * light.white, b * light.white, 1.0])
+            .collect();
+        let gfx = Offscreen::on_warp(width, 1).unwrap();
+        let painter = Painter::new(&gfx.device).unwrap();
+        let picture = Picture::from_scrgb(&gfx.device, (width, 1), light, &rgba);
+        painter.draw(
+            &gfx.context,
+            &gfx.target,
+            (gfx.width, gfx.height),
+            Some(&picture),
+            None,
+        );
+        let drawn = gfx.read().unwrap();
+        let at = |x: usize, channel: usize| f32::from(drawn[x * 4 + channel]);
+        for (x, shade) in shades.iter().enumerate() {
+            let expected = toned(shade.map(|v| v * light.white), light);
+            for (channel, want) in expected.iter().enumerate() {
+                let want = want * 255.0;
+                assert!(
+                    (at(x, channel) - want).abs() < 0.75,
+                    "shade {x} {shade:?}, channel {channel}: {} for {want}",
+                    at(x, channel)
+                );
+            }
+        }
+        // As SDR shows it below the knee; SDR white a little under full, as
+        // what's brighter takes the room above it; the peak at full.
+        assert_eq!(at(2, 0), 118.0, "mid grey");
+        assert!(
+            (240.0..250.0).contains(&at(4, 0)),
+            "SDR white: {}",
+            at(4, 0)
+        );
+        assert!(
+            at(4, 0) < at(5, 0) && at(5, 0) < at(6, 0),
+            "brighter stays brighter"
+        );
+        assert_eq!(at(6, 0), 255.0, "the peak");
     }
 
     /// A display's pixels, different everywhere, so any slip shows.

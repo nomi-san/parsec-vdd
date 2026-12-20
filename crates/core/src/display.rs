@@ -258,6 +258,13 @@ pub fn set_hdr(device_name: &str, on: bool) -> bool {
     crate::hdr::set(device_name, on)
 }
 
+/// The white of SDR content on a display, in scRGB's units (80 nits): where
+/// Windows puts it in a picture composed for HDR. None where the display
+/// isn't on this desktop or Windows won't say.
+pub fn sdr_white(device_name: &str) -> Option<f32> {
+    crate::hdr::sdr_white(device_name)
+}
+
 /// A resolution a display supports, and its refresh rates, lowest first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModeSet {
