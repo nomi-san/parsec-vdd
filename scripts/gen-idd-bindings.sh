@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Regenerate the display driver's declarations from the Windows Driver Kit's
 # headers: the user-mode driver framework at 2.25 and the indirect display
-# class at 1.4, the oldest the driver runs on.
+# class at 1.10, bound down to the oldest the driver runs on (its own
+# IddMinimumVersionRequired): an older class hands the driver its own table of
+# what it has.
 #
 # Run by hand on Windows, never from a build script: the generated file is
 # committed so that no build machine needs a C toolchain. The kit comes from
@@ -40,7 +42,7 @@ version="${version%/}"
 sdk="$(cygpath -m "$sdks")/Include/$version"
 inc="$kit/Include"
 [ -f "$inc/wdf/umdf/2.25/wdf.h" ] || { echo "no UMDF 2.25 headers under $inc" >&2; exit 1; }
-[ -f "$inc/$version/um/iddcx/1.4/IddCx.h" ] || { echo "no IddCx 1.4 headers under $inc" >&2; exit 1; }
+[ -f "$inc/$version/um/iddcx/1.10/IddCx.h" ] || { echo "no IddCx 1.10 headers under $inc" >&2; exit 1; }
 [ -f "$sdk/um/windows.h" ] || { echo "no SDK headers at $sdk" >&2; exit 1; }
 kit_version="$(basename "$(dirname "$kit")")"
 mkdir -p "$out"
@@ -59,7 +61,7 @@ cat > "$work/idd.h" <<'EOF'
 #define WDF_STUB
 #include <wdf.h>
 #define IDDCX_VERSION_MAJOR 1
-#define IDDCX_VERSION_MINOR 4
+#define IDDCX_VERSION_MINOR 10
 #define IDDCX_MINIMUM_VERSION_REQUIRED 4
 #define IDD_STUB
 #include <IddCx.h>
@@ -85,13 +87,15 @@ bindgen "$(cygpath -m "$work")/idd.h" \
     --merge-extern-blocks \
     --wrap-unsafe-ops \
     --clang-macro-fallback \
-    --raw-line "// Windows Driver Kit $kit_version (UMDF 2.25, IddCx 1.4), Windows SDK $version." \
+    --raw-line "// Windows Driver Kit $kit_version (UMDF 2.25, IddCx 1.10), Windows SDK $version." \
     `# The tables, their indices, and what the frameworks keep about the` \
     `# version this driver asked for against the one that loaded it.` \
     --allowlist-type '_?WDFFUNCENUM|_?IDDFUNCENUM' \
     --allowlist-var 'WdfFunctions_02025|WdfDriverGlobals|WdfClientVersionHigherThanFramework|WdfFunctionCount' \
     --allowlist-var 'IddFunctions|IddDriverGlobals|IddClientVersionHigherThanFramework|IddFunctionCount' \
     --allowlist-var 'IddStructureCount|IddStructures' \
+    `# Where each structure's size sits in an older class's table.` \
+    --allowlist-type '_?IDDSTRUCTENUM' \
     --blocklist-item 'WdfMinimumVersionRequired|IddMinimumVersionRequired' \
     `# The calls' entry types, and everything they take, transitively.` \
     --allowlist-type "PFN_WDF($wdf_calls)" \
@@ -104,7 +108,7 @@ bindgen "$(cygpath -m "$work")/idd.h" \
     -o "$out/umdf.rs" \
     -- --target=x86_64-pc-windows-msvc -x c++ -std=c++17 -fms-compatibility -fms-extensions \
     -Wno-nonportable-include-path -Wno-microsoft-enum-forward-reference -Wno-pragma-pack -Wno-switch \
-    -I "$inc/wdf/umdf/2.25" -I "$inc/$version/um/iddcx/1.4" -I "$inc/$version/um" -I "$inc/$version/shared" \
+    -I "$inc/wdf/umdf/2.25" -I "$inc/$version/um/iddcx/1.10" -I "$inc/$version/um" -I "$inc/$version/shared" \
     -I "$sdk/um" -I "$sdk/shared" -I "$sdk/ucrt"
 
 # The output must carry no C++ name: every symbol is the C one the stub

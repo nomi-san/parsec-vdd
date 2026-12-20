@@ -80,21 +80,62 @@ unsafe fn idd_entry(index: IDDFUNCENUM) -> PFN_IDD_CX {
     let index = usize::try_from(index).ok()?;
     // SAFETY: the stub's globals, as in `wdf_entry`; the table is an array the
     // stub defines, its address taken without a reference.
-    let (table, newer, count) = unsafe {
+    let (table, count) = unsafe {
         (
             (&raw const IddFunctions).cast::<PFN_IDD_CX>(),
-            IddClientVersionHigherThanFramework,
             IddFunctionCount,
         )
     };
-    if newer != 0 && index >= usize::try_from(count).ok()? {
-        return None;
-    }
-    if index >= usize::try_from(IddFunctionTableNumEntries).ok()? {
+    // The count starts as the stub's own table's length, and the bind of a
+    // class older than the headers lowers it to that class's: past it there is
+    // no entry, whichever class bound.
+    if index >= usize::try_from(count).ok()?
+        || index >= usize::try_from(IddFunctionTableNumEntries).ok()?
+    {
         return None;
     }
     // SAFETY: within the table the class filled.
     unsafe { *table.add(index) }
+}
+
+/// What the bind of a class older than the headers left: its count of calls
+/// and of structures. None where the class is as new as the headers or newer.
+pub(crate) fn bound_down() -> Option<(u32, u32)> {
+    // SAFETY: the stub's globals, written once when the class bound the driver.
+    let (newer, calls, structures) = unsafe {
+        (
+            IddClientVersionHigherThanFramework,
+            IddFunctionCount,
+            IddStructureCount,
+        )
+    };
+    (newer != 0).then_some((calls, structures))
+}
+
+/// The size the class that bound the driver knows a structure by, for its
+/// `Size` field, as `IDD_STRUCTURE_SIZE`: the class's own table's where the
+/// class is older than the headers, the headers' own otherwise. One the class
+/// doesn't know answers `u32::MAX`, a size no call takes.
+pub(crate) fn idd_size<T>(index: IDDSTRUCTENUM) -> u32 {
+    // SAFETY: the stub's globals, written once when the class bound the driver
+    // and only read after.
+    let (newer, count, table) = unsafe {
+        (
+            IddClientVersionHigherThanFramework,
+            IddStructureCount,
+            IddStructures,
+        )
+    };
+    if newer == 0 || table.is_null() {
+        return size_of::<T>();
+    }
+    match usize::try_from(index) {
+        Ok(index) if index < usize::try_from(count).unwrap_or(0) => {
+            // SAFETY: within the class's table, `IddStructureCount` sizes long.
+            u32::try_from(unsafe { *table.add(index) }).unwrap_or(u32::MAX)
+        }
+        _ => u32::MAX,
+    }
 }
 
 macro_rules! wdf_calls {

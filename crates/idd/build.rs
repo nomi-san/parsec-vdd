@@ -27,7 +27,7 @@ fn main() {
     );
     let lib = kit.join("c").join("Lib");
     let umdf = lib.join("wdf/umdf/x64/2.25");
-    let idd = lib.join("10.0.26100.0/um/x64/iddcx/1.4");
+    let idd = lib.join("10.0.26100.0/um/x64/iddcx/1.10");
     println!("cargo:rerun-if-changed={}", umdf.display());
     if !umdf.join("WdfDriverStubUm.lib").is_file() || !idd.join("iddcxstub.lib").is_file() {
         println!(

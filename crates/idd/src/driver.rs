@@ -19,13 +19,14 @@ use crate::ffi::{
     IDARG_OUT_PARSEMONITORDESCRIPTION, IDARG_OUT_QUERYTARGETMODES, IDD_CX_CLIENT_CONFIG,
     IDDCX_ADAPTER, IDDCX_MONITOR, IDDCX_MONITOR_MODE, IDDCX_MONITOR_MODE_ORIGIN,
     IDDCX_MONITOR_MODE_ORIGIN_DRIVER, IDDCX_MONITOR_MODE_ORIGIN_MONITORDESCRIPTOR,
-    IDDCX_PATH_FLAGS_ACTIVE, IDDCX_TARGET_MODE, NTSTATUS, PCUNICODE_STRING, PDRIVER_OBJECT, PVOID,
-    PWDFDEVICE_INIT, STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_DEVICE_REQUEST,
+    IDDCX_PATH_FLAGS_ACTIVE, IDDCX_TARGET_MODE, INDEX_IDD_CX_CLIENT_CONFIG,
+    INDEX_IDDCX_MONITOR_MODE, INDEX_IDDCX_TARGET_MODE, NTSTATUS, PCUNICODE_STRING, PDRIVER_OBJECT,
+    PVOID, PWDFDEVICE_INIT, STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_DEVICE_REQUEST,
     STATUS_INVALID_PARAMETER, STATUS_SUCCESS, ULONG, ULONG_PTR, WDF_DRIVER_CONFIG,
     WDF_FILEOBJECT_CONFIG, WDF_PNPPOWER_EVENT_CALLBACKS, WDF_POWER_DEVICE_STATE, WDFDEVICE,
     WDFDRIVER, WDFFILEOBJECT, WDFREQUEST, WdfFileObjectWdfCannotUseFsContexts, WdfUseDefault,
-    idd_device_init_config, idd_device_initialize, idd_get_version, nt_success, object_attributes,
-    size_of, wdf_device_create, wdf_device_create_device_interface,
+    bound_down, idd_device_init_config, idd_device_initialize, idd_get_version, idd_size,
+    nt_success, object_attributes, size_of, wdf_device_create, wdf_device_create_device_interface,
     wdf_device_init_set_file_object_config, wdf_device_init_set_pnp_power_event_callbacks,
     wdf_driver_create, wdf_request_complete_with_information, wdf_request_get_file_object,
     wdf_request_retrieve_input_buffer, wdf_request_retrieve_output_buffer,
@@ -81,7 +82,7 @@ unsafe extern "C" fn device_add(_driver: WDFDRIVER, init: PWDFDEVICE_INIT) -> NT
         ..Default::default()
     };
     let config = IDD_CX_CLIENT_CONFIG {
-        Size: size_of::<IDD_CX_CLIENT_CONFIG>(),
+        Size: idd_size::<IDD_CX_CLIENT_CONFIG>(INDEX_IDD_CX_CLIENT_CONFIG),
         EvtIddCxDeviceIoControl: Some(io_control),
         EvtIddCxParseMonitorDescription: Some(parse_monitor_description),
         EvtIddCxAdapterInitFinished: Some(adapter_init_finished),
@@ -136,14 +137,17 @@ unsafe extern "C" fn device_add(_driver: WDFDRIVER, init: PWDFDEVICE_INIT) -> NT
     let mut version = IDARG_OUT_GETVERSION::default();
     // SAFETY: a live output.
     let known = unsafe { idd_get_version(&raw mut version) };
-    info!(
-        "device added, class={:#x}",
-        if nt_success(known) {
-            version.IddCxVersion
-        } else {
-            0
-        }
-    );
+    let class = if nt_success(known) {
+        version.IddCxVersion
+    } else {
+        0
+    };
+    match bound_down() {
+        Some((calls, structures)) => info!(
+            "device added, class={class:#x}, bound down to its {calls} calls and {structures} structures"
+        ),
+        None => info!("device added, class={class:#x}"),
+    }
     STATUS_SUCCESS
 }
 
@@ -192,9 +196,16 @@ fn signal(mode: Mode, divider: u32) -> DISPLAYCONFIG_VIDEO_SIGNAL_INFO {
     }
 }
 
+// The class hands over arrays of modes to fill, at its own stride. Both are
+// the same size in every class from 1.3 to 1.10 (checked against 1809's own
+// table), so the driver's stride is the class's: headers that grew them must
+// not build.
+const _: () = assert!(core::mem::size_of::<IDDCX_MONITOR_MODE>() == 56);
+const _: () = assert!(core::mem::size_of::<IDDCX_TARGET_MODE>() == 64);
+
 fn monitor_mode(mode: Mode, origin: IDDCX_MONITOR_MODE_ORIGIN) -> IDDCX_MONITOR_MODE {
     IDDCX_MONITOR_MODE {
-        Size: size_of::<IDDCX_MONITOR_MODE>(),
+        Size: idd_size::<IDDCX_MONITOR_MODE>(INDEX_IDDCX_MONITOR_MODE),
         Origin: origin,
         MonitorVideoSignalInfo: signal(mode, 0),
     }
@@ -202,7 +213,7 @@ fn monitor_mode(mode: Mode, origin: IDDCX_MONITOR_MODE_ORIGIN) -> IDDCX_MONITOR_
 
 fn target_mode(mode: Mode) -> IDDCX_TARGET_MODE {
     IDDCX_TARGET_MODE {
-        Size: size_of::<IDDCX_TARGET_MODE>(),
+        Size: idd_size::<IDDCX_TARGET_MODE>(INDEX_IDDCX_TARGET_MODE),
         TargetVideoSignalInfo: DISPLAYCONFIG_TARGET_MODE {
             targetVideoSignalInfo: signal(mode, 1),
         },

@@ -44,11 +44,11 @@ use crate::ffi::{
     DXGI_ERROR_ACCESS_LOST, E_PENDING, IDARG_IN_QUERY_HWCURSOR, IDARG_IN_SETSWAPCHAIN,
     IDARG_IN_SETUP_HWCURSOR, IDARG_IN_SWAPCHAINSETDEVICE, IDARG_OUT_QUERY_HWCURSOR,
     IDARG_OUT_RELEASEANDACQUIREBUFFER, IDDCX_CURSOR_CAPS, IDDCX_MONITOR, IDDCX_MONITOR__,
-    IDDCX_SWAPCHAIN__, IDDCX_XOR_CURSOR_SUPPORT_FULL, NTSTATUS,
+    IDDCX_SWAPCHAIN__, IDDCX_XOR_CURSOR_SUPPORT_FULL, INDEX_IDDCX_CURSOR_CAPS, NTSTATUS,
     STATUS_GRAPHICS_INDIRECT_DISPLAY_ABANDON_SWAPCHAIN, STATUS_SUCCESS,
-    idd_monitor_query_hardware_cursor, idd_monitor_setup_hardware_cursor,
+    idd_monitor_query_hardware_cursor, idd_monitor_setup_hardware_cursor, idd_size,
     idd_swapchain_finished_processing_frame, idd_swapchain_release_and_acquire_buffer,
-    idd_swapchain_set_device, nt_success, size_of, wdf_object_delete,
+    idd_swapchain_set_device, nt_success, wdf_object_delete,
 };
 use crate::monitor::{self, Handle, Stats, status_word};
 
@@ -398,7 +398,7 @@ impl Cursor {
         let event = Event::new(false)?;
         let args = IDARG_IN_SETUP_HWCURSOR {
             CursorInfo: IDDCX_CURSOR_CAPS {
-                Size: size_of::<IDDCX_CURSOR_CAPS>(),
+                Size: idd_size::<IDDCX_CURSOR_CAPS>(INDEX_IDDCX_CURSOR_CAPS),
                 ColorXorCursorSupport: IDDCX_XOR_CURSOR_SUPPORT_FULL,
                 AlphaCursorSupport: 1,
                 MaxX: POINTER_SIDE,

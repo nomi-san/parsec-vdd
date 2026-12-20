@@ -35,11 +35,13 @@ use crate::ffi::{
     IDDCX_ADAPTER_FLAGS_USE_SMALLEST_MODE, IDDCX_ENDPOINT_DIAGNOSTIC_INFO, IDDCX_ENDPOINT_VERSION,
     IDDCX_FEATURE_IMPLEMENTATION_NONE, IDDCX_MONITOR__, IDDCX_MONITOR_DESCRIPTION,
     IDDCX_MONITOR_DESCRIPTION_TYPE_EDID, IDDCX_MONITOR_INFO, IDDCX_TRANSMISSION_TYPE_WIRED_OTHER,
-    LUID, NTSTATUS, STATUS_ACCESS_DENIED, STATUS_DEVICE_BUSY, STATUS_INSUFFICIENT_RESOURCES,
+    INDEX_IDDCX_ADAPTER_CAPS, INDEX_IDDCX_ENDPOINT_DIAGNOSTIC_INFO, INDEX_IDDCX_ENDPOINT_VERSION,
+    INDEX_IDDCX_MONITOR_DESCRIPTION, INDEX_IDDCX_MONITOR_INFO, LUID, NTSTATUS,
+    STATUS_ACCESS_DENIED, STATUS_DEVICE_BUSY, STATUS_INSUFFICIENT_RESOURCES,
     STATUS_INVALID_DEVICE_STATE, STATUS_INVALID_PARAMETER, STATUS_NOT_SUPPORTED, STATUS_SUCCESS,
     WDFDEVICE__, WDFFILEOBJECT__, idd_adapter_init_async, idd_adapter_set_render_adapter,
-    idd_monitor_arrival, idd_monitor_create, idd_monitor_departure, nt_success, object_attributes,
-    size_of, wdf_object_delete,
+    idd_monitor_arrival, idd_monitor_create, idd_monitor_departure, idd_size, nt_success,
+    object_attributes, wdf_object_delete,
 };
 use crate::file;
 use crate::swapchain::Worker;
@@ -280,19 +282,19 @@ pub(crate) fn start_adapter(device: Handle<WDFDEVICE__>) -> NTSTATUS {
         return STATUS_SUCCESS;
     }
     let mut version = IDDCX_ENDPOINT_VERSION {
-        Size: size_of::<IDDCX_ENDPOINT_VERSION>(),
+        Size: idd_size::<IDDCX_ENDPOINT_VERSION>(INDEX_IDDCX_ENDPOINT_VERSION),
         MajorVer: 0,
         MinorVer: 1,
         ..Default::default()
     };
     let mut caps = IDDCX_ADAPTER_CAPS {
-        Size: size_of::<IDDCX_ADAPTER_CAPS>(),
+        Size: idd_size::<IDDCX_ADAPTER_CAPS>(INDEX_IDDCX_ADAPTER_CAPS),
         // Without it the system sometimes refuses a monitor, and a desktop
         // smaller than the mode is scaled rather than given a mode of its own.
         Flags: IDDCX_ADAPTER_FLAGS_USE_SMALLEST_MODE,
         MaxMonitorsSupported: u32::try_from(MAX_MONITORS).unwrap_or(1),
         EndPointDiagnostics: IDDCX_ENDPOINT_DIAGNOSTIC_INFO {
-            Size: size_of::<IDDCX_ENDPOINT_DIAGNOSTIC_INFO>(),
+            Size: idd_size::<IDDCX_ENDPOINT_DIAGNOSTIC_INFO>(INDEX_IDDCX_ENDPOINT_DIAGNOSTIC_INFO),
             TransmissionType: IDDCX_TRANSMISSION_TYPE_WIRED_OTHER,
             pEndPointFriendlyName: NAME.as_ptr(),
             pEndPointModelName: MODEL.as_ptr(),
@@ -592,12 +594,12 @@ fn arrive(
     let slot = u8::try_from(index).map_err(|_| STATUS_INSUFFICIENT_RESOURCES)?;
     let (data, size) = edid_bytes(&lock(), index).ok_or(STATUS_INVALID_PARAMETER)?;
     let mut info = IDDCX_MONITOR_INFO {
-        Size: size_of::<IDDCX_MONITOR_INFO>(),
+        Size: idd_size::<IDDCX_MONITOR_INFO>(INDEX_IDDCX_MONITOR_INFO),
         // As the EDID says.
         MonitorType: DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EXTERNAL,
         ConnectorIndex: u32::from(slot),
         MonitorDescription: IDDCX_MONITOR_DESCRIPTION {
-            Size: size_of::<IDDCX_MONITOR_DESCRIPTION>(),
+            Size: idd_size::<IDDCX_MONITOR_DESCRIPTION>(INDEX_IDDCX_MONITOR_DESCRIPTION),
             Type: IDDCX_MONITOR_DESCRIPTION_TYPE_EDID,
             DataSize: u32::try_from(size).unwrap_or(0),
             // The EDID's own bytes, in its static cell; they stay put while
