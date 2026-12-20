@@ -68,7 +68,7 @@ impl Before {
 /// The paths from a picture to a monitor: the ones in use, one for each
 /// monitor that's on, or all there could be. None where Windows won't say, as
 /// outside of the console's session.
-fn paths(which: QUERY_DISPLAY_CONFIG_FLAGS) -> Option<Vec<DISPLAYCONFIG_PATH_INFO>> {
+pub(crate) fn paths(which: QUERY_DISPLAY_CONFIG_FLAGS) -> Option<Vec<DISPLAYCONFIG_PATH_INFO>> {
     config(which).map(|(paths, _)| paths)
 }
 
@@ -198,7 +198,7 @@ fn shift(modes: &mut [DISPLAYCONFIG_MODE_INFO], by: (i32, i32)) {
 
 /// The system's name for a path's picture, `\\.\DISPLAYn`; empty when it
 /// won't say.
-fn source_name(path: &DISPLAYCONFIG_PATH_INFO) -> String {
+pub(crate) fn source_name(path: &DISPLAYCONFIG_PATH_INFO) -> String {
     let mut name = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
     name.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
     name.header.size = size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;

@@ -112,6 +112,9 @@ pub struct VirtualDisplay {
     pub primary: bool,
     pub mode: Option<Mode>,
     pub orientation: Orientation,
+    /// Whether HDR is on, where Windows offers HDR on it; none where it
+    /// doesn't, or this desktop doesn't show the display.
+    pub hdr: Option<bool>,
     /// Comes back when Windows starts: parsec-idd says so for each display;
     /// none where the driver doesn't, as Parsec VDD, whose displays the
     /// service brings back.

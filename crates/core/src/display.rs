@@ -38,6 +38,9 @@ pub struct DisplayInfo {
     pub mode: Option<Mode>,
     pub orientation: Orientation,
     pub position: (i32, i32),
+    /// Whether HDR is on, where Windows offers HDR on it; none where it
+    /// doesn't, or the monitor is off.
+    pub hdr: Option<bool>,
     adapter: String,
     arrival: u64,
 }
@@ -48,6 +51,7 @@ pub struct DisplayInfo {
 /// numbered them.
 pub fn all(virtual_ids: &[&str]) -> Vec<DisplayInfo> {
     let mut displays: Vec<DisplayInfo> = Vec::new();
+    let hdr = crate::hdr::offered();
 
     for adapter_index in 0.. {
         let Some(adapter) = device(None, adapter_index, 0) else {
@@ -89,6 +93,10 @@ pub fn all(virtual_ids: &[&str]) -> Vec<DisplayInfo> {
                 mode: current.map(|c| c.0),
                 orientation: current.map_or_else(Orientation::default, |c| c.1),
                 position: current.map_or((0, 0), |c| c.2),
+                hdr: hdr
+                    .iter()
+                    .find(|(name, _)| active && name.eq_ignore_ascii_case(&device_name))
+                    .map(|(_, on)| *on),
                 adapter: adapter_id,
                 arrival,
             });
@@ -124,6 +132,7 @@ pub fn all(virtual_ids: &[&str]) -> Vec<DisplayInfo> {
                 mode: None,
                 orientation: Orientation::default(),
                 position: (0, 0),
+                hdr: None,
                 adapter: adapter_id,
                 arrival,
             });
@@ -241,6 +250,12 @@ pub fn change(
 /// ([`crate::topology`]). False when it isn't on, or the system refused.
 pub fn set_primary(device_name: &str) -> bool {
     crate::topology::make_primary(device_name)
+}
+
+/// Turn HDR on or off on a display, as Settings does; false where it isn't
+/// on this desktop or Windows refused, as where it offers no HDR.
+pub fn set_hdr(device_name: &str, on: bool) -> bool {
+    crate::hdr::set(device_name, on)
 }
 
 /// A resolution a display supports, and its refresh rates, lowest first.

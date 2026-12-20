@@ -10,6 +10,8 @@ pub mod settings;
 #[cfg(windows)]
 pub mod display;
 #[cfg(windows)]
+mod hdr;
+#[cfg(windows)]
 pub mod keeper;
 #[cfg(windows)]
 pub mod logfile;

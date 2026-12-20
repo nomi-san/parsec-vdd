@@ -305,6 +305,7 @@ impl Driver for Idd {
                     primary: shown.is_some_and(|d| d.primary),
                     mode: shown.and_then(|d| d.mode).or(Some(mode_of(monitor))),
                     orientation: shown.map(|d| d.orientation).unwrap_or_default(),
+                    hdr: shown.and_then(|d| d.hdr),
                     restore: Some(monitor.restore),
                     monitor_name: monitor.monitor_name.map(|name| name.to_string()),
                 }

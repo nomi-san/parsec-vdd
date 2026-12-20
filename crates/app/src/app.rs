@@ -545,6 +545,14 @@ impl App {
                     );
                 }
             }
+            Pick::Hdr(target, on) => {
+                if let Some(display) = find(target) {
+                    changed(
+                        &display,
+                        vdd_core::display::set_hdr(&display.device_name, on),
+                    );
+                }
+            }
             Pick::Primary(target) => {
                 if let Some(display) = find(target) {
                     changed(

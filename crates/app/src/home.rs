@@ -304,10 +304,18 @@ fn tile(ui: &Ui, rect: Rect, display: &VirtualDisplay, named: bool, at: usize) -
             Stroke::new(1.0, Color32::WHITE),
         );
     }
-    if display.primary {
-        let primary = text(ui, "[P]", 12.0, Color32::WHITE);
-        let at = pos2(inner.right() - 8.0 - primary.size().x, inner.top() + 4.0);
-        painter.galley(at, primary, Color32::WHITE);
+    // Top right: [P] on the primary display, then [HDR] when HDR is on.
+    let marks: Vec<&str> = [
+        display.primary.then_some("[P]"),
+        (display.hdr == Some(true)).then_some("[HDR]"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if !marks.is_empty() {
+        let marks = text(ui, marks.join(" "), 12.0, Color32::WHITE);
+        let at = pos2(inner.right() - 8.0 - marks.size().x, inner.top() + 4.0);
+        painter.galley(at, marks, Color32::WHITE);
     }
     response
 }

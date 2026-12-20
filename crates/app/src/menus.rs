@@ -26,6 +26,8 @@ pub enum Pick {
     Size(Target, u32, u32),
     Rate(Target, u32),
     Turn(Target, Orientation),
+    /// Turn HDR on, or off.
+    Hdr(Target, bool),
     Primary(Target),
     /// Open the box that gives the display a name.
     Rename(Target),
@@ -86,6 +88,8 @@ impl Pick {
                         target,
                         Orientation::from_raw(turn.parse().ok()?),
                     )),
+                    ("hdr", ["on"]) => Some(Self::Hdr(target, true)),
+                    ("hdr", ["off"]) => Some(Self::Hdr(target, false)),
                     ("primary", []) => Some(Self::Primary(target)),
                     ("rename", []) => Some(Self::Rename(target)),
                     ("screenshot", []) => Some(Self::Screenshot(target)),
@@ -247,10 +251,23 @@ pub fn tile(display: &VirtualDisplay) -> Result<Menu, String> {
         names && active,
         None,
     );
-    let items: [&dyn IsMenuItem; 10] = [
-        &resolution,
-        &rate,
-        &orientation,
+    // Where Windows offers HDR on the display, ticked when it's on; a pick
+    // asks for the other.
+    let hdr = display.hdr.map(|on| {
+        CheckMenuItem::with_id(
+            id(format!("hdr/{}", if on { "off" } else { "on" })),
+            "HDR",
+            active,
+            on,
+            None,
+        )
+    });
+    let settings: [&dyn IsMenuItem; 3] = [&resolution, &rate, &orientation];
+    let mut items = settings.to_vec();
+    if let Some(hdr) = &hdr {
+        items.push(hdr);
+    }
+    let rest: [&dyn IsMenuItem; 7] = [
         &PredefinedMenuItem::separator(),
         &MenuItem::with_id(
             id("screenshot".into()),
@@ -269,6 +286,7 @@ pub fn tile(display: &VirtualDisplay) -> Result<Menu, String> {
         &PredefinedMenuItem::separator(),
         &MenuItem::with_id(id("remove".into()), t("t_remove"), true, None),
     ];
+    items.extend(rest);
     menu.append_items(&items).map_err(failed)?;
     Ok(menu)
 }
@@ -462,6 +480,14 @@ mod tests {
             Some(Pick::Rename(target))
         );
         assert_eq!(
+            Pick::from_id(&id("tile/idd/3/hdr/on")),
+            Some(Pick::Hdr(target, true))
+        );
+        assert_eq!(
+            Pick::from_id(&id("tile/idd/3/hdr/off")),
+            Some(Pick::Hdr(target, false))
+        );
+        assert_eq!(
             Pick::from_id(&id("mirror/fps/30")),
             Some(Pick::MirrorFps(Some(30)))
         );
@@ -498,6 +524,8 @@ mod tests {
         for inert in [
             "tile/parsec/0/info",
             "tile/parsec/0/mirror/1",
+            "tile/idd/0/hdr",
+            "tile/idd/0/hdr/maybe",
             "exit",
             "add/nope",
             "install/idd",
@@ -518,6 +546,7 @@ mod tests {
             primary: false,
             mode: None,
             orientation: Orientation::Portrait,
+            hdr: None,
             restore: None,
             monitor_name: None,
         };
@@ -551,6 +580,25 @@ mod tests {
             Some(false),
             "off this desktop"
         );
+        // Where Windows offers HDR: one more item, ticked when it's on, and
+        // a pick asks for the other.
+        let check = |menu: &Menu, id: &str| {
+            menu.items()
+                .iter()
+                .filter_map(|item| item.as_check_menuitem())
+                .find(|item| item.id().as_ref() == id)
+                .map(|item| (item.is_enabled(), item.is_checked()))
+        };
+        display.active = true;
+        display.hdr = Some(false);
+        let menu = tile(&display).unwrap();
+        assert_eq!(menu.items().len(), 16, "the HDR item");
+        assert_eq!(check(&menu, "tile/idd/2/hdr/on"), Some((true, false)));
+        display.hdr = Some(true);
+        let menu = tile(&display).unwrap();
+        assert_eq!(check(&menu, "tile/idd/2/hdr/off"), Some((true, true)));
+        display.hdr = None;
+        assert_eq!(tile(&display).unwrap().items().len(), 15, "none offered");
         // Each driver its line, whatever adding on it comes to.
         let both = [
             (DriverKind::Idd, Adding::Install),

@@ -61,6 +61,7 @@ impl Driver for Parsec {
                 primary: d.primary,
                 mode: d.mode,
                 orientation: d.orientation,
+                hdr: d.hdr,
                 restore: None,
                 monitor_name: None,
             })
