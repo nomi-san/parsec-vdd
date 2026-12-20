@@ -36,6 +36,9 @@ vdd [--driver parsec|idd] command [args...]
             X @R     - Set only the refresh rate R, e.g @60, @120 (hz)
                         on Powershell, you should replace '@' with 'r'
             X WxH@R  - Set full display mode as above, e.g 1920x1080@144
+    hdr X on|off     - Turn HDR on or off on the virtual display at index X, as
+                        Windows' Settings does, where Windows offers it: on
+                        parsec-idd's displays from Windows 11 23H2
     -c|custom        - List Parsec VDD's custom modes and parent GPU, which the
                         driver reads when it starts
             WxH@R... - Save up to 5 custom modes, e.g 2560x1440@144 (as administrator)
@@ -174,12 +177,15 @@ Index: 0
   - Mode: 1600 x 900 @ 60 Hz
   - Orientation: Landscape (0 degrees)
   - Restore: on
+  - HDR: off
 ```
 
 `Monitor name` and `Restore` show for parsec-idd's displays. `Monitor name` is
 the name the display shows other programs: the one given it, else
 `OpenParsecVDA`, or a dumped EDID's own. `Restore` is `on` when the display
 comes back when Windows starts; Parsec VDD's come back through the service.
+`HDR` shows where Windows offers HDR on the display, `on` or `off` (see
+[Turning HDR on or off](#turning-hdr-on-or-off)).
 
 ### Naming a display
 
@@ -237,6 +243,20 @@ vdd set 1 1920x1080 r120
 ```
 
 The command will fail and exit with non-zero if the display mode is invalid.
+
+### Turning HDR on or off
+
+Where Windows offers HDR on a display, turn it on or off, as Windows' Settings
+does. Windows offers it on parsec-idd's displays from Windows 11 23H2.
+
+```sh
+vdd hdr 0 on
+vdd hdr 0 off
+```
+
+The command fails and exits with non-zero where Windows offers no HDR on the
+display, as on Parsec VDD's displays or on older Windows. `vdd list` says which
+displays have HDR, and whether it is on.
 
 ### Switching the GPU
 
