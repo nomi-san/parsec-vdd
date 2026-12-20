@@ -7,8 +7,8 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Graphics::Gdi::{
     CDS_UPDATEREGISTRY, ChangeDisplaySettingsExW, DEVMODEW, DISP_CHANGE_SUCCESSFUL,
     DISPLAY_DEVICE_ACTIVE, DISPLAY_DEVICE_ATTACHED, DISPLAY_DEVICE_PRIMARY_DEVICE, DISPLAY_DEVICEW,
-    DM_DISPLAYFREQUENCY, DM_DISPLAYORIENTATION, DM_PELSHEIGHT, DM_PELSWIDTH, ENUM_CURRENT_SETTINGS,
-    EnumDisplayDevicesW, EnumDisplaySettingsW,
+    DM_DISPLAYFREQUENCY, DM_DISPLAYORIENTATION, DM_PELSHEIGHT, DM_PELSWIDTH, DM_POSITION,
+    ENUM_CURRENT_SETTINGS, EnumDisplayDevicesW, EnumDisplaySettingsW,
 };
 
 use crate::mode::{Mode, Orientation};
@@ -194,8 +194,9 @@ pub fn current(device_name: &str) -> Option<(Mode, Orientation, (i32, i32))> {
 }
 
 /// Change a display's size, refresh rate or orientation, saved for the
-/// display as a person would. Turning it a quarter trades width and height.
-/// False when the system refused it.
+/// display as a person would; the rest of its mode, and its place, stay as
+/// they are now. Turning it a quarter trades width and height. False when the
+/// system refused it.
 pub fn change(
     device_name: &str,
     size: Option<(u32, u32)>,
@@ -207,23 +208,23 @@ pub fn change(
     };
     // SAFETY: a display's DEVMODE uses the display member of the union.
     let turned = unsafe { mode.Anonymous1.Anonymous2.dmDisplayOrientation };
-    // Only the fields named here change.
-    mode.dmFields = 0;
+    // **Every field named, as the display is now where not changed.** Windows
+    // takes a field left out from the display's saved record, which a passing
+    // change never writes: after Parsec matched its client's size, a new rate
+    // alone brought the size of before back.
+    mode.dmFields =
+        DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY | DM_DISPLAYORIENTATION | DM_POSITION;
     if let Some((width, height)) = size {
         mode.dmPelsWidth = width;
         mode.dmPelsHeight = height;
-        mode.dmFields |= DM_PELSWIDTH | DM_PELSHEIGHT;
     }
     if let Some(hz) = hz {
         mode.dmDisplayFrequency = hz;
-        mode.dmFields |= DM_DISPLAYFREQUENCY;
     }
     if let Some(orientation) = orientation {
         mode.Anonymous1.Anonymous2.dmDisplayOrientation = orientation as u32;
-        mode.dmFields |= DM_DISPLAYORIENTATION;
         if !(orientation as u32 + turned).is_multiple_of(2) {
             std::mem::swap(&mut mode.dmPelsWidth, &mut mode.dmPelsHeight);
-            mode.dmFields |= DM_PELSWIDTH | DM_PELSHEIGHT;
         }
     }
     let name = to_wide(device_name);
