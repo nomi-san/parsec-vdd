@@ -96,9 +96,10 @@ pub fn run() -> i32 {
     }));
     info!("ParsecDisplay {VERSION}");
     crate::i18n::set(prefs::language());
+    // Before what it carries over is applied.
+    prefs::carry_over();
     prefs::apply_keep_screen_on();
     prefs::refresh_run_on_startup();
-    prefs::carry_over_v1();
 
     let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
         Ok(event_loop) => event_loop,

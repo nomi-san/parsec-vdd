@@ -203,21 +203,33 @@ fn startup_command() -> String {
     format!("\"{}\" -silent", exe.display())
 }
 
-/// v1 kept restore and the fallback display per user; v2 shares them. Carry
-/// v1's over where the shared file says nothing of them.
-pub fn carry_over_v1() {
-    for (v1, key) in [
-        ("RestoreDisplays", "restore"),
-        ("FallbackDisplay", "fallback"),
+/// v0.45, the release before v1, named the app ParsecVDisplay and kept its
+/// settings under that name.
+const V045_KEY: &str = r"SOFTWARE\ParsecVDisplay";
+
+/// Carry older settings over where v2 says nothing of them yet, v1's before
+/// v0.45's. v1 kept restore and the fallback display per user, v0.45 the
+/// fallback display and keeping the screen on; v2 shares the first two.
+pub fn carry_over() {
+    for (old_key, old, key) in [
+        (KEY, "RestoreDisplays", "restore"),
+        (KEY, "FallbackDisplay", "fallback"),
+        (V045_KEY, "FallbackDisplay", "fallback"),
     ] {
         if settings::is_set(key) {
             continue;
         }
-        if let Some(value) = get_u32(KEY, v1) {
+        if let Some(value) = get_u32(old_key, old) {
             let value = settings::on_off(value != 0);
             if settings::set(key, value).is_ok() {
-                info!("Carried over v1's {v1}: {key} = {value}");
+                info!("Carried over {old_key}\\{old}: {key} = {value}");
             }
         }
+    }
+    if get_u32(KEY, "KeepScreenOn").is_none()
+        && let Some(value) = get_u32(V045_KEY, "KeepScreenOn")
+    {
+        set_u32(KEY, "KeepScreenOn", u32::from(value != 0));
+        info!("Carried over v0.45's KeepScreenOn: {}", value != 0);
     }
 }
