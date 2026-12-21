@@ -51,12 +51,30 @@ rm -rf "$out"
 mkdir -p "$out"
 cp "$library" "$root/crates/idd/parsec-idd.inf" "$out/"
 
-# A version that grows with every package, so an update replaces the driver.
-# Dated in UTC as the version is: stampinf's own date is the local one, which
-# can be a day ahead, and infverif refuses a date still to come.
+# The version is the time of the driver's last change: the last commit that
+# touched what it is built from. So it grows only when the driver does, and a
+# setup can leave an installed driver of the same version alone. With
+# uncommitted changes there, it is the packaging time, so a local build still
+# replaces the installed one. Dated in UTC as the version is: stampinf's own
+# date is the local one, which can be a day ahead, and infverif refuses a date
+# still to come.
+inputs=(crates/idd crates/idd-proto crates/core Cargo.toml Cargo.lock .cargo
+    rust-toolchain.toml scripts/package-idd.sh)
+if ! git -C "$root" rev-parse --git-dir > /dev/null 2>&1; then
+    echo "not a git checkout: the driver's version is the packaging time" >&2
+    changed="$(date -u +%s)"
+elif [ "$(git -C "$root" rev-parse --is-shallow-repository)" = true ]; then
+    echo "a shallow clone can't say when the driver last changed: fetch its history" >&2
+    exit 1
+elif [ -n "$(git -C "$root" status --porcelain -- "${inputs[@]}")" ]; then
+    echo "the driver has uncommitted changes: its version is the packaging time" >&2
+    changed="$(date -u +%s)"
+else
+    changed="$(git -C "$root" log -1 --format=%ct -- "${inputs[@]}")"
+fi
 major="$(sed -n 's/^version = "\([0-9]*\.[0-9]*\).*/\1/p' "$root/Cargo.toml" | head -1)"
-version="$major.$(date -u +%y%j).$((10#$(date -u +%H%M)))"
-"$stampinf" -f "$(win "$out/parsec-idd.inf")" -a amd64 -d "$(date -u +%m/%d/%Y)" \
+version="$major.$(date -u -d "@$changed" +%y%j).$((10#$(date -u -d "@$changed" +%H%M)))"
+"$stampinf" -f "$(win "$out/parsec-idd.inf")" -a amd64 -d "$(date -u -d "@$changed" +%m/%d/%Y)" \
     -v "$version" -u 2.25.0
 "$infverif" /v "$(win "$out/parsec-idd.inf")"
 

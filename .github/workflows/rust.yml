@@ -11,8 +11,11 @@ jobs:
   check:
     runs-on: windows-2025
     steps:
+      # The whole history: the driver's version is the time of its last change.
       - name: Checkout repo
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       # rust-toolchain.toml names it; rustup takes it from there.
       - name: Install the toolchain
