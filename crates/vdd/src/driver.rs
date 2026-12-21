@@ -25,8 +25,9 @@ use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
 use windows_sys::Win32::Foundation::{
     CERT_E_UNTRUSTEDROOT, ERROR_ACCESS_DENIED, ERROR_AUTHENTICODE_PUBLISHER_NOT_TRUSTED,
     ERROR_AUTHENTICODE_TRUST_NOT_ESTABLISHED, ERROR_DRIVER_STORE_ADD_FAILED,
-    ERROR_ENVVAR_NOT_FOUND, ERROR_FILE_NOT_FOUND, ERROR_GEN_FAILURE, ERROR_NO_CATALOG_FOR_OEM_INF,
-    ERROR_OLD_WIN_VERSION, ERROR_SUCCESS, ERROR_SUCCESS_REBOOT_REQUIRED, INVALID_HANDLE_VALUE,
+    ERROR_ENVVAR_NOT_FOUND, ERROR_FILE_NOT_FOUND, ERROR_GEN_FAILURE, ERROR_INVALID_PARAMETER,
+    ERROR_NO_CATALOG_FOR_OEM_INF, ERROR_OLD_WIN_VERSION, ERROR_SUCCESS,
+    ERROR_SUCCESS_REBOOT_REQUIRED, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows_sys::Win32::UI::Shell::IsUserAnAdmin;
@@ -46,9 +47,11 @@ const IDD_SDDL: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;
 const START: Duration = Duration::from_secs(15);
 
 const USAGE: &str = "\
-vdd driver install [FOLDER]  - Install parsec-idd, or update it, from FOLDER:
-                               without it, the one named driver beside vdd.exe
-                               (as administrator)
+vdd driver install [FOLDER] [--if-newer]
+                             - Install parsec-idd, or update it, from FOLDER:
+                               without it, the one named driver beside vdd.exe;
+                               with --if-newer, only when the installed one is
+                               older or not working (as administrator)
 vdd driver remove            - Remove parsec-idd and its displays (as administrator)
 Both exit with 0 when done, 3010 when done and Windows must restart, else the
 error Windows gave.";
@@ -75,9 +78,9 @@ impl Refusal {
 
 pub fn main(args: &[String]) -> Result<i32, String> {
     let done = match args.first().map(String::as_str) {
-        Some("install") => {
-            as_administrator().and_then(|()| install(args.get(1).map(PathBuf::from)))
-        }
+        Some("install") => install_args(&args[1..])
+            .and_then(|(folder, if_newer)| as_administrator().map(|()| (folder, if_newer)))
+            .and_then(|(folder, if_newer)| install(folder, if_newer)),
         Some("remove") => as_administrator().and_then(|()| remove()),
         _ => {
             println!("{USAGE}");
@@ -88,6 +91,26 @@ pub fn main(args: &[String]) -> Result<i32, String> {
         println!("Error: {}", refusal.text);
         refusal.code.cast_signed()
     }))
+}
+
+/// `install`'s words: a folder, `--if-newer`, both or neither.
+fn install_args(args: &[String]) -> Result<(Option<PathBuf>, bool), Refusal> {
+    let (mut folder, mut if_newer) = (None, false);
+    for arg in args {
+        match arg.as_str() {
+            "--if-newer" => if_newer = true,
+            other if folder.is_none() && !other.starts_with("--") => {
+                folder = Some(PathBuf::from(other));
+            }
+            other => {
+                return Err(Refusal::new(
+                    ERROR_INVALID_PARAMETER,
+                    format!("Unexpected '{other}' after install.\n{USAGE}"),
+                ));
+            }
+        }
+    }
+    Ok((folder, if_newer))
 }
 
 fn as_administrator() -> Result<(), Refusal> {
@@ -101,7 +124,7 @@ fn as_administrator() -> Result<(), Refusal> {
     Ok(())
 }
 
-fn install(folder: Option<PathBuf>) -> Result<i32, Refusal> {
+fn install(folder: Option<PathBuf>, if_newer: bool) -> Result<i32, Refusal> {
     // Before anything is made: Windows itself would only say it found no
     // driver for this device.
     if let Some(build) = windows_build().filter(|build| *build < OLDEST_BUILD) {
@@ -130,6 +153,27 @@ fn install(folder: Option<PathBuf>) -> Result<i32, Refusal> {
             ERROR_FILE_NOT_FOUND,
             format!("No {missing} in {}.", folder.display()),
         ));
+    }
+    if if_newer {
+        // A working driver as new as the package stays: installing it again
+        // would restart the adapter and could bring Windows' trust prompt.
+        let status = pnp::device_status(HARDWARE_ID);
+        let installed = status.version.as_deref().and_then(version_numbers);
+        let package = std::fs::read(folder.join(INF))
+            .ok()
+            .and_then(|inf| inf_version(&inf));
+        if status.state == DeviceState::Ok
+            && let (Some(installed), Some(package)) = (installed, package)
+            && installed >= package
+        {
+            println!(
+                "{ADAPTER_NAME} {} is installed and working; the package's {} isn't newer, so \
+                 it stays.",
+                dotted(installed),
+                dotted(package)
+            );
+            return Ok(0);
+        }
     }
 
     let settings = settings::folder()
@@ -178,6 +222,34 @@ fn install(folder: Option<PathBuf>) -> Result<i32, Refusal> {
         }
         thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// A driver version's four numbers, as `2.0.26354.851`.
+fn version_numbers(text: &str) -> Option<[u16; 4]> {
+    let mut numbers = [0; 4];
+    let mut parts = text.trim().split('.');
+    for number in &mut numbers {
+        *number = parts.next()?.trim().parse().ok()?;
+    }
+    parts.next().is_none().then_some(numbers)
+}
+
+fn dotted(numbers: [u16; 4]) -> String {
+    numbers.map(|number| number.to_string()).join(".")
+}
+
+/// The version an INF's `DriverVer = date,version` line gives, its text one
+/// byte a character or two.
+fn inf_version(inf: &[u8]) -> Option<[u16; 4]> {
+    let narrow: Vec<u8> = inf.iter().copied().filter(|byte| *byte != 0).collect();
+    String::from_utf8_lossy(&narrow).lines().find_map(|line| {
+        let line = line.split(';').next().unwrap_or_default();
+        let (key, value) = line.split_once('=')?;
+        if !key.trim().eq_ignore_ascii_case("DriverVer") {
+            return None;
+        }
+        version_numbers(value.split(',').nth(1)?)
+    })
 }
 
 /// Windows' build number, from its version key: the version calls answer
@@ -476,5 +548,44 @@ mod tests {
     #[test]
     fn reads_the_windows_build() {
         assert!(windows_build().is_some_and(|build| build >= 10_240));
+    }
+
+    #[test]
+    fn reads_a_package_version() {
+        let inf = b"[Version]\r\nSignature=\"$Windows NT$\"\r\n\
+            DriverVer = 12/20/2026,2.0.26354.1253\r\nCatalogFile=parsec-idd.cat\r\n";
+        assert_eq!(inf_version(inf), Some([2, 0, 26354, 1253]));
+        let wide: Vec<u8> = inf.iter().flat_map(|byte| [*byte, 0]).collect();
+        assert_eq!(inf_version(&wide), Some([2, 0, 26354, 1253]));
+        // The INF in the tree isn't stamped yet; a comment doesn't count.
+        assert_eq!(inf_version(b"; DriverVer = 01/01/2026,9.9.9.9\r\n"), None);
+        assert_eq!(inf_version(b"DriverVer = 01/01/2026\r\n"), None);
+    }
+
+    #[test]
+    fn compares_driver_versions() {
+        assert_eq!(version_numbers("2.0.26354.851"), Some([2, 0, 26354, 851]));
+        assert_eq!(version_numbers(" 2.0.26354.851 "), Some([2, 0, 26354, 851]));
+        assert_eq!(version_numbers("2.0.26354"), None);
+        assert_eq!(version_numbers("2.0.26354.851.1"), None);
+        assert_eq!(version_numbers("2.0.70000.1"), None);
+        // By value, not by text: 851 is older than 1253.
+        assert!(version_numbers("2.0.26354.851") < version_numbers("2.0.26354.1253"));
+        assert!(version_numbers("2.0.26355.0") > version_numbers("2.0.26354.2359"));
+        assert_eq!(dotted([2, 0, 26354, 851]), "2.0.26354.851");
+    }
+
+    #[test]
+    fn takes_install_words() {
+        let words = |list: &[&str]| -> Vec<String> { list.iter().map(|w| w.to_string()).collect() };
+        let (folder, if_newer) = install_args(&words(&[])).unwrap();
+        assert!(folder.is_none() && !if_newer);
+        let (folder, if_newer) = install_args(&words(&["--if-newer", "C:\\x"])).unwrap();
+        assert_eq!(folder, Some(PathBuf::from("C:\\x")));
+        assert!(if_newer);
+        let (folder, if_newer) = install_args(&words(&["C:\\x", "--if-newer"])).unwrap();
+        assert!(folder.is_some() && if_newer);
+        assert!(install_args(&words(&["C:\\x", "C:\\y"])).is_err());
+        assert!(install_args(&words(&["--force"])).is_err());
     }
 }
