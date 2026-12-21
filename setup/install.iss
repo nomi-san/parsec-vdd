@@ -7,7 +7,9 @@
 ;
 ; It writes target\setup\ParsecDisplay-v<version>-setup.exe, the version being
 ; ParsecDisplay.exe's. /DBin=FOLDER and /DDriver=FOLDER take the exes and the
-; driver package from other folders, such as their signed copies.
+; driver package from other folders, such as their signed copies. For signing,
+; trim-version-strings.py then ends the setup's version strings at their text:
+; Inno leaves spaces after them, and SignPath compares them as they are.
 ;
 ; The setup:
 ; - refuses Windows before 10 1703, where neither driver runs;

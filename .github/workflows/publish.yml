@@ -163,13 +163,17 @@ jobs:
           Start-Process $installer -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/ALLUSERS' -Wait
           if (-not (Test-Path "$env:ProgramFiles\Inno Setup 7\ISCC.exe")) { throw 'Inno Setup did not install.' }
 
-      # From the signed files, so the setup installs them.
+      # From the signed files, so the setup installs them. Then its version strings end at
+      # their text: Inno Setup leaves spaces after them, and SignPath refuses a product name
+      # or version with them.
       - name: Setup
         run: |
           & "$env:ProgramFiles\Inno Setup 7\ISCC.exe" "/DBin=$pwd\out\signed" "/DDriver=$pwd\out\signed\driver" setup\install.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force out\setup | Out-Null
           Move-Item "target\setup\ParsecDisplay-v$env:VERSION-setup.exe" out\setup\setup.exe
+          python setup\trim-version-strings.py out\setup\setup.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Upload the setup for signing
         id: setup-artifact
