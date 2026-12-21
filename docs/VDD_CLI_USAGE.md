@@ -57,7 +57,9 @@ vdd [--driver parsec|idd] command [args...]
             status   - Show the service's state and its latest log lines
     driver install   - Install parsec-idd, our own driver, or update it (as administrator);
                         with --if-newer, only when the one installed is older or not working;
-                        exits with 0, 3010 when Windows must restart, else Windows' error
+                        exits with 0, 3010 when Windows must restart, else Windows' error;
+                        with --driver parsec, Parsec VDD from INSTALLER, Parsec's own
+                        parsec-vdd-0.41.0.0.exe or -0.45.0.0.exe, its files checked
             remove   - Remove it and its displays (as administrator)
     --driver NAME    - The driver to use: parsec (Parsec VDD) or idd (parsec-idd, our own);
                         without it, the preferred one
@@ -134,6 +136,25 @@ installs it this way. The version is the time of the driver's last change.
 
 Both exit with 0 when done, 3010 when done and Windows must restart to finish,
 else the error Windows gave, such as 5 when not run as administrator.
+
+### Parsec VDD
+
+With `--driver parsec`, the same commands install and remove Parsec VDD, from
+Parsec's own installer as Parsec serves it
+([0.41](https://builds.parsec.app/vdd/parsec-vdd-0.41.0.0.exe) or
+[0.45](https://builds.parsec.app/vdd/parsec-vdd-0.45.0.0.exe)):
+
+```sh
+vdd --driver parsec driver install parsec-vdd-0.45.0.0.exe
+vdd --driver parsec driver install parsec-vdd-0.45.0.0.exe --if-newer
+vdd --driver parsec driver remove
+```
+
+`vdd` takes the driver's three files out of the installer and installs them
+itself, without Parsec's installer, its devcon or nefcon. The installer and the
+files are checked against the digests `vdd` knows; any other file is refused
+with 13 (the data is invalid). Parsec VDD needs Windows 10 1703 or later, and
+the service to keep its displays.
 
 ### Removing virtual display
 
