@@ -64,7 +64,7 @@ jobs:
           if [ "$SIGN" = true ]; then
             case "$version" in
               *-dev*)
-                echo "::error::$version is a development version: set the release's in Cargo.toml."
+                echo "::error::$version is a development version. To try the workflow, run it with the Sign through SignPath box unticked; to release, set the version in Cargo.toml first."
                 exit 1 ;;
             esac
             if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then
