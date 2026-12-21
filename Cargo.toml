@@ -33,6 +33,8 @@ egui-directx11 = { path = "crates/egui-directx11" }
 tray-icon = { version = "0.28", default-features = false }
 embed-resource = "3"
 png = "0.18"
+# Raw deflate, for Parsec VDD's installer; png brings it already.
+miniz_oxide = "0.9"
 windows = "0.62"
 windows-sys = "0.61"
 

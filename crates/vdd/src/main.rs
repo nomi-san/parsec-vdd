@@ -4,6 +4,8 @@
 #[cfg(windows)]
 mod driver;
 #[cfg(windows)]
+mod parsec_installer;
+#[cfg(windows)]
 mod service;
 
 fn main() {
@@ -68,7 +70,9 @@ vdd [--driver parsec|idd] command [args...]
             status   - Show the service's state and its latest log lines
     driver install   - Install parsec-idd, our own driver, or update it (as administrator);
                         with --if-newer, only when the one installed is older or not working;
-                        exits with 0, 3010 when Windows must restart, else Windows' error
+                        exits with 0, 3010 when Windows must restart, else Windows' error;
+                        with --driver parsec, Parsec VDD from INSTALLER, Parsec's own
+                        parsec-vdd-0.41.0.0.exe or -0.45.0.0.exe, its files checked
             remove   - Remove it and its displays (as administrator)
     --driver NAME    - The driver to use: parsec (Parsec VDD) or idd (parsec-idd, our own);
                         without it, the preferred one";
@@ -90,7 +94,7 @@ vdd [--driver parsec|idd] command [args...]
                 Some("-g" | "gpu") => set_gpu(driver, &args),
                 Some("-v" | "version") => version(driver),
                 Some("service") => crate::service::main(&args[1..]),
-                Some("driver") => crate::driver::main(&args[1..]),
+                Some("driver") => crate::driver::main(driver, &args[1..]),
                 Some(other) => {
                     println!("Invalid command '{other}'");
                     println!("{HELP}");

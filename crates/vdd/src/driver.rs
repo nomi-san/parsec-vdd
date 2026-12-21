@@ -1,5 +1,7 @@
-//! `vdd driver install` and `remove`: parsec-idd's package and its device,
-//! through Windows' own setup calls, as administrator.
+//! `vdd driver install` and `remove`: a driver's package and its device,
+//! through Windows' own setup calls, as administrator. parsec-idd's from its
+//! package; with `--driver parsec`, Parsec VDD's from Parsec's own installer,
+//! its files taken out by `parsec_installer` (D54).
 //!
 //! **The exit code says how it went**, for the app and the setup, which run
 //! this hidden and can't read what it prints: 0 when done, 3010 when done and
@@ -12,9 +14,8 @@ use std::ptr::{null, null_mut};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use parsec_idd::{ADAPTER_NAME, HARDWARE_ID, OLDEST_BUILD};
 use vdd_core::pnp::{self, DISPLAY_CLASS};
-use vdd_core::{DeviceState, settings};
+use vdd_core::{DeviceState, DriverKind, settings};
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
     DICD_GENERATE_ID, DIF_REGISTERDEVICE, DiUninstallDevice, HDEVINFO, INSTALLFLAG_FORCE,
     SP_DEVINFO_DATA, SPDRP_HARDWAREID, SUOI_FORCEDELETE, SetupDiCallClassInstaller,
@@ -25,18 +26,44 @@ use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
 use windows_sys::Win32::Foundation::{
     CERT_E_UNTRUSTEDROOT, ERROR_ACCESS_DENIED, ERROR_AUTHENTICODE_PUBLISHER_NOT_TRUSTED,
     ERROR_AUTHENTICODE_TRUST_NOT_ESTABLISHED, ERROR_DRIVER_STORE_ADD_FAILED,
-    ERROR_ENVVAR_NOT_FOUND, ERROR_FILE_NOT_FOUND, ERROR_GEN_FAILURE, ERROR_INVALID_PARAMETER,
-    ERROR_NO_CATALOG_FOR_OEM_INF, ERROR_OLD_WIN_VERSION, ERROR_SUCCESS,
+    ERROR_ENVVAR_NOT_FOUND, ERROR_FILE_NOT_FOUND, ERROR_GEN_FAILURE, ERROR_INVALID_DATA,
+    ERROR_INVALID_PARAMETER, ERROR_NO_CATALOG_FOR_OEM_INF, ERROR_OLD_WIN_VERSION, ERROR_SUCCESS,
     ERROR_SUCCESS_REBOOT_REQUIRED, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows_sys::Win32::UI::Shell::IsUserAnAdmin;
 
+use crate::parsec_installer;
 use crate::service::{SETTINGS_SDDL, multi, secure, wide, wide_path};
 
-/// The package's files, as `scripts/package-idd.sh` leaves them.
-const INF: &str = "parsec-idd.inf";
-const FILES: [&str; 3] = [INF, "parsec-idd.cat", "parsec_idd.dll"];
+/// A driver this puts on Windows.
+struct Target {
+    name: &'static str,
+    hardware_id: &'static str,
+    /// The package's files, its INF first.
+    files: [&'static str; 3],
+    /// The first Windows build it runs on, and that build's release.
+    oldest_build: u32,
+    oldest_release: &'static str,
+}
+
+/// Ours, from the package `scripts/package-idd.sh` leaves.
+const OURS: Target = Target {
+    name: parsec_idd::ADAPTER_NAME,
+    hardware_id: parsec_idd::HARDWARE_ID,
+    files: ["parsec-idd.inf", "parsec-idd.cat", "parsec_idd.dll"],
+    oldest_build: parsec_idd::OLDEST_BUILD,
+    oldest_release: "1809",
+};
+
+/// Parsec VDD, from Parsec's installer: 1607's display class fails it (D56).
+const PARSEC: Target = Target {
+    name: parsec_vdd::ADAPTER_NAME,
+    hardware_id: parsec_vdd::HARDWARE_ID,
+    files: parsec_installer::FILES,
+    oldest_build: 15063,
+    oldest_release: "1703",
+};
 
 /// The driver's own folder: any user may change its settings file, and the
 /// driver host's account, LocalService, reads it.
@@ -53,7 +80,13 @@ vdd driver install [FOLDER] [--if-newer]
                                with --if-newer, only when the installed one is
                                older or not working (as administrator)
 vdd driver remove            - Remove parsec-idd and its displays (as administrator)
-Both exit with 0 when done, 3010 when done and Windows must restart, else the
+vdd --driver parsec driver install INSTALLER [--if-newer]
+                             - Install Parsec VDD 0.41 or 0.45 from Parsec's own
+                               installer, parsec-vdd-0.4x.0.0.exe, its files
+                               checked (as administrator)
+vdd --driver parsec driver remove
+                             - Remove Parsec VDD and its displays (as administrator)
+All exit with 0 when done, 3010 when done and Windows must restart, else the
 error Windows gave.";
 
 /// The exit code that says Windows must restart to finish.
@@ -76,12 +109,25 @@ impl Refusal {
     }
 }
 
-pub fn main(args: &[String]) -> Result<i32, String> {
+pub fn main(driver: Option<DriverKind>, args: &[String]) -> Result<i32, String> {
+    let parsec = driver == Some(DriverKind::Parsec);
     let done = match args.first().map(String::as_str) {
-        Some("install") => install_args(&args[1..])
-            .and_then(|(folder, if_newer)| as_administrator().map(|()| (folder, if_newer)))
-            .and_then(|(folder, if_newer)| install(folder, if_newer)),
-        Some("remove") => as_administrator().and_then(|()| remove()),
+        Some("install") => install_args(&args[1..]).and_then(|(path, if_newer)| {
+            as_administrator()?;
+            if !parsec {
+                return install_ours(path, if_newer);
+            }
+            let installer = path.ok_or_else(|| {
+                Refusal::new(
+                    ERROR_INVALID_PARAMETER,
+                    "Name Parsec's installer, such as parsec-vdd-0.45.0.0.exe.",
+                )
+            })?;
+            install_parsec(&installer, if_newer)
+        }),
+        Some("remove") => {
+            as_administrator().and_then(|()| remove(if parsec { &PARSEC } else { &OURS }))
+        }
         _ => {
             println!("{USAGE}");
             return Ok(0);
@@ -124,17 +170,8 @@ fn as_administrator() -> Result<(), Refusal> {
     Ok(())
 }
 
-fn install(folder: Option<PathBuf>, if_newer: bool) -> Result<i32, Refusal> {
-    // Before anything is made: Windows itself would only say it found no
-    // driver for this device.
-    if let Some(build) = windows_build().filter(|build| *build < OLDEST_BUILD) {
-        return Err(Refusal::new(
-            ERROR_OLD_WIN_VERSION,
-            format!(
-                "{ADAPTER_NAME} needs Windows 10 1809 (build {OLDEST_BUILD}) or later; this is build {build}."
-            ),
-        ));
-    }
+fn install_ours(folder: Option<PathBuf>, if_newer: bool) -> Result<i32, Refusal> {
+    runs_here(&OURS)?;
     let folder = match folder {
         Some(folder) => folder,
         None => std::env::current_exe()
@@ -148,32 +185,15 @@ fn install(folder: Option<PathBuf>, if_newer: bool) -> Result<i32, Refusal> {
     };
     // Windows takes the INF by its full path alone.
     let folder = std::path::absolute(&folder).unwrap_or(folder);
-    if let Some(missing) = FILES.iter().find(|file| !folder.join(file).is_file()) {
+    if let Some(missing) = OURS.files.iter().find(|file| !folder.join(file).is_file()) {
         return Err(Refusal::new(
             ERROR_FILE_NOT_FOUND,
             format!("No {missing} in {}.", folder.display()),
         ));
     }
-    if if_newer {
-        // A working driver as new as the package stays: installing it again
-        // would restart the adapter and could bring Windows' trust prompt.
-        let status = pnp::device_status(HARDWARE_ID);
-        let installed = status.version.as_deref().and_then(version_numbers);
-        let package = std::fs::read(folder.join(INF))
-            .ok()
-            .and_then(|inf| inf_version(&inf));
-        if status.state == DeviceState::Ok
-            && let (Some(installed), Some(package)) = (installed, package)
-            && installed >= package
-        {
-            println!(
-                "{ADAPTER_NAME} {} is installed and working; the package's {} isn't newer, so \
-                 it stays.",
-                dotted(installed),
-                dotted(package)
-            );
-            return Ok(0);
-        }
+    let package = std::fs::read(folder.join(OURS.files[0])).ok();
+    if if_newer && stays(&OURS, package.as_deref().and_then(inf_version)) {
+        return Ok(0);
     }
 
     let settings = settings::folder()
@@ -182,12 +202,96 @@ fn install(folder: Option<PathBuf>, if_newer: bool) -> Result<i32, Refusal> {
     secure(&settings, SETTINGS_SDDL).map_err(unsecured)?;
     secure(&settings.join("idd"), IDD_SDDL).map_err(unsecured)?;
 
-    let made = if pnp::device_status(HARDWARE_ID).state == DeviceState::NotInstalled {
-        Some(Device::make()?)
+    put(&OURS, &folder)
+}
+
+/// Parsec VDD from Parsec's installer: its files, checked, into a folder of
+/// this run's, installed from there, the folder gone after.
+fn install_parsec(installer: &Path, if_newer: bool) -> Result<i32, Refusal> {
+    runs_here(&PARSEC)?;
+    let data = std::fs::read(installer).map_err(|failure| {
+        Refusal::new(
+            ERROR_FILE_NOT_FOUND,
+            format!("Can't read {} ({failure}).", installer.display()),
+        )
+    })?;
+    let driver =
+        parsec_installer::take_apart(&data).map_err(|why| Refusal::new(ERROR_INVALID_DATA, why))?;
+    println!(
+        "Parsec VDD {} from {}.",
+        driver.release.version,
+        installer.display()
+    );
+    if if_newer && stays(&PARSEC, inf_version(&driver.files[0])) {
+        return Ok(0);
+    }
+    let folder = std::env::temp_dir().join(format!("vdd-parsec-{}", std::process::id()));
+    let written = std::fs::create_dir_all(&folder).and_then(|()| {
+        PARSEC
+            .files
+            .iter()
+            .zip(&driver.files)
+            .try_for_each(|(name, data)| std::fs::write(folder.join(name), data))
+    });
+    let done = match written {
+        Ok(()) => put(&PARSEC, &folder),
+        Err(failure) => Err(Refusal::new(
+            ERROR_GEN_FAILURE,
+            format!(
+                "Can't write the driver's files in {} ({failure}).",
+                folder.display()
+            ),
+        )),
+    };
+    let _ = std::fs::remove_dir_all(&folder);
+    done
+}
+
+/// Refuse below the first Windows build the driver runs on, before anything is
+/// made: Windows itself would only say it found no driver for the device.
+fn runs_here(target: &Target) -> Result<(), Refusal> {
+    match windows_build().filter(|build| *build < target.oldest_build) {
+        Some(build) => Err(Refusal::new(
+            ERROR_OLD_WIN_VERSION,
+            format!(
+                "{} needs Windows 10 {} (build {}) or later; this is build {build}.",
+                target.name, target.oldest_release, target.oldest_build
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Whether a working driver as new as the package stays, saying so:
+/// installing it again would restart the adapter and could bring Windows'
+/// trust prompt.
+fn stays(target: &Target, package: Option<[u16; 4]>) -> bool {
+    let status = pnp::device_status(target.hardware_id);
+    let installed = status.version.as_deref().and_then(version_numbers);
+    if status.state == DeviceState::Ok
+        && let (Some(installed), Some(package)) = (installed, package)
+        && installed >= package
+    {
+        println!(
+            "{} {} is installed and working; the package's {} isn't newer, so it stays.",
+            target.name,
+            dotted(installed),
+            dotted(package)
+        );
+        return true;
+    }
+    false
+}
+
+/// The package in `folder` on the target's device, made first where there is
+/// none; then wait for it to start.
+fn put(target: &Target, folder: &Path) -> Result<i32, Refusal> {
+    let made = if pnp::device_status(target.hardware_id).state == DeviceState::NotInstalled {
+        Some(Device::make(target.hardware_id)?)
     } else {
         None
     };
-    let restart = match put_driver(&folder.join(INF)) {
+    let restart = match put_driver(target.hardware_id, &folder.join(target.files[0])) {
         Ok(restart) => restart,
         Err(why) => {
             // Not a device with no driver, which Windows would keep asking for.
@@ -203,10 +307,11 @@ fn install(folder: Option<PathBuf>, if_newer: bool) -> Result<i32, Refusal> {
     }
     let until = Instant::now() + START;
     loop {
-        let status = pnp::device_status(HARDWARE_ID);
+        let status = pnp::device_status(target.hardware_id);
         if status.state == DeviceState::Ok {
             println!(
-                "Installed {ADAPTER_NAME} {}.",
+                "Installed {} {}.",
+                target.name,
                 status.version.unwrap_or_default()
             );
             return Ok(0);
@@ -215,8 +320,8 @@ fn install(folder: Option<PathBuf>, if_newer: bool) -> Result<i32, Refusal> {
             return Err(Refusal::new(
                 ERROR_GEN_FAILURE,
                 format!(
-                    "Installed, but {ADAPTER_NAME} didn't start: {}.",
-                    status.state
+                    "Installed, but {} didn't start: {}.",
+                    target.name, status.state
                 ),
             ));
         }
@@ -286,8 +391,8 @@ fn windows_build() -> Option<u32> {
 
 /// Put the package in Windows' store and on the device; whether Windows must
 /// restart for it.
-fn put_driver(inf: &Path) -> Result<bool, Refusal> {
-    let (id, path) = (wide(HARDWARE_ID), wide_path(inf));
+fn put_driver(hardware_id: &str, inf: &Path) -> Result<bool, Refusal> {
+    let (id, path) = (wide(hardware_id), wide_path(inf));
     let mut restart = 0;
     // SAFETY: NUL-terminated strings; `restart` takes the answer.
     let done = unsafe {
@@ -305,16 +410,16 @@ fn put_driver(inf: &Path) -> Result<bool, Refusal> {
     Ok(restart != 0)
 }
 
-fn remove() -> Result<i32, Refusal> {
+fn remove(target: &Target) -> Result<i32, Refusal> {
     let mut restart = false;
-    let devices = Device::all()?;
+    let devices = Device::all(target.hardware_id)?;
     let found = !devices.is_empty();
     for device in devices {
         restart |= device
             .uninstall()
             .ok_or_else(|| refused("remove the device"))?;
     }
-    let packages = packages();
+    let packages = packages(target.hardware_id);
     for package in &packages {
         let name = wide(package);
         // SAFETY: a NUL-terminated name.
@@ -322,20 +427,21 @@ fn remove() -> Result<i32, Refusal> {
             return Err(refused(&format!("remove the package {package}")));
         }
     }
+    let name = target.name;
     if !found && packages.is_empty() {
-        println!("{ADAPTER_NAME} isn't installed.");
+        println!("{name} isn't installed.");
     } else if restart {
-        println!("Removed {ADAPTER_NAME}. Restart Windows to finish.");
+        println!("Removed {name}. Restart Windows to finish.");
         return Ok(RESTART);
     } else {
-        println!("Removed {ADAPTER_NAME}.");
+        println!("Removed {name}.");
     }
     Ok(0)
 }
 
-/// The driver's packages in Windows' store, by their names there (`oemN.inf`):
+/// A driver's packages in Windows' store, by their names there (`oemN.inf`):
 /// this version's and any before it.
-fn packages() -> Vec<String> {
+fn packages(hardware_id: &str) -> Vec<String> {
     let Some(windows) = std::env::var_os("SystemRoot") else {
         return Vec::new();
     };
@@ -348,20 +454,20 @@ fn packages() -> Vec<String> {
             let name = file.file_name().into_string().ok()?.to_ascii_lowercase();
             let ours = name.starts_with("oem")
                 && name.ends_with(".inf")
-                && is_ours(&std::fs::read(file.path()).ok()?);
+                && names(&std::fs::read(file.path()).ok()?, hardware_id);
             ours.then_some(name)
         })
         .collect()
 }
 
-/// An INF of this driver's: it names the hardware ID, as one byte a character
-/// or two.
-fn is_ours(inf: &[u8]) -> bool {
+/// An INF of a driver's: it names its hardware ID, as one byte a character or
+/// two.
+fn names(inf: &[u8], hardware_id: &str) -> bool {
     let narrow: Vec<u8> = inf.iter().copied().filter(|byte| *byte != 0).collect();
     String::from_utf8_lossy(&narrow).lines().any(|line| {
         let line = line.split(';').next().unwrap_or_default();
         line.split([',', '='])
-            .any(|word| word.trim() == HARDWARE_ID)
+            .any(|word| word.trim().eq_ignore_ascii_case(hardware_id))
     })
 }
 
@@ -386,8 +492,8 @@ fn no_data() -> SP_DEVINFO_DATA {
 }
 
 impl Device {
-    /// Make the device, which has no driver yet.
-    fn make() -> Result<Self, Refusal> {
+    /// Make a device of the hardware ID, which has no driver yet.
+    fn make(hardware_id: &str) -> Result<Self, Refusal> {
         // SAFETY: the display adapters' class.
         let set = unsafe { SetupDiCreateDeviceInfoList(&DISPLAY_CLASS, null_mut()) };
         if set == INVALID_HANDLE_VALUE as HDEVINFO {
@@ -397,7 +503,7 @@ impl Device {
             set,
             data: no_data(),
         };
-        let (class, ids) = (wide("Display"), multi(&[HARDWARE_ID]));
+        let (class, ids) = (wide("Display"), multi(&[hardware_id]));
         // SAFETY: the set made above, NUL-terminated strings, and a list of
         // IDs of the size given in bytes.
         let made = unsafe {
@@ -425,8 +531,8 @@ impl Device {
         Ok(device)
     }
 
-    /// Every one there is.
-    fn all() -> Result<Vec<Self>, Refusal> {
+    /// Every one of the hardware ID there is.
+    fn all(hardware_id: &str) -> Result<Vec<Self>, Refusal> {
         let mut devices = Vec::new();
         for index in 0.. {
             // A set each, as uninstalling one changes its set.
@@ -443,7 +549,10 @@ impl Device {
             if unsafe { SetupDiEnumDeviceInfo(set, index, &mut device.data) } == 0 {
                 break;
             }
-            if device.hardware_id().is_some_and(|id| id == HARDWARE_ID) {
+            if device
+                .hardware_id()
+                .is_some_and(|id| id.eq_ignore_ascii_case(hardware_id))
+            {
                 devices.push(device);
             }
         }
@@ -517,6 +626,7 @@ mod tests {
     #[test]
     fn knows_its_own_package() {
         let ours = include_bytes!("../../idd/parsec-idd.inf");
+        let is_ours = |inf: &[u8]| names(inf, OURS.hardware_id);
         assert!(is_ours(ours));
         // Windows may keep it as UTF-16.
         let wide: Vec<u8> = ours.iter().flat_map(|byte| [*byte, 0]).collect();
@@ -529,20 +639,28 @@ mod tests {
         ] {
             assert!(!is_ours(other), "{}", String::from_utf8_lossy(other));
         }
+        // Parsec VDD's, from its mm.inf, and not ours.
+        let parsec = b"%DeviceName% = ParsecVDADevice_Install, Root\\Parsec\\VDA\r\n";
+        assert!(names(parsec, PARSEC.hardware_id));
+        assert!(names(&parsec.to_ascii_lowercase(), PARSEC.hardware_id));
+        assert!(!is_ours(parsec));
+        assert!(!names(ours, PARSEC.hardware_id));
     }
 
     /// The INF is written by hand, the identity in the code.
     #[test]
     fn the_package_says_what_the_code_does() {
         let inf = include_str!("../../idd/parsec-idd.inf");
-        assert!(inf.contains(&format!("DeviceName=\"{ADAPTER_NAME}\"")));
+        assert!(inf.contains(&format!("DeviceName=\"{}\"", OURS.name)));
         assert!(inf.contains(&format!("ProviderName=\"{}\"", parsec_idd_proto::PROVIDER)));
-        for file in &FILES[1..] {
+        for file in &OURS.files[1..] {
             assert!(inf.contains(file), "{file}");
         }
         assert!(parsec_idd_proto::FOLDER.ends_with(r"\idd"));
         // The models start where the install refuses below.
-        assert!(inf.contains(&format!("NTamd64.10.0...{OLDEST_BUILD}")));
+        assert!(inf.contains(&format!("NTamd64.10.0...{}", OURS.oldest_build)));
+        assert_eq!(OURS.files[0], "parsec-idd.inf");
+        assert_eq!(PARSEC.files[0], "mm.inf");
     }
 
     #[test]
@@ -587,5 +705,20 @@ mod tests {
         assert!(folder.is_some() && if_newer);
         assert!(install_args(&words(&["C:\\x", "C:\\y"])).is_err());
         assert!(install_args(&words(&["--force"])).is_err());
+    }
+
+    /// What `--if-newer` reads from Parsec's own INFs, UTF-16 with a byte
+    /// order mark: `PARSEC_VDD_INSTALLERS` as for `parsec_installer`'s test.
+    #[test]
+    #[ignore]
+    fn reads_parsecs_package_versions() {
+        let folder = PathBuf::from(std::env::var_os("PARSEC_VDD_INSTALLERS").unwrap());
+        for (version, numbers) in [("0.41", [0, 41, 0, 0]), ("0.45", [0, 45, 0, 0])] {
+            let data = std::fs::read(folder.join(format!("parsec-vdd-{version}.0.0.exe"))).unwrap();
+            let driver = parsec_installer::take_apart(&data).unwrap();
+            assert_eq!(inf_version(&driver.files[0]), Some(numbers));
+            assert!(names(&driver.files[0], PARSEC.hardware_id));
+            assert!(!names(&driver.files[0], OURS.hardware_id));
+        }
     }
 }

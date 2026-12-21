@@ -15,13 +15,16 @@ path = "src/main.rs"
 # The commands are Windows-only until the Linux backends arrive.
 [target.'cfg(windows)'.dependencies]
 vdd-core.workspace = true
+parsec-vdd.workspace = true
 parsec-idd.workspace = true
 log.workspace = true
+miniz_oxide.workspace = true
 windows-sys = { workspace = true, features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System_Power",
     "Win32_System_Registry",
