@@ -61,8 +61,8 @@ vdd [--driver parsec|idd] command [args...]
                         with --driver parsec, Parsec VDD from INSTALLER, Parsec's own
                         parsec-vdd-0.41.0.0.exe or -0.45.0.0.exe, its files checked
             remove   - Remove it and its displays (as administrator)
-    --driver NAME    - The driver to use: parsec (Parsec VDD) or idd (parsec-idd, our own);
-                        without it, the preferred one
+    --driver NAME    - The driver to use: parsec (Parsec VDD) or idd (Open Parsec
+                        Display, parsec-idd, our own); without it, the preferred one
 ```
 
 ### Adding virtual display
@@ -196,7 +196,7 @@ Example of output:
 
 ```
 Index: 0
-  - Driver: parsec-idd
+  - Driver: Open Parsec Display
   - Device: \\.\DISPLAY37
   - Number: 2
   - Name: PDD0001
