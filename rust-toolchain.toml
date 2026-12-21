@@ -1,0 +1,6 @@
+# The toolchain every build uses, here and in CI, so a release is built as it was tested.
+[toolchain]
+channel = "1.100"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
+targets = ["x86_64-pc-windows-msvc"]
