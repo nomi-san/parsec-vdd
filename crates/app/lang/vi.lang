@@ -64,3 +64,4 @@ t_parsec_cant_rename = Parsec VDD không hỗ trợ
 t_monitor_name = Tên: {0}
 t_cancel = Hủy
 t_msg_rename_failed = Không thể đổi tên màn hình: {0}
+t_msg_driver_prompt_ahead = Windows sẽ hỏi bạn có muốn cài đặt driver từ "SignPath Foundation", đơn vị ký driver của ParsecDisplay, hay không. Hãy chọn "Cài đặt" (Install).\n\nTiếp tục?

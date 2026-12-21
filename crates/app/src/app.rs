@@ -851,6 +851,11 @@ impl App {
         if self.installing {
             return;
         }
+        // Windows asks before a driver it doesn't know the publisher of: say
+        // so first (D61).
+        if !dialog::ask(self.owner(), &t("t_msg_driver_prompt_ahead"), false) {
+            return;
+        }
         self.installing = true;
         info!("Installing parsec-idd: vdd driver install");
         let proxy = self.proxy.clone();
