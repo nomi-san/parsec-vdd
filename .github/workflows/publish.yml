@@ -28,7 +28,8 @@ permissions:
 env:
   # SignPath's project and policy, and the artifact configurations made there: the build's
   # files (ParsecDisplay.exe, vdd.exe, driver/parsec_idd.dll and driver/parsec-idd.cat
-  # signed, driver/parsec-idd.inf as it is) and the setup (setup.exe).
+  # signed, driver/parsec-idd.inf as it is) and the setup (setup.exe). Both take the
+  # version as their parameter `version`, which each file's product version must match.
   SIGNPATH_PROJECT: parsec-vdd
   SIGNPATH_POLICY: release-signing
   SIGNPATH_FILES: v2-files
@@ -112,6 +113,11 @@ jobs:
           artifact-configuration-slug: ${{ env.SIGNPATH_FILES }}
           github-artifact-id: ${{ needs.build.outputs.artifact-id }}
           wait-for-completion: true
+          # Each release waits for its approval in SignPath, which SignPath Foundation
+          # requires.
+          wait-for-completion-timeout-in-seconds: 3600
+          parameters: |
+            version: "${{ needs.version.outputs.version }}"
           output-artifact-directory: out/signed
 
       - name: Take the files unsigned
@@ -175,6 +181,11 @@ jobs:
           artifact-configuration-slug: ${{ env.SIGNPATH_SETUP }}
           github-artifact-id: ${{ steps.setup-artifact.outputs.artifact-id }}
           wait-for-completion: true
+          # Each release waits for its approval in SignPath, which SignPath Foundation
+          # requires.
+          wait-for-completion-timeout-in-seconds: 3600
+          parameters: |
+            version: "${{ needs.version.outputs.version }}"
           output-artifact-directory: out/signed-setup
 
       - name: Keep the setup unsigned
@@ -216,7 +227,7 @@ jobs:
             $sums
             '```'
             ''
-            'Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).'
+            'Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).'
           ) | Set-Content out\notes.md
           Get-Content out\notes.md
 
