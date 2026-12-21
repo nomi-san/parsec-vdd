@@ -107,7 +107,7 @@ DriverOurs=ParsecDisplay's own driver
 DriverParsec=Parsec VDD %1, from Parsec
 DriverNone=No driver for now
 DriverInstalled=installed
-NoteOurs=If Windows asks whether to install software from "SignPath Foundation", which signs ParsecDisplay's driver, choose Install.
+NoteOurs=If Windows asks whether to install software from "SignPath Foundation", which signs ParsecDisplay's driver, untick "Always trust" there, then choose Install. Left ticked, Windows would install any driver SignPath Foundation signs without asking.
 NoteParsecDownload=Downloaded from Parsec's website. It comes with the ParsecDisplay service, which keeps its displays.
 NoteParsecKept=It stays as it is, and gets the ParsecDisplay service, which keeps its displays.
 NoteNoneLater=ParsecDisplay can install its own driver later.
@@ -573,7 +573,8 @@ begin
   DriverNote.WordWrap := True;
   DriverNote.Left := 0;
   DriverNote.Width := DriverPage.SurfaceWidth;
-  DriverNote.Height := ScaleY(48);
+  // Room for four lines: the note for ours runs to three.
+  DriverNote.Height := ScaleY(64);
   DriverNote.Top := DriverPage.SurfaceHeight - DriverNote.Height;
   DriverPage.CheckListBox.Height := DriverNote.Top - DriverPage.CheckListBox.Top - ScaleY(8);
   DriverPage.CheckListBox.OnClickCheck := @DriverClicked;

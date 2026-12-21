@@ -67,4 +67,4 @@ t_msg_rename_failed = Không thể đổi tên màn hình: {0}
 t_install_service = Cài đặt dịch vụ
 t_msg_service_install_failed = Không thể cài đặt dịch vụ: {0}
 t_msg_service_install_declined = Không thể cài đặt dịch vụ, quyền truy cập bị từ chối!
-t_msg_driver_prompt_ahead = Windows sẽ hỏi bạn có muốn cài đặt driver từ "SignPath Foundation", đơn vị ký driver của ParsecDisplay, hay không. Hãy chọn "Cài đặt" (Install).\n\nTiếp tục?
+t_msg_driver_prompt_ahead = Windows sẽ hỏi bạn có muốn cài đặt driver từ "SignPath Foundation", đơn vị ký driver của ParsecDisplay, hay không. Hãy bỏ chọn "Luôn tin cậy" (Always trust) ở đó, rồi chọn "Cài đặt" (Install). Nếu để chọn, Windows sẽ cài mọi driver do SignPath Foundation ký mà không hỏi.\n\nTiếp tục?
