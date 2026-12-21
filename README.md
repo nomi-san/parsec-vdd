@@ -100,15 +100,17 @@ flowchart LR
 
 Install a driver before adding displays.
 
-| Version           | Minimum OS      | IddCx | Notes                                                        |
-| :---------------- | :-------------- | :---: | :----------------------------------------------------------- |
-| [parsec-vdd-0.38] | Windows 10 1607 |  1.0  | Obsolete, may crash randomly.                                |
-| [parsec-vdd-0.41] | Windows 10 19H2 |  1.4  | Stable.                                                      |
-| [parsec-vdd-0.45] | Windows 10 21H2 |  1.5  | Better streaming color; may not work on some Windows builds. |
+| Version           | Minimum OS      |   IddCx version   | Notes                         |
+| :---------------- | :-------------- | :---------------: | :---------------------------- |
+| [parsec-vdd-0.38] | Windows 10 1703 |        1.0        | Obsolete, may crash randomly. |
+| [parsec-vdd-0.41] | Windows 10 1703 |        1.0        | Stable.                       |
+| [parsec-vdd-0.45] | Windows 10 1809 | 1.9 (accepts 1.3) | Better streaming color.       |
 
 [parsec-vdd-0.38]: https://builds.parsec.app/vdd/parsec-vdd-0.38.0.0.exe
 [parsec-vdd-0.41]: https://builds.parsec.app/vdd/parsec-vdd-0.41.0.0.exe
 [parsec-vdd-0.45]: https://builds.parsec.app/vdd/parsec-vdd-0.45.0.0.exe
+
+IddCx is the version each driver was built with; 0.45 also accepts IddCx 1.3 and later.
 
 All three also work on Windows Server 2019 and later.
 
@@ -195,7 +197,7 @@ for a single display.
 | [Virtual-Display-Driver (HDR)] |     1.10      |   ✅   |   ✅   | ✅  |    ✅    |    ✅     |     ❌     |
 | [virtual-display-rs]           |      1.5      |   ❌   |   ✅   | ❌  |    ✅    |    ✅     |     ✅     |
 | [lowlat-idd]                   |      1.4      |   ❌   |   ✅   | ❌  |    ✅    |    ✅     |     ✅     |
-| parsec-vdd                     |      1.5      |   ✅   |   ✅   | ❌  |    ✅    |    🆗     |     ✅     |
+| parsec-vdd                     |      1.9      |   ✅   |   ✅   | ❌  |    ✅    |    🆗     |     ✅     |
 
 ✅ full support, 🆗 limited support, ❌ none
 

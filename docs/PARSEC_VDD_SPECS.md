@@ -51,7 +51,7 @@ from Parsec.
 ## Driver implementation
 
 - Type: user mode
-- IddCx version: 1.4 or 1.5
+- IddCx version: 1.0 for 0.38 and 0.41; 1.9 for 0.45, which also accepts 1.3 and later
 - IO control codes:
 
 ```c
