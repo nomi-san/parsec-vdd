@@ -56,6 +56,7 @@ vdd [--driver parsec|idd] command [args...]
             remove   - Stop and remove the service (as administrator)
             status   - Show the service's state and its latest log lines
     driver install   - Install parsec-idd, our own driver, or update it (as administrator);
+                        with --if-newer, only when the one installed is older or not working;
                         exits with 0, 3010 when Windows must restart, else Windows' error
             remove   - Remove it and its displays (as administrator)
     --driver NAME    - The driver to use: parsec (Parsec VDD) or idd (parsec-idd, our own);
@@ -123,8 +124,13 @@ or from a folder you name, as administrator:
 
 ```sh
 vdd driver install
+vdd driver install --if-newer
 vdd driver remove
 ```
+
+With `--if-newer`, a driver already installed and working stays when it is as new
+as the package or newer, so the adapter isn't restarted for nothing; the setup
+installs it this way. The version is the time of the driver's last change.
 
 Both exit with 0 when done, 3010 when done and Windows must restart to finish,
 else the error Windows gave, such as 5 when not run as administrator.
