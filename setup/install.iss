@@ -15,10 +15,10 @@
 ; - refuses Windows before 10 1703, where neither driver runs;
 ; - installs to C:\Program Files\ParsecDisplay, always, with Program Files' own
 ;   permissions on it: the service runs vdd.exe from there;
-; - asks for one display driver: ParsecDisplay's own, from
-;   Windows 10 1809; Parsec VDD, 0.41 below Windows 10 22H2 and 0.45 from it,
-;   downloaded from Parsec and checked, with the service that keeps its
-;   displays; or none. For a silent install: /DRIVER=idd, parsec or none;
+; - asks for one display driver: the Open Parsec Display driver, from
+;   Windows 10 1809; Parsec VDD by Parsec, 0.41 below Windows 10 22H2 and 0.45
+;   from it, downloaded from Parsec and checked, with the service that keeps
+;   its displays; or none. For a silent install: /DRIVER=idd, parsec or none;
 ; - on an upgrade from v0.45.1 (ParsecVDisplay), removes its app, folder,
 ;   shortcuts and startup entry once the service keeps its displays;
 ; - uninstalls what it put on the machine, Parsec VDD only where it installed
@@ -105,19 +105,19 @@ TaskPath=Add vdd, ParsecDisplay's command line, to PATH
 DriverCaption=Display driver
 DriverDescription=Which driver should ParsecDisplay's virtual displays use?
 DriverSubCaption=Virtual displays need a driver. ParsecDisplay can switch between installed drivers later, in its settings.
-DriverOurs=ParsecDisplay's own driver
-DriverParsec=Parsec VDD %1, from Parsec
+DriverOurs=Open Parsec Display driver
+DriverParsec=Parsec VDD %1 (by Parsec)
 DriverNone=No driver for now
 DriverInstalled=installed
-NoteOurs=If Windows asks whether to install software from "SignPath Foundation", which signs ParsecDisplay's driver, untick "Always trust" there, then choose Install. Left ticked, Windows would install any driver SignPath Foundation signs without asking.
+NoteOurs=If Windows asks whether to install the Open Parsec Display driver from "SignPath Foundation", which signs it, untick "Always trust" there, then choose Install. Left ticked, Windows would install any driver SignPath Foundation signs without asking.
 NoteParsecDownload=Downloaded from Parsec's website. It comes with the ParsecDisplay service, which keeps its displays.
 NoteParsecKept=It stays as it is, and gets the ParsecDisplay service, which keeps its displays.
-NoteNoneLater=ParsecDisplay can install its own driver later.
+NoteNoneLater=ParsecDisplay can install the Open Parsec Display driver later.
 NoteNoneAgain=Run this setup again to install Parsec VDD later.
 DriverParameter=/DRIVER= takes idd, parsec or none; idd needs Windows 10 version 1809 or later.
 DownloadFailed=Parsec VDD could not be downloaded: %1
 DownloadAdvice=Check the connection and try again, or pick another driver.
-OursFailed=ParsecDisplay's own driver could not be installed: %1
+OursFailed=The Open Parsec Display driver could not be installed: %1
 OursAdvice=ParsecDisplay can install it later: Install driver.
 ParsecFailed=Parsec VDD could not be installed: %1
 ParsecAdvice=Run this setup again to try again.
@@ -806,7 +806,7 @@ begin
     // again. Then any other vdd.exe from here, which would hold the files.
     RemovePart('The ParsecDisplay service', 'service remove');
     StopPrograms('vdd.exe', ExpandConstant('{app}'));
-    RemovePart(CustomMessage('DriverOurs'), 'driver remove');
+    RemovePart('The ' + CustomMessage('DriverOurs'), 'driver remove');
     if GetPreviousData('ParsecVdd', '') = 'yes' then
       RemovePart('Parsec VDD', '--driver parsec driver remove');
     SetPath(ExpandConstant('{app}'), False);

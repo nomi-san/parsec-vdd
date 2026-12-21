@@ -67,4 +67,4 @@ t_msg_rename_failed = Could not rename the display: {0}
 t_install_service = Install service
 t_msg_service_install_failed = Could not install the service: {0}
 t_msg_service_install_declined = Could not install the service, access denied!
-t_msg_driver_prompt_ahead = Windows will now ask whether to install the driver from "SignPath Foundation", which signs ParsecDisplay's driver. Untick "Always trust" there, then choose Install. Left ticked, Windows would install any driver SignPath Foundation signs without asking.\n\nGo on?
+t_msg_driver_prompt_ahead = Windows will now ask whether to install the Open Parsec Display driver from "SignPath Foundation", which signs it. Untick "Always trust" there, then choose Install. Left ticked, Windows would install any driver SignPath Foundation signs without asking.\n\nGo on?
