@@ -1,18 +1,23 @@
 name: Publish
 
 # By hand, on the branch or tag picked when running it: the build workflow's checks and
-# release build, from scratch; its files signed through SignPath; the setup made from them
-# and signed; the portable zip; then a new draft GitHub release for the workspace's
-# version, for the maintainer to check and publish. With sign off, nothing goes to SignPath
-# and no release is made: the unsigned files stay as the run's artifact, to try the
-# workflow.
+# release build, from scratch; the setup made from its files; the portable zip. Two boxes,
+# both unticked at first. "Sign through SignPath" has SignPath sign the files, then the
+# setup made from them. "Make the draft release" puts the setup and the zip in a new draft
+# GitHub release for the workspace's version, for the maintainer to check and publish; a
+# release must be signed, and its version not a development one. Without a release, what
+# the run made stays as its artifact: unsigned to try the workflow, signed to try SignPath.
 on:
   workflow_dispatch:
     inputs:
       sign:
-        description: Sign through SignPath and make the draft release
+        description: Sign through SignPath
         type: boolean
-        default: true
+        default: false
+      release:
+        description: Make the draft release (signed, and not a -dev version)
+        type: boolean
+        default: false
 
 # One release at a time.
 concurrency:
@@ -57,14 +62,19 @@ jobs:
         id: version
         env:
           SIGN: ${{ inputs.sign }}
+          RELEASE: ${{ inputs.release }}
           GH_TOKEN: ${{ github.token }}
         run: |
           version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
           tag="v$version"
-          if [ "$SIGN" = true ]; then
+          if [ "$RELEASE" = true ]; then
+            if [ "$SIGN" != true ]; then
+              echo "::error::A release is signed: tick Sign through SignPath too."
+              exit 1
+            fi
             case "$version" in
               *-dev*)
-                echo "::error::$version is a development version. To try the workflow, run it with the Sign through SignPath box unticked; to release, set the version in Cargo.toml first."
+                echo "::error::$version is a development version: set the release's version in Cargo.toml first, or untick Make the draft release."
                 exit 1 ;;
             esac
             if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then
@@ -232,7 +242,7 @@ jobs:
           Get-Content out\notes.md
 
       - name: Draft the release
-        if: inputs.sign
+        if: inputs.release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -244,11 +254,11 @@ jobs:
           gh release create "$TAG" "${flags[@]}" out/release/*
           echo "Drafted $TAG: publish it from the repository's releases once checked."
 
-      - name: Upload the unsigned files
-        if: ${{ !inputs.sign }}
+      - name: Keep the files
+        if: ${{ !inputs.release }}
         uses: actions/upload-artifact@v7
         with:
-          name: ParsecDisplay-${{ env.VERSION }}-unsigned
+          name: ParsecDisplay-${{ env.VERSION }}-${{ inputs.sign && 'signed' || 'unsigned' }}
           path: |
             out/release/
             out/notes.md
