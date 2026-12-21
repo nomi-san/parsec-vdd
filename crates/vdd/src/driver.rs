@@ -1,7 +1,7 @@
 //! `vdd driver install` and `remove`: a driver's package and its device,
 //! through Windows' own setup calls, as administrator. parsec-idd's from its
 //! package; with `--driver parsec`, Parsec VDD's from Parsec's own installer,
-//! its files taken out by `parsec_installer` (D54).
+//! its files taken out by `parsec_installer`.
 //!
 //! **The exit code says how it went**, for the app and the setup, which run
 //! this hidden and can't read what it prints: 0 when done, 3010 when done and
@@ -56,7 +56,7 @@ const OURS: Target = Target {
     oldest_release: "1809",
 };
 
-/// Parsec VDD, from Parsec's installer: 1607's display class fails it (D56).
+/// Parsec VDD, from Parsec's installer: 1607's display class fails it.
 const PARSEC: Target = Target {
     name: parsec_vdd::ADAPTER_NAME,
     hardware_id: parsec_vdd::HARDWARE_ID,

@@ -39,7 +39,7 @@ pub enum Pick {
     Add(DriverKind),
     /// Install our own driver.
     Install,
-    /// Install the service, for Parsec VDD (D63).
+    /// Install the service, for Parsec VDD.
     InstallService,
     /// The settings page's parent GPU: a vendor, or none for Auto.
     Parent(Option<u32>),

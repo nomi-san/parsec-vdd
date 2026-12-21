@@ -10,17 +10,17 @@
 ; driver package from other folders, such as their signed copies.
 ;
 ; The setup:
-; - refuses Windows before 10 1703, where neither driver runs (D56);
+; - refuses Windows before 10 1703, where neither driver runs;
 ; - installs to C:\Program Files\ParsecDisplay, always, with Program Files' own
-;   permissions on it: the service runs vdd.exe from there (D60);
-; - asks for one display driver (D54 to D57, D63): ParsecDisplay's own, from
+;   permissions on it: the service runs vdd.exe from there;
+; - asks for one display driver: ParsecDisplay's own, from
 ;   Windows 10 1809; Parsec VDD, 0.41 below Windows 10 22H2 and 0.45 from it,
 ;   downloaded from Parsec and checked, with the service that keeps its
 ;   displays; or none. For a silent install: /DRIVER=idd, parsec or none;
 ; - on an upgrade from v0.45.1 (ParsecVDisplay), removes its app, folder,
-;   shortcuts and startup entry once the service keeps its displays (D60);
+;   shortcuts and startup entry once the service keeps its displays;
 ; - uninstalls what it put on the machine, Parsec VDD only where it installed
-;   it, and keeps each person's own settings (D62).
+;   it, and keeps each person's own settings.
 
 #define AppName "ParsecDisplay"
 #define AppExe "ParsecDisplay.exe"
@@ -44,7 +44,7 @@
 #define AppVersion GetFileProductVersionString(Bin + "\" + AppExe)
 #define NumericVersion GetVersionNumbersString(Bin + "\" + AppExe)
 
-; Parsec VDD's installers at Parsec's own links, pinned as vdd pins them (D54).
+; Parsec VDD's installers at Parsec's own links, pinned as vdd pins them.
 #define ParsecLinks "https://builds.parsec.app/vdd/"
 #define Parsec041Hash "317977c5abd58f1c3f7b27ef7f96947efd07e6d35b27e415cea5daa6007629b1"
 #define Parsec045Hash "e23332448fdaf5aa017cb308db5ef6855fac526a7ded05d80c039404126d5362"
@@ -62,7 +62,7 @@ AppCopyright=Copyright (c) 2023 Nguyen Duy
 VersionInfoVersion={#NumericVersion}
 VersionInfoProductTextVersion={#AppVersion}
 VersionInfoDescription={#AppName} setup
-; Our drivers are x64 only, and so is the setup (D66).
+; Our drivers are x64 only, and so is the setup.
 SetupArchitecture=x64
 ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
@@ -143,7 +143,7 @@ Type: files; Name: "{app}\{#AppExe}.config"
 ; vdd.exe first: the setup runs it before installing, to look at the drivers.
 Source: "{#Bin}\vdd.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Bin}\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
-; Our driver's package, which the app installs from too (D34).
+; Our driver's package, which the app installs from too.
 Source: "{#Driver}\parsec-idd.inf"; DestDir: "{app}\driver"; Flags: ignoreversion
 Source: "{#Driver}\parsec-idd.cat"; DestDir: "{app}\driver"; Flags: ignoreversion
 Source: "{#Driver}\parsec_idd.dll"; DestDir: "{app}\driver"; Flags: ignoreversion
@@ -166,8 +166,9 @@ const
   DriverWorking = 0;
   DriverMissing = 8;
   RestartCode = 3010;
-  // The first builds each driver runs on: ours on 1809 (D47); Parsec VDD
-  // 0.45 on 22H2 and Windows 11, 0.41 below (D57).
+  // The first builds each driver runs on: ours on 1809, as Windows before it
+  // starts only Microsoft's indirect drivers; Parsec VDD 0.45 on 22H2 and
+  // Windows 11, where no failure of it is reported, 0.41 below.
   OursBuild = 17763;
   Parsec045Build = 19045;
   EnvironmentKey = 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment';
@@ -183,7 +184,8 @@ var
   OursBefore, ParsecBefore: Integer;
   ParsecVersionBefore: String;
   ServiceBefore: Boolean;
-  // Our setup installed Parsec VDD, this time or an earlier one (D62).
+  // Our setup installed Parsec VDD, this time or an earlier one: only then
+  // does the uninstall remove it.
   ParsecOurs: Boolean;
   // An install in the 32-bit registry view under our AppId, which Inno doesn't
   // look at: v0.45.1, or a build of v1. Its folder and uninstaller.
@@ -359,7 +361,7 @@ begin
 end;
 
 // The startup entry of the person uninstalling, where it starts this copy: a
-// portable one elsewhere keeps its own (D62).
+// portable one elsewhere keeps its own.
 procedure RemoveStartup;
 var
   Command: String;
@@ -446,7 +448,7 @@ begin
     Exit;
   end;
   // v0.45.1's app pings Parsec VDD and unplugs nothing as it exits: with the
-  // service pinging too, its displays stay (D60).
+  // service pinging too, its displays stay.
   if ServiceUp then
     Sleep(2000);
   StopPrograms('ParsecVDisplay.exe', OldDir);
@@ -462,7 +464,7 @@ begin
   Result := WinVer.Build >= OursBuild;
 end;
 
-// The Parsec VDD this Windows gets (D57).
+// The Parsec VDD this Windows gets.
 function ParsecRelease: String;
 begin
   if WinVer.Build >= Parsec045Build then
@@ -484,7 +486,7 @@ begin
     Result := '{#Parsec041Hash}';
 end;
 
-// Parsec VDD stays as it is where it works (D62: someone else's to remove).
+// Parsec VDD stays as it is where it works: someone else installed it.
 function ParsecDownloads: Boolean;
 begin
   Result := ParsecBefore <> DriverWorking;
@@ -604,7 +606,7 @@ end;
 
 procedure InitializeWizard;
 begin
-  // This folder whatever /DIR= says (D60): the service and the app's elevated
+  // This folder whatever /DIR= says: the service and the app's elevated
   // vdd.exe run from it, so only administrators may change it. Inno has taken
   // /DIR= by now.
   WizardForm.DirEdit.Text := ExpandConstant('{commonpf64}\{#AppName}');
@@ -647,7 +649,7 @@ end;
 function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
   MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
 begin
-  // Without the folder page Inno gives no folder line: the folder is fixed (D60).
+  // Without the folder page Inno gives no folder line: the folder is fixed.
   Result := SetupMessage(msgReadyMemoDir) + NewLine + Space + WizardDirValue + NewLine + NewLine
     + CustomMessage('DriverCaption') + ':' + NewLine
     + Space + DriverPage.CheckListBox.ItemCaption[DriverPage.SelectedValueIndex] + NewLine;
@@ -673,7 +675,7 @@ begin
 end;
 
 // Program Files' own permissions on the folder and all in it: a build of v1
-// gave everyone full control there (D60).
+// gave everyone full control there.
 procedure ResetPermissions;
 var
   Code: Integer;
@@ -702,7 +704,8 @@ var
   Code: Integer;
 begin
   AppVdd := ExpandConstant('{app}\vdd.exe');
-  // Ours as picked, and kept current wherever it's installed (D59).
+  // Ours as picked, and kept current wherever it's installed: its version
+  // changes only with the driver, so an unchanged one stays.
   if (Choice = 'idd') or Installed(OursBefore) then begin
     Code := Vdd(AppVdd, 'driver install --if-newer');
     if not Worked(Code) then
@@ -724,7 +727,8 @@ begin
   end;
 end;
 
-// The service only with Parsec VDD (D63), and back wherever it was.
+// The service only with Parsec VDD, which it serves alone, and back wherever
+// it was.
 procedure InstallService;
 var
   Code: Integer;
@@ -806,7 +810,7 @@ begin
     RemoveStartup;
   end else if CurUninstallStep = usPostUninstall then
     // Shared settings, the service's log and record, our driver's displays
-    // (D62). Each person's own settings stay.
+    // Each person's own settings stay.
     DelTree(ExpandConstant('{commonappdata}\{#AppName}'), True, True, True);
 end;
 

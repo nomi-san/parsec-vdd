@@ -1,4 +1,4 @@
-//! Parsec VDD's driver files, taken out of Parsec's own installer (D54): the
+//! Parsec VDD's driver files, taken out of Parsec's own installer: the
 //! setup downloads the installer from Parsec, and nothing of Parsec's is
 //! carried in ours. The installer must be one of the releases pinned here, by
 //! its SHA-256, and its three files are found by their own.
@@ -26,7 +26,8 @@ pub struct Release {
     files: [&'static str; 3],
 }
 
-/// 0.41 below Windows 10 22H2, 0.45 from it (D55, D57); 0.38 is left out.
+/// 0.41 below Windows 10 22H2, 0.45 from it; 0.38 is left out, as 0.41 runs
+/// wherever it does.
 /// Checked 2026-12-21: the installers byte for byte Parsec's links and the
 /// `distro` branch's copies, the files signed by Microsoft.
 pub const RELEASES: [Release; 2] = [

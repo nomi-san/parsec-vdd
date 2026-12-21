@@ -42,7 +42,7 @@ pub enum Adding {
     /// gone in a second: greyed out, with the reason.
     NoService,
     /// The same, with the app installed where a service may run from: the app
-    /// installs the service (D63).
+    /// installs the service.
     Service,
     /// Our own driver isn't installed: the app installs it.
     Install,

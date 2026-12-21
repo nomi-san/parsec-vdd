@@ -858,7 +858,7 @@ impl App {
             return;
         }
         // Windows asks before a driver it doesn't know the publisher of: say
-        // so first (D61).
+        // so first.
         if !dialog::ask(self.owner(), &t("t_msg_driver_prompt_ahead"), false) {
             return;
         }
@@ -898,7 +898,7 @@ impl App {
         self.request_redraw();
     }
 
-    /// Parsec VDD has no service: install it, as administrator (D63).
+    /// Parsec VDD has no service: install it, as administrator.
     fn install_service(&mut self) {
         if self.installing {
             return;
