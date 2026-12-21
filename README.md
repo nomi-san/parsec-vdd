@@ -256,3 +256,32 @@ The full list and driver specs are in
     <td>Trusted code signing on Windows provided by <a href="https://signpath.io">SignPath.io</a>, certificate by <a href="https://signpath.org">SignPath Foundation</a></td>
   </tr>
 </table>
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate
+by [SignPath Foundation](https://signpath.org).
+
+- Committers and reviewers: [nomi-san](https://github.com/nomi-san)
+- Approvers: [nomi-san](https://github.com/nomi-san)
+
+Releases are built from this repository by its
+[publish workflow](./.github/workflows/publish.yml) on GitHub's own runners, and
+each is signed only once approved. Signed are `ParsecDisplay.exe`, `vdd.exe`,
+the display driver's library and catalogue (`parsec_idd.dll`, `parsec-idd.cat`)
+and the setup. Parsec VDD is Parsec's, signed by Microsoft: the setup downloads
+it from Parsec when it is picked, and none of its files are in ours.
+
+### Privacy policy
+
+This program will not transfer any information to other networked systems
+unless specifically requested by the user or the person installing or operating
+it:
+
+- The setup downloads Parsec VDD from Parsec (`builds.parsec.app`) only when
+  Parsec VDD is picked as the display driver. Parsec's
+  [privacy policy](https://parsec.app/privacy) covers that download.
+- ParsecDisplay asks GitHub for its latest release only when you pick Check for
+  update in its tray menu. GitHub's
+  [privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)
+  covers that request.
