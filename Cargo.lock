@@ -1808,6 +1808,7 @@ checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 name = "vdd"
 version = "2.0.0-dev"
 dependencies = [
+ "embed-resource",
  "log",
  "parsec-idd",
  "parsec-idd-proto",

@@ -34,5 +34,8 @@ windows-sys = { workspace = true, features = [
 [target.'cfg(windows)'.dev-dependencies]
 parsec-idd-proto.workspace = true
 
+[build-dependencies]
+embed-resource.workspace = true
+
 [lints]
 workspace = true
