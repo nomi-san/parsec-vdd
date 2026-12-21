@@ -61,6 +61,8 @@ pub enum UserEvent {
     Applied(Elevated),
     /// `vdd driver install`, run as administrator, ended.
     Installed(Elevated),
+    /// `vdd service install`, run as administrator, ended.
+    ServiceInstalled(Elevated),
     /// A mirror's thread has news, the mirror named by its window.
     Mirror(WindowId, News),
     /// The hotkey asked for the pointer back in its mirror.
@@ -238,6 +240,7 @@ impl App {
                 match drivers::adding(preferred) {
                     Adding::Ready => self.add_display(preferred),
                     Adding::Install | Adding::Update => self.install_driver(),
+                    Adding::Service => self.install_service(),
                     // Greyed out; asked all the same, it says why.
                     Adding::NoService => dialog::warn(self.owner(), &t("t_parsec_needs_service")),
                 }
@@ -314,7 +317,9 @@ impl App {
                 self.page = Some(Page::new(self.model.installed(), drivers::preferred()));
                 self.request_redraw();
             }
-            Action::Add | Action::InstallDriver => self.act(event_loop, Item::Add),
+            Action::Add | Action::InstallDriver | Action::InstallService => {
+                self.act(event_loop, Item::Add)
+            }
             Action::AddMenu => match menus::adders(&self.model.adders) {
                 Ok(menu) => self.show_menu(&menu),
                 Err(error) => warn!("Can't make the add menu ({error})"),
@@ -506,6 +511,7 @@ impl App {
             }
             Pick::Add(kind) => self.add_display(kind),
             Pick::Install => self.install_driver(),
+            Pick::InstallService => self.install_service(),
             Pick::Remove(target) => self.remove_display(target),
             Pick::Screenshot(target) => self.screenshot(target),
             Pick::Mirror(target) => self.mirror(event_loop, target),
@@ -892,6 +898,47 @@ impl App {
         self.request_redraw();
     }
 
+    /// Parsec VDD has no service: install it, as administrator (D63).
+    fn install_service(&mut self) {
+        if self.installing {
+            return;
+        }
+        self.installing = true;
+        info!("Installing the service: vdd service install");
+        let proxy = self.proxy.clone();
+        let owner = self.owner().map_or(0, |hwnd| hwnd as usize);
+        thread::spawn(move || {
+            let words = ["service".to_string(), "install".to_string()];
+            let ended = elevate::run_vdd(&words, owner);
+            let _ = proxy.send_event(UserEvent::ServiceInstalled(ended));
+        });
+    }
+
+    /// `vdd service install` ended: 0 when the service runs.
+    fn service_installed(&mut self, ended: Elevated) {
+        self.installing = false;
+        let owner = self.owner();
+        match ended {
+            Elevated::Ran(0) => info!("Installed the service"),
+            Elevated::Ran(code) => {
+                warn!("vdd service install exited with {code:#x}");
+                dialog::warn(
+                    owner,
+                    &t1("t_msg_service_install_failed", code.cast_signed()),
+                );
+            }
+            Elevated::Declined => dialog::warn(owner, &t("t_msg_service_install_declined")),
+            Elevated::Failed(why) => {
+                warn!("Can't run vdd service install ({why})");
+                dialog::warn(owner, &t1("t_msg_service_install_failed", why));
+            }
+        }
+        // The service's start shows at the next look; look now.
+        self.service_at = Instant::now();
+        self.refresh_model();
+        self.request_redraw();
+    }
+
     fn remove_display(&mut self, target: Target) {
         let driver = drivers::driver(target.driver);
         match driver.remove(target.index) {
@@ -1056,6 +1103,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::Applied(ended) => self.applied(ended),
             UserEvent::Installed(ended) => self.driver_installed(ended),
+            UserEvent::ServiceInstalled(ended) => self.service_installed(ended),
             UserEvent::Mirror(id, news) => self.mirror_news(id, news),
             UserEvent::PointerBack => self.bring_pointer_back(),
             UserEvent::Shot(taken) => self.shot(taken),
@@ -1197,7 +1245,7 @@ pub(crate) fn model_for(chosen: Option<DriverKind>) -> Model {
         let displays = driver.displays();
         // Ours older than the app, which then can't list its displays.
         let outdated = matches!(displays, Err(vdd_core::Error::Outdated));
-        let adding = Adding::of(kind, installed, kept, outdated);
+        let adding = Adding::of(kind, installed, kept, outdated, drivers::servable());
         // Each installed driver, and ours to install where it's missing.
         if installed || adding == Adding::Install {
             model.adders.push((kind, adding));

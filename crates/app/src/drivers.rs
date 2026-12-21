@@ -41,6 +41,9 @@ pub enum Adding {
     /// Parsec VDD with nothing keeping its displays, where one added would be
     /// gone in a second: greyed out, with the reason.
     NoService,
+    /// The same, with the app installed where a service may run from: the app
+    /// installs the service (D63).
+    Service,
     /// Our own driver isn't installed: the app installs it.
     Install,
     /// Our own driver is older than the app, which can't speak to it: the
@@ -50,11 +53,19 @@ pub enum Adding {
 
 impl Adding {
     /// On `kind`, installed or not and `outdated` or not, with Parsec VDD's
-    /// displays kept or not.
-    pub fn of(kind: DriverKind, installed: bool, kept: bool, outdated: bool) -> Self {
+    /// displays kept or not, and the app `servable`, where the service may run
+    /// its `vdd.exe`.
+    pub fn of(
+        kind: DriverKind,
+        installed: bool,
+        kept: bool,
+        outdated: bool,
+        servable: bool,
+    ) -> Self {
         match kind {
             DriverKind::Idd if !installed => Self::Install,
             DriverKind::Idd if outdated => Self::Update,
+            DriverKind::Parsec if installed && !kept && servable => Self::Service,
             DriverKind::Parsec if installed && !kept => Self::NoService,
             // Parsec VDD not installed says so when asked, as v1 did.
             _ => Self::Ready,
@@ -65,7 +76,26 @@ impl Adding {
 pub fn adding(kind: DriverKind) -> Adding {
     let installed = installed(kind);
     let outdated = kind == DriverKind::Idd && installed && parsec_idd::outdated();
-    Adding::of(kind, installed, keeper::running(), outdated)
+    Adding::of(kind, installed, keeper::running(), outdated, servable())
+}
+
+/// The app runs from where only administrators may change it, as the setup
+/// installs it: the service may run the `vdd.exe` beside it. Never a portable
+/// folder, which ordinary users can change.
+pub fn servable() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let exe = exe.to_string_lossy().to_ascii_lowercase();
+    ["ProgramFiles", "ProgramFiles(x86)"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .any(|root| {
+            exe.starts_with(&format!(
+                "{}\\",
+                root.to_string_lossy().to_ascii_lowercase()
+            ))
+        })
 }
 
 /// How the drivers stand, as far as the tray's menu shows it.
@@ -92,7 +122,7 @@ pub fn standing() -> Standing {
     };
     let outdated = preferred == DriverKind::Idd && ours && parsec_idd::outdated();
     Standing {
-        adding: Adding::of(preferred, there, kept, outdated),
+        adding: Adding::of(preferred, there, kept, outdated, servable()),
         restores: (parsec && kept) || ours,
         falls_back: (parsec && kept) || (preferred == DriverKind::Idd && ours),
     }
@@ -126,20 +156,34 @@ mod tests {
     fn says_what_adding_comes_to() {
         // Ours: there, to install or to update; who keeps Parsec VDD's is
         // nothing to it.
-        assert_eq!(Adding::of(Idd, true, false, false), Adding::Ready);
-        assert_eq!(Adding::of(Idd, false, true, false), Adding::Install);
-        assert_eq!(Adding::of(Idd, true, false, true), Adding::Update);
+        assert_eq!(Adding::of(Idd, true, false, false, false), Adding::Ready);
+        assert_eq!(Adding::of(Idd, false, true, false, false), Adding::Install);
+        assert_eq!(Adding::of(Idd, true, false, true, false), Adding::Update);
         assert_eq!(
-            Adding::of(Idd, false, false, true),
+            Adding::of(Idd, false, false, true, false),
             Adding::Install,
             "missing first"
         );
         // Parsec VDD: only with its displays kept; missing, it says so itself.
-        assert_eq!(Adding::of(Parsec, true, true, false), Adding::Ready);
-        assert_eq!(Adding::of(Parsec, true, false, false), Adding::NoService);
-        assert_eq!(Adding::of(Parsec, false, false, false), Adding::Ready);
+        assert_eq!(Adding::of(Parsec, true, true, false, false), Adding::Ready);
         assert_eq!(
-            Adding::of(Parsec, true, true, true),
+            Adding::of(Parsec, true, false, false, false),
+            Adding::NoService
+        );
+        // Installed in Program Files, the app installs the service; ours is
+        // nothing to it.
+        assert_eq!(
+            Adding::of(Parsec, true, false, false, true),
+            Adding::Service
+        );
+        assert_eq!(Adding::of(Parsec, true, true, false, true), Adding::Ready);
+        assert_eq!(Adding::of(Idd, true, false, false, true), Adding::Ready);
+        assert_eq!(
+            Adding::of(Parsec, false, false, false, false),
+            Adding::Ready
+        );
+        assert_eq!(
+            Adding::of(Parsec, true, true, true, false),
             Adding::Ready,
             "ours alone is updated"
         );

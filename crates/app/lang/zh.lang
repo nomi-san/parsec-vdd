@@ -64,4 +64,7 @@ t_parsec_cant_rename = Parsec VDD 不支持
 t_monitor_name = 名称：{0}
 t_cancel = 取消
 t_msg_rename_failed = 无法重命名显示器：{0}
+t_install_service = 安装服务
+t_msg_service_install_failed = 无法安装服务：{0}
+t_msg_service_install_declined = 无法安装服务，访问被拒绝！
 t_msg_driver_prompt_ahead = Windows 将询问是否安装来自“SignPath Foundation”的驱动程序，它为 ParsecDisplay 的驱动签名。请选择“安装”（Install）。\n\n是否继续？

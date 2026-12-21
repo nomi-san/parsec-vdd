@@ -11,8 +11,8 @@
 //! ```
 //!
 //! An item that would do nothing now is greyed out: adding where Parsec VDD
-//! has no service to keep the display, and the two options nothing would act
-//! on ([`Standing`]).
+//! has no service to keep the display (the installed app offers to install it
+//! instead), and the two options nothing would act on ([`Standing`]).
 
 use std::cell::Cell;
 use tray_icon::menu::{
@@ -242,6 +242,7 @@ fn add_text(adding: Adding) -> String {
         Adding::NoService => format!("{} ({})", t("t_add_display"), t("t_parsec_needs_service")),
         Adding::Install => t("t_install_driver"),
         Adding::Update => t("t_update_driver"),
+        Adding::Service => t("t_install_service"),
     }
 }
 

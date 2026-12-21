@@ -39,6 +39,8 @@ pub enum Pick {
     Add(DriverKind),
     /// Install our own driver.
     Install,
+    /// Install the service, for Parsec VDD (D63).
+    InstallService,
     /// The settings page's parent GPU: a vendor, or none for Auto.
     Parent(Option<u32>),
     /// The settings page's GPU for parsec-idd.
@@ -53,6 +55,7 @@ impl Pick {
         match parts.as_slice() {
             ["add", driver] => Some(Self::Add(DriverKind::parse(driver)?)),
             ["install"] => Some(Self::Install),
+            ["service", "install"] => Some(Self::InstallService),
             ["mirror", "fps", fps] => Some(Self::MirrorFps(
                 Some(fps.parse().ok()?).filter(|fps| *fps > 0),
             )),
@@ -321,8 +324,8 @@ pub fn mirror(fps: Option<u32>) -> Result<Menu, String> {
 }
 
 /// The add button's menu: add a display on each installed driver, greyed out
-/// with the reason where one would not last, and install ours where it's
-/// missing.
+/// with the reason where one would not last, install ours where it's missing,
+/// and install the service where Parsec VDD has none and the app may.
 pub fn adders(drivers: &[(DriverKind, Adding)]) -> Result<Menu, String> {
     let menu = Menu::new();
     for (driver, adding) in drivers {
@@ -336,6 +339,11 @@ pub fn adders(drivers: &[(DriverKind, Adding)]) -> Result<Menu, String> {
                 format!("add/{}", driver.id()),
                 format!("{} ({})", t("t_add_display"), t("t_parsec_needs_service")),
                 false,
+            ),
+            Adding::Service => (
+                "service/install".to_string(),
+                format!("{} ({})", t("t_install_service"), driver.name()),
+                true,
             ),
             Adding::Install => (
                 "install".to_string(),
@@ -503,6 +511,10 @@ mod tests {
         );
         assert_eq!(Pick::from_id(&id("install")), Some(Pick::Install));
         assert_eq!(
+            Pick::from_id(&id("service/install")),
+            Some(Pick::InstallService)
+        );
+        assert_eq!(
             Pick::from_id(&id("page/parent/10de")),
             Some(Pick::Parent(Some(0x10de)))
         );
@@ -529,6 +541,8 @@ mod tests {
             "exit",
             "add/nope",
             "install/idd",
+            "service",
+            "service/remove",
         ] {
             assert_eq!(Pick::from_id(&id(inert)), None, "{inert}");
         }

@@ -90,6 +90,9 @@ pub enum Action {
     /// The add button where our driver is missing or older than the app:
     /// install it.
     InstallDriver,
+    /// The add button where Parsec VDD has no service and the app can install
+    /// it.
+    InstallService,
     /// The add button's menu of every installed driver.
     AddMenu,
     /// Shift and an arrow: the window goes to the next screen, or the one before.
@@ -120,7 +123,7 @@ pub fn show(
         // What stands between a person and a first display.
         let hint = match model.adding {
             Adding::Ready => "t_hint_add_display_first",
-            Adding::NoService => "t_parsec_needs_service",
+            Adding::NoService | Adding::Service => "t_parsec_needs_service",
             Adding::Install => "t_msg_please_install_driver",
             Adding::Update => "t_msg_driver_outdated",
         };
@@ -417,6 +420,7 @@ fn buttons(ui: &Ui, textures: &Textures, model: &Model, actions: &mut Vec<Action
     let words = match model.adding {
         Adding::Install => "t_install_driver",
         Adding::Update => "t_update_driver",
+        Adding::Service => "t_install_service",
         Adding::Ready | Adding::NoService => "t_add_display",
     };
     label(ui, add.rect, t(words), ready);
@@ -427,6 +431,7 @@ fn buttons(ui: &Ui, textures: &Textures, model: &Model, actions: &mut Vec<Action
         match model.adding {
             Adding::Ready => actions.push(Action::Add),
             Adding::Install | Adding::Update => actions.push(Action::InstallDriver),
+            Adding::Service => actions.push(Action::InstallService),
             Adding::NoService => {}
         }
     } else if add.secondary_clicked() && model.adders.len() > 1 {

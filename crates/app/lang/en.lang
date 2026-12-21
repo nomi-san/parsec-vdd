@@ -64,4 +64,7 @@ t_parsec_cant_rename = Parsec VDD can't
 t_monitor_name = Name: {0}
 t_cancel = Cancel
 t_msg_rename_failed = Could not rename the display: {0}
+t_install_service = Install service
+t_msg_service_install_failed = Could not install the service: {0}
+t_msg_service_install_declined = Could not install the service, access denied!
 t_msg_driver_prompt_ahead = Windows will now ask whether to install the driver from "SignPath Foundation", which signs ParsecDisplay's driver. Choose Install.\n\nGo on?
