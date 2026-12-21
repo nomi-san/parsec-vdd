@@ -74,8 +74,8 @@ vdd [--driver parsec|idd] command [args...]
                         with --driver parsec, Parsec VDD from INSTALLER, Parsec's own
                         parsec-vdd-0.41.0.0.exe or -0.45.0.0.exe, its files checked
             remove   - Remove it and its displays (as administrator)
-    --driver NAME    - The driver to use: parsec (Parsec VDD) or idd (parsec-idd, our own);
-                        without it, the preferred one";
+    --driver NAME    - The driver to use: parsec (Parsec VDD) or idd (Open Parsec
+                        Display, parsec-idd, our own); without it, the preferred one";
 
     pub fn run(mut args: Vec<String>) -> i32 {
         let result =
@@ -279,7 +279,7 @@ vdd [--driver parsec|idd] command [args...]
         let driver = chosen(flag);
         let displays = driver.displays().map_err(text)?;
         if displays.is_empty() {
-            println!("No {} display available.", driver.kind().name());
+            println!("{} has no displays.", driver.kind().name());
             return Ok(0);
         }
 
@@ -381,7 +381,7 @@ vdd [--driver parsec|idd] command [args...]
         let driver = chosen(flag);
         let displays = driver.displays().map_err(text)?;
         if displays.is_empty() {
-            println!("No {} display available.", driver.kind().name());
+            println!("{} has no displays.", driver.kind().name());
             return Ok(0);
         }
         let display = displays

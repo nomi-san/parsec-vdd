@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use egui::text::{LayoutJob, TextWrapping};
 use egui::{
     Color32, CursorIcon, FontFamily, FontId, Galley, Pos2, Rect, Response, Sense, Stroke,
     StrokeKind, TextureId, Ui, Vec2, pos2, vec2,
@@ -21,6 +22,10 @@ pub const SIZE: Vec2 = vec2(800.0, 450.0);
 const TILE: Vec2 = vec2(180.0, 110.0);
 /// Where tiles wrap: v1's panel, 20 from each side and 52 from the bottom.
 const TILES: Rect = Rect::from_min_max(pos2(20.0, 0.0), pos2(780.0, 398.0));
+/// On a tile's top line: after the driver's name, a space's width at 12;
+/// before the marks on the right, at least this much.
+const NAME_GAP: f32 = 3.3;
+const MARK_GAP: f32 = 6.0;
 const CLOSE: Rect = Rect::from_min_max(pos2(752.0, 0.0), pos2(800.0, 30.0));
 /// The buttons' row, 25 from the right and the bottom.
 const BUTTONS_TOP: f32 = 389.0;
@@ -281,32 +286,6 @@ fn tile(ui: &Ui, rect: Rect, display: &VirtualDisplay, named: bool, at: usize) -
     );
     painter.galley(at, mode, Color32::WHITE);
 
-    // Top left: the driver when both drivers' tiles show, then how far the
-    // display is turned.
-    let mut corner = pos2(inner.left() + 8.0, inner.top() + 4.0);
-    if named {
-        let name = text(
-            ui,
-            format!("{} ", display.driver.name()),
-            12.0,
-            Color32::WHITE,
-        );
-        let width = name.size().x;
-        painter.galley(corner, name, Color32::WHITE);
-        corner.x += width;
-    }
-    let degrees = display.orientation.degrees();
-    if degrees != 0 {
-        let turned = text(ui, degrees.to_string(), 12.0, Color32::WHITE);
-        let right = corner.x + turned.size().x;
-        painter.galley(corner, turned, Color32::WHITE);
-        // The degree sign, drawn: a small ring by the digits' tops.
-        painter.circle_stroke(
-            pos2(right + 2.4, corner.y + 6.2),
-            1.6,
-            Stroke::new(1.0, Color32::WHITE),
-        );
-    }
     // Top right: [P] on the primary display, then [HDR] when HDR is on.
     let marks: Vec<&str> = [
         display.primary.then_some("[P]"),
@@ -315,10 +294,37 @@ fn tile(ui: &Ui, rect: Rect, display: &VirtualDisplay, named: bool, at: usize) -
     .into_iter()
     .flatten()
     .collect();
+    let mut marks_left = inner.right() - 8.0;
     if !marks.is_empty() {
         let marks = text(ui, marks.join(" "), 12.0, Color32::WHITE);
-        let at = pos2(inner.right() - 8.0 - marks.size().x, inner.top() + 4.0);
-        painter.galley(at, marks, Color32::WHITE);
+        marks_left -= marks.size().x;
+        painter.galley(pos2(marks_left, inner.top() + 4.0), marks, Color32::WHITE);
+    }
+
+    // Top left: the driver when both drivers' tiles show, then how far the
+    // display is turned. The driver's name takes what room the marks leave,
+    // cut short with an ellipsis when it doesn't fit.
+    let mut corner = pos2(inner.left() + 8.0, inner.top() + 4.0);
+    let degrees = display.orientation.degrees();
+    let turned = (degrees != 0).then(|| text(ui, degrees.to_string(), 12.0, Color32::WHITE));
+    if named {
+        // The degree sign's ring reaches 4 px past the digits.
+        let turned_width = turned.as_ref().map_or(0.0, |turned| turned.size().x + 4.0);
+        let room = marks_left - MARK_GAP - turned_width - corner.x - NAME_GAP;
+        let name = text_within(ui, display.driver.name(), 12.0, Color32::WHITE, room);
+        let width = name.size().x;
+        painter.galley(corner, name, Color32::WHITE);
+        corner.x += width + NAME_GAP;
+    }
+    if let Some(turned) = turned {
+        let right = corner.x + turned.size().x;
+        painter.galley(corner, turned, Color32::WHITE);
+        // The degree sign, drawn: a small ring by the digits' tops.
+        painter.circle_stroke(
+            pos2(right + 2.4, corner.y + 6.2),
+            1.6,
+            Stroke::new(1.0, Color32::WHITE),
+        );
     }
     response
 }
@@ -502,6 +508,13 @@ pub fn text(ui: &Ui, words: impl Into<String>, size: f32, color: Color32) -> Arc
 
 fn galley(ui: &Ui, words: String, font: FontId, color: Color32) -> Arc<Galley> {
     ui.painter().layout_no_wrap(words, font, color)
+}
+
+/// Text on one line, cut short with an ellipsis where it runs past `width`.
+fn text_within(ui: &Ui, words: &str, size: f32, color: Color32, width: f32) -> Arc<Galley> {
+    let mut job = LayoutJob::simple_singleline(words.into(), FontId::proportional(size), color);
+    job.wrap = TextWrapping::truncate_at_width(width.max(0.0));
+    ui.painter().layout_job(job)
 }
 
 #[cfg(test)]

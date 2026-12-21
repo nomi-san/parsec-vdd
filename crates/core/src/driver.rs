@@ -31,11 +31,11 @@ impl DriverKind {
         }
     }
 
-    /// The name a person reads.
+    /// The name a person reads, as the setup's driver page has it.
     pub fn name(self) -> &'static str {
         match self {
             Self::Parsec => "Parsec VDD",
-            Self::Idd => "parsec-idd",
+            Self::Idd => "Open Parsec Display",
         }
     }
 

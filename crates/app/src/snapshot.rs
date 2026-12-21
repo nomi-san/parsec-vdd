@@ -2,15 +2,16 @@
 //! all, to check its look without touching the desktop:
 //!
 //! `ParsecDisplay --snapshot FILE [--page parsec|idd] [--lang CODE] [--scale S]
-//! [--driver parsec|idd] [--rename TEXT]`
+//! [--driver parsec|idd] [--rename TEXT] [--tiles]`
 //!
 //! `--driver` draws it as with new displays going on that driver, whatever the
 //! settings say: the add button greyed out, or offering to install. `--rename`
-//! draws the rename box over it, for display 2, with TEXT typed.
+//! draws the rename box over it, for display 2, with TEXT typed. `--tiles`
+//! draws sample displays in place of the real ones (`sample_tiles`).
 
 use egui::{Pos2, Rect, ViewportId};
 use egui_directx11::Renderer;
-use vdd_core::DriverKind;
+use vdd_core::{DriverKind, Mode, Orientation, VirtualDisplay};
 
 use crate::assets::Textures;
 use crate::gfx::Offscreen;
@@ -40,6 +41,7 @@ fn snapshot(args: &[String]) -> Result<String, String> {
     let mut chosen = None;
     let mut scale = 1.0f32;
     let mut renaming = None;
+    let mut tiles = false;
     let mut words = args.iter();
     while let Some(word) = words.next() {
         let mut value = || {
@@ -50,6 +52,7 @@ fn snapshot(args: &[String]) -> Result<String, String> {
         };
         match word.as_str() {
             "--page" => tab = Some(DriverKind::parse(&value()?).ok_or("Unknown page")?),
+            "--tiles" => tiles = true,
             "--lang" => lang = Some(value()?),
             "--driver" => chosen = Some(DriverKind::parse(&value()?).ok_or("Unknown driver")?),
             "--scale" => scale = value()?.parse().map_err(|_| "Bad scale")?,
@@ -78,7 +81,10 @@ fn snapshot(args: &[String]) -> Result<String, String> {
     let ctx = egui::Context::default();
     ctx.set_fonts(crate::view::system_fonts());
     let textures = Textures::load(&ctx);
-    let model = crate::app::model_for(chosen);
+    let mut model = crate::app::model_for(chosen);
+    if tiles {
+        model.displays = sample_tiles();
+    }
     let mut page = tab.map(|tab| {
         let mut page = Page::new(model.installed(), drivers::preferred());
         page.tab = tab;
@@ -115,4 +121,54 @@ fn snapshot(args: &[String]) -> Result<String, String> {
 
     crate::screenshot::save(file.as_ref(), width, height, &gfx.read()?)?;
     Ok(file)
+}
+
+/// One of Parsec VDD's displays, then two of ours: both drivers' tiles, so each
+/// names its driver, and the last with the most a tile's top line holds, as the
+/// primary display with HDR on, turned 270 degrees.
+fn sample_tiles() -> Vec<VirtualDisplay> {
+    let display = |driver, index, number: u32, primary, hdr, orientation| VirtualDisplay {
+        driver,
+        index,
+        device_name: format!(r"\\.\DISPLAY{}", number + 8),
+        number,
+        monitor_id: String::new(),
+        active: true,
+        primary,
+        mode: Some(Mode {
+            width: 1920,
+            height: 1080,
+            hz: 60,
+        }),
+        orientation,
+        hdr,
+        restore: None,
+        monitor_name: None,
+    };
+    vec![
+        display(
+            DriverKind::Parsec,
+            0,
+            2,
+            false,
+            None,
+            Orientation::Landscape,
+        ),
+        display(
+            DriverKind::Idd,
+            0,
+            3,
+            false,
+            Some(false),
+            Orientation::Landscape,
+        ),
+        display(
+            DriverKind::Idd,
+            1,
+            4,
+            true,
+            Some(true),
+            Orientation::PortraitFlipped,
+        ),
+    ]
 }
