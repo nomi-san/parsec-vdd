@@ -47,8 +47,9 @@ pub struct Guid {
 /// The adapter's name in the device list, which people read and nothing is
 /// found by.
 pub const DEVICE: &str = "Open Parsec Display Adapter";
-/// The driver's provider and the adapter's maker.
-pub const PROVIDER: &str = "nomi-san";
+/// The driver's provider and the adapter's maker. Windows' prompt before it
+/// installs the driver names it with the class: "Open Parsec Display adapters".
+pub const PROVIDER: &str = "Open Parsec";
 
 // The driver's identity. **None of it ever changes**: Windows knows the
 // driver, its monitors and where each was on the desktop by these.

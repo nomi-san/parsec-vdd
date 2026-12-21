@@ -75,7 +75,7 @@ ServiceBinary=%12%\UMDF\parsec_idd.dll
 UmdfExtensions=IddCx0102
 
 [Strings]
-ProviderName="nomi-san"
+ProviderName="Open Parsec"
 DiskName="Open Parsec Display"
 WudfRdDisplayName="Windows Driver Foundation - User-mode Driver Framework Reflector"
 DeviceName="Open Parsec Display Adapter"
