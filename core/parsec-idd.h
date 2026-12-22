@@ -188,15 +188,17 @@ typedef struct pidd_picture {
     // a device. What you ask of the GPU with it waits until it's drawn.
     ID3D11Texture2D *texture;
     // **Any of these may change from one picture to the next**, as when HDR is
-    // turned on. BGRA8 in sRGB with HDR off; with it on RGBA16F in scRGB,
-    // linear and 1.0 being 80 nits, or RGB10A2 in HDR10.
+    // turned on. BGRA8 in sRGB with HDR off; with it on, or Windows managing
+    // the colours, RGBA16F in scRGB, linear and 1.0 being 80 nits, or RGB10A2
+    // in HDR10.
     DXGI_FORMAT format;
     DXGI_COLOR_SPACE_TYPE color_space;
     // In the monitor's own sides, however it's turned.
     unsigned width, height;
     // The white of what isn't HDR, in nits: 80 with HDR off.
     unsigned sdr_white;
-    // Where has_hdr10 is set, a program gave HDR10 metadata for the picture.
+    // Where has_hdr10 is set, a program gave HDR10 metadata for the picture and
+    // Windows passed it on, which 11 24H2 doesn't.
     int has_hdr10;
     DXGI_HDR_METADATA_HDR10 hdr10;
     // When the driver was handed it, and when it's due on the display, by

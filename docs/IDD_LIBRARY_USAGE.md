@@ -97,7 +97,7 @@ pidd_close(driver); /* The display goes with it. */
 ```
 
 `pidd_add` returns once Windows shows the display at its mode, which usually
-takes well under a second and is given three. Where Windows refuses, nothing is
+takes less than a second and is given three. Where Windows refuses, nothing is
 left behind.
 
 **How long a display lives.** It belongs to the `pidd_driver` it was added
@@ -253,11 +253,16 @@ Each picture says how it was drawn:
 | `R16G16B16A16_FLOAT`           | `G10_NONE_P709`   | scRGB, linear: 1.0 is 80 nits, colours outside sRGB are negative |
 | `R10G10B10A2_UNORM`            | `G2084_NONE_P2020` | HDR10 as it is                                                  |
 
+- With HDR on, Windows 11 24H2 gave every picture in scRGB, an HDR10 program's too,
+  in a window and in fullscreen. HDR10 is for a Windows that hands it over so.
+- scRGB doesn't say that HDR is on: Windows' automatic color management draws in it
+  as well. Ask `pidd_display.hdr`.
 - `sdr_white` is how bright Windows draws white that isn't HDR, in nits, as the
-  person set it in Settings. To show an HDR picture on an SDR screen, divide by
-  `sdr_white / 80` and tone-map what is above 1.
+  person set it in Settings, and 80 with HDR off. To show an HDR picture on an SDR
+  screen, divide by `sdr_white / 80` and tone-map what is above 1.
 - With `has_hdr10` set, `hdr10` is the metadata the program on screen gave for its
-  picture, ready for your encoder.
+  picture. Windows 11 24H2 passes none on, so give your encoder what the display says
+  of itself, from `IDXGIOutput6::GetDesc1`, as when duplicating it.
 - Switching HDR changes the format from one picture to the next. Compare every
   picture, not only the first.
 
@@ -298,6 +303,10 @@ By `QueryPerformanceCounter`, `taken` is when the driver was handed the picture,
 and `due` when Windows means it to be shown. Wait for the next with
 `pidd_frames_wait` rather than on a timer: it returns as soon as there is one.
 Several programs can wait at once, and each is woken.
+
+Pictures come at the display's own refresh rate, so give it the rate you stream at.
+Duplication follows the fastest monitor of the PC: beside one at 120 Hz it gives 120
+pictures a second of a display at 60 Hz.
 
 ### Who may read
 
