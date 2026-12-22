@@ -216,7 +216,7 @@ jobs:
           "setup.exe: $($signature.SignerCertificate.Subject)"
 
       # The setup and the portable zip, which installs no service, with their hashes in the
-      # release's notes.
+      # release's notes. The zip brings the license, which the setup shows.
       - name: The release's files
         env:
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -225,7 +225,8 @@ jobs:
           $setup = "ParsecDisplay-v$env:VERSION-setup.exe"
           $zip = "ParsecDisplay-v$env:VERSION-portable.zip"
           Copy-Item out\signed-setup\setup.exe "out\release\$setup"
-          Compress-Archive -Path out\signed\* -DestinationPath "out\release\$zip"
+          Copy-Item LICENSE out\LICENSE.txt
+          Compress-Archive -Path out\signed\*, out\LICENSE.txt -DestinationPath "out\release\$zip"
           $sums = foreach ($name in $setup, $zip) {
             "$((Get-FileHash "out\release\$name" -Algorithm SHA256).Hash.ToLower())  $name"
           }
