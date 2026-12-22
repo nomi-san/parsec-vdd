@@ -1,6 +1,7 @@
 //! What parsec-idd, our display driver, and its controller share: the
 //! driver's identity, the control interface's requests and replies, the
-//! monitors' modes and EDIDs, and the settings file.
+//! monitors' modes and EDIDs, the settings file, and the section their
+//! pictures are published in.
 //!
 //! No platform code and no allocation: the driver is a library inside
 //! Windows' driver host, the controller a part of the app and of `vdd`, and
@@ -31,6 +32,7 @@ extern crate std;
 
 pub mod control;
 pub mod edid;
+pub mod frames;
 pub mod modes;
 pub mod settings;
 

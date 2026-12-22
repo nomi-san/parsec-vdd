@@ -1,4 +1,9 @@
-//! The control interface: version, plug, unplug, replug, list and reload.
+//! The control interface: version, plug, unplug, replug, list, reload and
+//! frames.
+//!
+//! **Programs outside this repository speak it too**, through
+//! `core/parsec-idd.h`: a request's code, length and meaning stay as they are,
+//! and what's new is a request of its own.
 //!
 //! Every request and reply is a fixed sequence of little-endian words with its
 //! own length first, read and written field by field. A request comes from any
@@ -8,6 +13,7 @@
 
 use crate::MAX_MONITORS;
 use crate::edid::Name;
+use crate::frames::STEM;
 use crate::modes::Mode;
 
 /// The protocol a driver and a controller speak. A controller asks first and
@@ -39,6 +45,9 @@ pub const IOCTL_LIST: u32 = code(4);
 pub const IOCTL_REPLUG: u32 = code(5);
 /// Takes nothing: read the file again.
 pub const IOCTL_RELOAD: u32 = code(6);
+/// Takes [`AskFrames`], answers [`Channel`]. A driver from before it answers
+/// that it knows no such request.
+pub const IOCTL_FRAMES: u32 = code(7);
 /// Why a request was not read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused {
@@ -455,9 +464,126 @@ impl List {
     }
 }
 
+/// Ask for a monitor's pictures: the one Windows has at this target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AskFrames {
+    pub os_target_id: u32,
+    pub os_adapter_luid: u64,
+}
+
+impl AskFrames {
+    pub const LEN: usize = 16;
+
+    pub fn encode(&self, out: &mut [u8]) -> Result<usize, Refused> {
+        put_u32(out, 0, length(Self::LEN)).ok_or(Refused::Room)?;
+        put_u32(out, 4, self.os_target_id).ok_or(Refused::Room)?;
+        put_u64(out, 8, self.os_adapter_luid).ok_or(Refused::Room)?;
+        Ok(Self::LEN)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, Refused> {
+        sized(bytes, Self::LEN)?;
+        Ok(Self {
+            os_target_id: get_u32(bytes, 4).ok_or(Refused::Short)?,
+            os_adapter_luid: get_u64(bytes, 8).ok_or(Refused::Short)?,
+        })
+    }
+}
+
+/// The driver's answer to [`AskFrames`]: where the monitor's pictures are
+/// published ([`crate::frames`]). **It gives names, and opening what they name
+/// is what Windows allows or not**, so anyone may ask.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Channel {
+    /// The section's layout, [`crate::frames::VERSION`].
+    pub version: u32,
+    /// The section's size in bytes.
+    pub size: u32,
+    /// The section's number, which the names of all that goes with it have.
+    pub section: u32,
+    /// The monitor asked for, as [`crate::frames::Monitor::number`].
+    pub monitor: u64,
+    /// The stem of the names, in UTF-16, ended by a zero
+    /// ([`crate::frames::Name`]).
+    pub stem: [u16; STEM],
+}
+
+impl Channel {
+    pub const LEN: usize = 24 + 2 * STEM;
+
+    pub fn encode(&self, out: &mut [u8]) -> Result<usize, Refused> {
+        put_u32(out, 0, length(Self::LEN)).ok_or(Refused::Room)?;
+        put_u32(out, 4, self.version).ok_or(Refused::Room)?;
+        put_u32(out, 8, self.size).ok_or(Refused::Room)?;
+        put_u32(out, 12, self.section).ok_or(Refused::Room)?;
+        put_u64(out, 16, self.monitor).ok_or(Refused::Room)?;
+        let stem = out.get_mut(24..Self::LEN).ok_or(Refused::Room)?;
+        for (bytes, unit) in stem.as_chunks_mut::<2>().0.iter_mut().zip(self.stem) {
+            *bytes = unit.to_le_bytes();
+        }
+        Ok(Self::LEN)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, Refused> {
+        sized(bytes, Self::LEN)?;
+        let word = |at: usize| get_u32(bytes, at).ok_or(Refused::Short);
+        let mut stem = [0; STEM];
+        let text = bytes.get(24..Self::LEN).ok_or(Refused::Short)?;
+        for (unit, bytes) in stem.iter_mut().zip(text.as_chunks::<2>().0) {
+            *unit = u16::from_le_bytes(*bytes);
+        }
+        if stem.last() != Some(&0) {
+            return Err(Refused::Range);
+        }
+        Ok(Self {
+            version: word(4)?,
+            size: word(8)?,
+            section: word(12)?,
+            monitor: get_u64(bytes, 16).ok_or(Refused::Short)?,
+            stem,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frames_and_their_answer_round_trip() {
+        assert_eq!(IOCTL_FRAMES, 0x0022_E01C);
+        let ask = AskFrames {
+            os_target_id: 257,
+            os_adapter_luid: 0x1_0002_b3c4,
+        };
+        let mut bytes = [0xA5; 160];
+        assert_eq!(ask.encode(&mut bytes), Ok(AskFrames::LEN));
+        assert_eq!(AskFrames::decode(&bytes), Ok(ask));
+        assert_eq!(AskFrames::decode(&bytes[..15]), Err(Refused::Short));
+        assert_eq!(ask.encode(&mut [0; 15]), Err(Refused::Room));
+        let mut channel = Channel {
+            version: crate::frames::VERSION,
+            size: crate::frames::SIZE as u32,
+            section: 3,
+            monitor: 5,
+            stem: [0; STEM],
+        };
+        channel.stem[..2].copy_from_slice(&[u16::from(b'P'), 0x1ea3]);
+        assert_eq!(channel.encode(&mut bytes), Ok(Channel::LEN));
+        assert_eq!(Channel::decode(&bytes), Ok(channel));
+        // Byte by byte, as a C program reads it.
+        assert_eq!(
+            bytes[..16],
+            [152, 0, 0, 0, 1, 0, 0, 0, 0, 32, 4, 0, 3, 0, 0, 0]
+        );
+        assert_eq!(bytes[24..30], [b'P', 0, 0xa3, 0x1e, 0, 0]);
+        assert_eq!(channel.encode(&mut [0; 151]), Err(Refused::Room));
+        channel.stem = [1; STEM];
+        channel.encode(&mut bytes).unwrap();
+        assert_eq!(Channel::decode(&bytes), Err(Refused::Range), "no end");
+        bytes[0] = 64;
+        assert_eq!(Channel::decode(&bytes), Err(Refused::Length));
+    }
 
     #[test]
     fn the_codes_are_the_systems_buffered_read_write_form() {
