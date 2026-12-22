@@ -221,7 +221,9 @@ typedef struct pidd_pointer {
     // Windows draws the pointer into the pictures: nothing below holds.
     int in_picture;
     int visible;
-    // Its shape's top left on the display.
+    // Its shape's top left on the picture, in whose sides it is: on a turned
+    // display its place, its shape and its hot spot are turned as the picture
+    // is, where desktop duplication has them upright.
     int x, y;
     // Another number each time a shape is set, even the same one.
     unsigned shape;

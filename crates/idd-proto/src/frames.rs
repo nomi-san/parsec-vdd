@@ -443,7 +443,9 @@ pub struct Pointer {
     /// It's on this monitor and shown. A pointer larger than
     /// [`POINTER_SIDE`] says it's not, as Windows draws that one itself.
     pub visible: bool,
-    /// Its shape's top left on the monitor, while Windows says it.
+    /// Its shape's top left, while Windows says it. **In the picture's sides**:
+    /// on a turned display its place, its shape and where it points are turned
+    /// as the picture is, where desktop duplication has them upright.
     pub place: Option<(i32, i32)>,
     /// Windows' number for the shape, another each time one is set; zero
     /// before the first.

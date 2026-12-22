@@ -244,7 +244,7 @@ pub enum Kind {
 }
 
 /// A pointer's pixels, rows of BGRA with nothing between them.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pixels {
     pub kind: Kind,
     pub width: u32,
@@ -294,6 +294,58 @@ impl Pixels {
             bgra,
         })
     }
+
+    /// Upright, from how the panel of a display `turn` quarters round has it.
+    fn upright(&self, turn: i32) -> Self {
+        let (width, height) = upright((self.width, self.height), turn);
+        let mut bgra = Vec::with_capacity(self.bgra.len());
+        for y in 0..height {
+            for x in 0..width {
+                let (px, py) = match turn {
+                    1 => (y, width - 1 - x),
+                    2 => (width - 1 - x, height - 1 - y),
+                    3 => (height - 1 - y, x),
+                    _ => (x, y),
+                };
+                let at = ((py * self.width + px) * 4) as usize;
+                bgra.extend_from_slice(&self.bgra[at..at + 4]);
+            }
+        }
+        Self {
+            kind: self.kind,
+            width,
+            height,
+            bgra,
+        }
+    }
+}
+
+/// Where on a display, upright, a pointer's corner is that its panel has at
+/// `corner`, the panel and the pointer of these sizes there.
+fn upright_corner(
+    corner: (i32, i32),
+    size: (u32, u32),
+    panel: (u32, u32),
+    turn: i32,
+) -> (i32, i32) {
+    // From the panel's far sides to the pointer's.
+    let right = panel.0 as i32 - corner.0 - size.0 as i32;
+    let below = panel.1 as i32 - corner.1 - size.1 as i32;
+    match turn {
+        1 => (below, corner.0),
+        2 => (right, below),
+        3 => (corner.1, right),
+        _ => corner,
+    }
+}
+
+/// The pointer as the driver told of it: in the panel's sides, as its pictures
+/// are.
+struct Told {
+    shown: bool,
+    corner: (i32, i32),
+    /// The driver's number for the shape, and its pixels.
+    shape: Option<(u32, Pixels)>,
 }
 
 /// Where a display's pictures come from.
@@ -326,8 +378,11 @@ pub struct Screen {
     watched: Option<(Output, Light, Instant)>,
     /// The display's quarter turns, which the driver isn't told.
     turn: i32,
-    /// The driver's number for the pointer's shape taken last.
-    shaped: Option<u32>,
+    /// The pointer as the driver last told of it.
+    told: Option<Told>,
+    /// The shape shown, by the driver's number for it, and the turns it was
+    /// stood upright from.
+    shaped: Option<(u32, i32)>,
     /// Since when Windows draws nothing for the driver.
     dark_since: Option<Instant>,
     /// How often the driver's pictures failed since the last one kept.
@@ -369,6 +424,7 @@ impl Screen {
             bytes: Vec::new(),
             watched: None,
             turn: 0,
+            told: None,
             shaped: None,
             dark_since: None,
             failures: 0,
@@ -385,6 +441,7 @@ impl Screen {
         let frames = Frames::open(index, &self.device).inspect_err(|why| self.refuse(why))?;
         self.begin(Source::Driver(Box::new(frames)), output);
         self.turn = output.turn();
+        self.told = None;
         self.shaped = None;
         self.dark_since = None;
         Ok(())
@@ -461,6 +518,7 @@ impl Screen {
             (picture.width, picture.height) = upright(picture.panel(), turn);
             picture.turn = turn;
         }
+        self.stand_pointer();
         true
     }
 
@@ -565,38 +623,66 @@ impl Screen {
         self.fresh = true;
         self.dark_since = None;
         self.failures = 0;
+        // Its place goes by the panel's size.
+        self.stand_pointer();
         Ok(true)
     }
 
     /// Take in what the driver says of the pointer; whether it shows.
     fn follow_shared_pointer(&mut self, frames: &mut Frames) -> bool {
-        let Some(told) = frames.pointer() else {
+        let Some(now) = frames.pointer() else {
             return false;
         };
-        let shown = self.pointer.shown;
-        self.pointer.shown = told.hardware && told.visible;
-        if let Some(corner) = told.place {
-            self.pointer.corner = corner;
-        }
-        if let Some(kind) = told.kind.filter(|_| self.shaped != Some(told.shape))
-            && let Some(bytes) = frames.shape(&told)
+        let before = self.told.take();
+        let mut told = Told {
+            shown: now.hardware && now.visible,
+            corner: now
+                .place
+                .or(before.as_ref().map(|told| told.corner))
+                .unwrap_or_default(),
+            shape: before.and_then(|told| told.shape),
+        };
+        let known = told.shape.as_ref().map(|(number, _)| *number);
+        if let Some(kind) = now.kind.filter(|_| known != Some(now.shape))
+            && let Some(bytes) = frames.shape(&now)
         {
             let info = DXGI_OUTDUPL_POINTER_SHAPE_INFO {
                 Type: kind as u32,
-                Width: told.width,
-                Height: told.height,
-                Pitch: told.pitch,
+                Width: now.width,
+                Height: now.height,
+                Pitch: now.pitch,
                 ..Default::default()
             };
-            self.shaped = Some(told.shape);
             // One that can't be read leaves the one before.
-            if let Some(pixels) = Pixels::read(&info, &bytes)
-                && let Ok(shape) = Shape::new(&self.device, &pixels)
-            {
-                self.pointer.shape = Some(shape);
+            if let Some(pixels) = Pixels::read(&info, &bytes) {
+                told.shape = Some((now.shape, pixels));
             }
         }
+        let shown = self.pointer.shown;
+        self.told = Some(told);
+        self.stand_pointer();
         shown || self.pointer.shown
+    }
+
+    /// The pointer as a viewer sees it, from what the driver told: upright,
+    /// where the display is turned.
+    fn stand_pointer(&mut self) {
+        let (Some(told), Some(picture)) = (&self.told, &self.picture) else {
+            return;
+        };
+        let turn = self.turn;
+        self.pointer.shown = told.shown;
+        let Some((number, pixels)) = &told.shape else {
+            return;
+        };
+        let size = (pixels.width, pixels.height);
+        self.pointer.corner = upright_corner(told.corner, size, picture.panel(), turn);
+        if self.shaped != Some((*number, turn))
+            && let Ok(shape) = Shape::new(&self.device, &pixels.upright(turn))
+        {
+            self.pointer.shape = Some(shape);
+            self.shaped = Some((*number, turn));
+        }
     }
 
     /// [`Screen::next`] by desktop duplication.
@@ -859,6 +945,45 @@ mod tests {
         );
         let masked = info(DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR.0, 2, 2, 12);
         assert_eq!(Pixels::read(&masked, &rows).unwrap().kind, Kind::Masked);
+    }
+
+    /// Measured on the driver's own displays: where Windows had the pointer,
+    /// upright, and where on the panel, 1280 x 720, the driver was told it is.
+    #[test]
+    fn a_pointer_stands_upright_as_its_display_is_turned() {
+        for (turn, upright, told) in [
+            (0, (1159, 300), (1159, 300)),
+            (1, (101, 201), (201, 587)),
+            (1, (660, 1000), (1000, 28)),
+            (1, (5, 6), (6, 683)),
+            (2, (100, 200), (1148, 488)),
+            (2, (1159, 300), (89, 388)),
+            (3, (101, 201), (1047, 101)),
+            (3, (660, 1000), (248, 660)),
+        ] {
+            let corner = upright_corner(told, (32, 32), (1280, 720), turn);
+            assert_eq!(corner, upright, "turned {turn}");
+        }
+        // Its pixels with it: three wide and two high as it stands, each of
+        // them a number, laid out as each panel has them.
+        let pixels = |width, height, numbers: [u8; 6]| Pixels {
+            kind: Kind::Colour,
+            width,
+            height,
+            bgra: numbers.iter().flat_map(|&number| [number; 4]).collect(),
+        };
+        let standing = pixels(3, 2, [1, 2, 3, 4, 5, 6]);
+        for (turn, on_the_panel) in [
+            (0, standing.clone()),
+            (1, pixels(2, 3, [3, 6, 2, 5, 1, 4])),
+            (2, pixels(3, 2, [6, 5, 4, 3, 2, 1])),
+            (3, pixels(2, 3, [4, 1, 5, 2, 6, 3])),
+        ] {
+            assert_eq!(on_the_panel.upright(turn), standing, "turned {turn}");
+        }
+        // One that isn't square: its far side counts.
+        assert_eq!(upright_corner((10, 20), (2, 3), (100, 50), 1), (27, 10));
+        assert_eq!(upright_corner((10, 20), (2, 3), (100, 50), 3), (20, 88));
     }
 
     #[test]
