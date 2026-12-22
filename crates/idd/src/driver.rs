@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use log::{info, warn};
 use parsec_idd_proto::CONTROL_INTERFACE;
 use parsec_idd_proto::control::{
-    IOCTL_LIST, IOCTL_PLUG, IOCTL_RELOAD, IOCTL_REPLUG, IOCTL_UNPLUG, IOCTL_VERSION, Plug, Refused,
-    Replug, Unplug, VERSION, Version,
+    IOCTL_LIST, IOCTL_PLUG, IOCTL_RELOAD, IOCTL_REPLUG, IOCTL_UNPLUG, IOCTL_VERSION, Plug, Plugged,
+    Refused, Replug, Unplug, VERSION, Version,
 };
 use parsec_idd_proto::modes::{Mode, ModeList};
 
@@ -635,6 +635,32 @@ fn reply(
     }
 }
 
+/// Answer a request that plugs a monitor. **Its answer's room comes first**:
+/// checked only after, a caller with too little is told the request failed,
+/// and has a monitor it knows nothing of.
+fn reply_plugged(
+    request: WDFREQUEST,
+    plug: impl FnOnce() -> Result<Plugged, NTSTATUS>,
+) -> (NTSTATUS, usize) {
+    let mut buffer: PVOID = core::ptr::null_mut();
+    // SAFETY: the request in hand; a live output, the length not asked for.
+    let status = unsafe {
+        wdf_request_retrieve_output_buffer(
+            request,
+            Plugged::LEN,
+            &raw mut buffer,
+            core::ptr::null_mut(),
+        )
+    };
+    if !nt_success(status) {
+        return (STATUS_BUFFER_TOO_SMALL, 0);
+    }
+    match plug() {
+        Ok(plugged) => reply(request, |out| plugged.encode(out)),
+        Err(status) => (status, 0),
+    }
+}
+
 fn control(
     request: WDFREQUEST,
     owner: Handle<crate::ffi::WDFFILEOBJECT__>,
@@ -656,10 +682,7 @@ fn control(
                 Ok(plug) => plug,
                 Err(status) => return (status, 0),
             };
-            match monitor::plug(owner, plug) {
-                Ok(plugged) => reply(request, |out| plugged.encode(out)),
-                Err(status) => (status, 0),
-            }
+            reply_plugged(request, || monitor::plug(owner, plug))
         }
         IOCTL_UNPLUG => {
             let unplug = match read(request, Unplug::decode) {
@@ -676,10 +699,9 @@ fn control(
                 Ok(replug) => replug,
                 Err(status) => return (status, 0),
             };
-            match monitor::replug(owner, usize::from(replug.slot), replug.mode, replug.name) {
-                Ok(plugged) => reply(request, |out| plugged.encode(out)),
-                Err(status) => (status, 0),
-            }
+            reply_plugged(request, || {
+                monitor::replug(owner, usize::from(replug.slot), replug.mode, replug.name)
+            })
         }
         IOCTL_RELOAD => (monitor::reload(), 0),
         IOCTL_LIST => {
