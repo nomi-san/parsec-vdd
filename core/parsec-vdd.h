@@ -266,11 +266,34 @@ typedef enum {
     VDD_IOCTL_SET_RENDER_ADAPTER = 0x0022a014, // CTL_CODE(FILE_DEVICE_UNKNOWN, 0x800 + 5, METHOD_BUFFERED, FILE_WRITE_ACCESS)
 } VddCtlCode;
 
-// Generic DeviceIoControl for all IoControl codes.
-static DWORD VddIoControl(HANDLE vdd, VddCtlCode code, const void *data, size_t size)
+// What came of a request to the driver.
+typedef enum {
+    VDD_OK = 0,                // Done
+    VDD_INVALID_HANDLE,        // The device handle is not open
+    VDD_DRIVER_GONE,           // The driver has ended, open the device again
+    VDD_NOT_SUPPORTED,         // The driver or Windows is too old for it
+    VDD_NO_FREE_INDEX,         // All 16 displays are in use, or the driver is still starting
+    VDD_INVALID_INDEX,         // No display can have that index
+    VDD_GPU_NOT_FOUND,         // No GPU has that LUID
+    VDD_BUSY,                  // Too many adds and removes are waiting, try again
+    VDD_TIMEOUT,               // The driver did not answer in time
+    VDD_FAILED                 // Anything else, GetLastError() tells
+} VddStatus;
+
+/**
+* Generic DeviceIoControl for all IoControl codes.
+*
+* @param vdd The device handle of VDD.
+* @param code The request.
+* @param data Its input, up to 32 bytes, or NULL.
+* @param size The size of the input.
+* @param result Receives the answer when it is VDD_OK, or NULL.
+* @return VddStatus
+*/
+static VddStatus VddIoControl(HANDLE vdd, VddCtlCode code, const void *data, size_t size, DWORD *result)
 {
     if (vdd == NULL || vdd == INVALID_HANDLE_VALUE)
-        return (DWORD)-1;
+        return VDD_INVALID_HANDLE;
 
     BYTE InBuffer[32];
     ZeroMemory(InBuffer, sizeof(InBuffer));
@@ -280,7 +303,7 @@ static DWORD VddIoControl(HANDLE vdd, VddCtlCode code, const void *data, size_t 
 
     DWORD OutBuffer = 0;
     DWORD NumberOfBytesTransferred;
-    BOOL Done;
+    DWORD Error = ERROR_SUCCESS;
 
     // The driver holds an add or a remove for 3 s after the one before, and
     // queues up to five.
@@ -291,39 +314,77 @@ static DWORD VddIoControl(HANDLE vdd, VddCtlCode code, const void *data, size_t 
 
     Overlapped.hEvent = CreateEventA(NULL, TRUE, FALSE, NULL);
     if (Overlapped.hEvent == NULL)
-        return (DWORD)-1;
+        return VDD_FAILED;
 
-    Done = DeviceIoControl(vdd, (DWORD)code, InBuffer, sizeof(InBuffer), &OutBuffer, sizeof(DWORD), NULL, &Overlapped);
+    if (!DeviceIoControl(vdd, (DWORD)code, InBuffer, sizeof(InBuffer), &OutBuffer, sizeof(DWORD), NULL, &Overlapped))
+        Error = GetLastError();
 
     // Refused at once, it has nothing to wait for.
-    if (Done || GetLastError() == ERROR_IO_PENDING)
+    if (Error == ERROR_IO_PENDING)
     {
-        Done = GetOverlappedResultEx(vdd, &Overlapped, &NumberOfBytesTransferred, Timeout, FALSE);
+        Error = GetOverlappedResultEx(vdd, &Overlapped, &NumberOfBytesTransferred, Timeout, FALSE)
+            ? ERROR_SUCCESS : GetLastError();
 
         // Not done in time: cancel it, and return only once the system is done
         // with the buffers above, which it would write to later otherwise.
-        if (!Done && !HasOverlappedIoCompleted(&Overlapped))
+        if (Error != ERROR_SUCCESS && !HasOverlappedIoCompleted(&Overlapped))
         {
             CancelIoEx(vdd, &Overlapped);
-            Done = GetOverlappedResult(vdd, &Overlapped, &NumberOfBytesTransferred, TRUE);
+            Error = GetOverlappedResult(vdd, &Overlapped, &NumberOfBytesTransferred, TRUE)
+                ? ERROR_SUCCESS : GetLastError();
+            if (Error == ERROR_OPERATION_ABORTED)
+                Error = WAIT_TIMEOUT;
         }
     }
 
     CloseHandle(Overlapped.hEvent);
 
-    return Done ? OutBuffer : (DWORD)-1;
+    if (Error == ERROR_SUCCESS && result != NULL)
+        *result = OutBuffer;
+
+    SetLastError(Error);
+
+    switch (Error)
+    {
+    case ERROR_SUCCESS:
+        return VDD_OK;
+    case ERROR_INVALID_HANDLE:
+        return VDD_INVALID_HANDLE;
+    case ERROR_DRIVER_PROCESS_TERMINATED:
+    case ERROR_DEVICE_REMOVED:
+    case ERROR_DEVICE_NOT_CONNECTED:
+        return VDD_DRIVER_GONE;
+    case ERROR_INVALID_FUNCTION:
+        return VDD_NOT_SUPPORTED;
+    case ERROR_NO_MORE_ITEMS:
+        return VDD_NO_FREE_INDEX;
+    case ERROR_INVALID_PARAMETER:
+        return code == VDD_IOCTL_REMOVE ? VDD_INVALID_INDEX : VDD_FAILED;
+    case ERROR_NOT_FOUND:
+        return VDD_GPU_NOT_FOUND;
+    case ERROR_GEN_FAILURE:
+        return VDD_BUSY;
+    case WAIT_TIMEOUT:
+        return VDD_TIMEOUT;
+    default:
+        return VDD_FAILED;
+    }
 }
 
 /**
 * Query VDD minor version.
 *
 * @param vdd The device handle of VDD.
-* @return The number of minor version.
+* @param minor Receives the number of minor version, -1 if it fails.
+* @return VddStatus
 */
-static int VddVersion(HANDLE vdd)
+static VddStatus VddVersion(HANDLE vdd, int *minor)
 {
-    int minor = VddIoControl(vdd, VDD_IOCTL_VERSION, NULL, 0);
-    return minor;
+    DWORD result = (DWORD)-1;
+    VddStatus status = VddIoControl(vdd, VDD_IOCTL_VERSION, NULL, 0, &result);
+    *minor = (int)result;
+
+    return status;
 }
 
 /**
@@ -332,24 +393,30 @@ static int VddVersion(HANDLE vdd)
 *   less than 100ms to keep all added virtual displays alive.
 *
 * @param vdd The device handle of VDD.
+* @return VddStatus
 */
-static void VddUpdate(HANDLE vdd)
+static VddStatus VddUpdate(HANDLE vdd)
 {
-    VddIoControl(vdd, VDD_IOCTL_UPDATE, NULL, 0);
+    return VddIoControl(vdd, VDD_IOCTL_UPDATE, NULL, 0, NULL);
 }
 
 /**
 * Add/plug a virtual display.
 *
 * @param vdd The device handle of VDD.
-* @return The index of the added display.
+* @param index Receives the index of the added display, -1 if it fails.
+* @return VddStatus
 */
-static int VddAddDisplay(HANDLE vdd)
+static VddStatus VddAddDisplay(HANDLE vdd, int *index)
 {
-    int idx = VddIoControl(vdd, VDD_IOCTL_ADD, NULL, 0);
-    VddUpdate(vdd);
+    DWORD result = (DWORD)-1;
+    VddStatus status = VddIoControl(vdd, VDD_IOCTL_ADD, NULL, 0, &result);
+    *index = (int)result;
 
-    return idx;
+    if (status == VDD_OK)
+        VddUpdate(vdd);
+
+    return status;
 }
 
 /**
@@ -357,14 +424,18 @@ static int VddAddDisplay(HANDLE vdd)
 *
 * @param vdd The device handle of VDD.
 * @param index The index of the display will be removed.
+* @return VddStatus, VDD_OK as well when there is no display at that index.
 */
-static void VddRemoveDisplay(HANDLE vdd, int index)
+static VddStatus VddRemoveDisplay(HANDLE vdd, int index)
 {
     // 16-bit BE index
     UINT16 indexData = ((index & 0xFF) << 8) | ((index >> 8) & 0xFF);
 
-    VddIoControl(vdd, VDD_IOCTL_REMOVE, &indexData, sizeof(indexData));
-    VddUpdate(vdd);
+    VddStatus status = VddIoControl(vdd, VDD_IOCTL_REMOVE, &indexData, sizeof(indexData), NULL);
+    if (status == VDD_OK)
+        VddUpdate(vdd);
+
+    return status;
 }
 
 /**
@@ -374,15 +445,15 @@ static void VddRemoveDisplay(HANDLE vdd, int index)
 *
 * @param vdd The device handle of VDD.
 * @param gpu The LUID of the GPU, e.g. DXGI_ADAPTER_DESC::AdapterLuid.
-* @return TRUE, or FALSE when no GPU has that LUID or the call fails.
+* @return VddStatus
 */
-static BOOL VddSetRenderAdapter(HANDLE vdd, LUID gpu)
+static VddStatus VddSetRenderAdapter(HANDLE vdd, LUID gpu)
 {
     // Byte 0 stays 0, the LUID takes bytes 1 to 8.
     BYTE input[1 + sizeof(LUID)] = { 0 };
     memcpy(input + 1, &gpu, sizeof(gpu));
 
-    return VddIoControl(vdd, VDD_IOCTL_SET_RENDER_ADAPTER, input, sizeof(input)) != (DWORD)-1;
+    return VddIoControl(vdd, VDD_IOCTL_SET_RENDER_ADAPTER, input, sizeof(input), NULL);
 }
 
 #ifdef __cplusplus

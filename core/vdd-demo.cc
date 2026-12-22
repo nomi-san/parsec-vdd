@@ -50,13 +50,14 @@ int main()
             // add display
             case 'a':
                 if (displays.size() < VDD_MAX_DISPLAYS) {
-                    int index = VddAddDisplay(vdd);
-                    if (index != -1) {
+                    int index;
+                    VddStatus added = VddAddDisplay(vdd, &index);
+                    if (added == VDD_OK) {
                         displays.push_back(index);
                         printf("Added a new virtual display, index: %d.\n", index);
                     }
                     else {
-                        printf("Add virtual display failed.");
+                        printf("Add virtual display failed, got status %d.\n", added);
                     }
                 }
                 else {
@@ -67,9 +68,14 @@ int main()
             case 'r':
                 if (displays.size() > 0) {
                     int index = displays.back();
-                    VddRemoveDisplay(vdd, index);
-                    displays.pop_back();
-                    printf("Removed the last virtual display, index: %d.\n", index);
+                    VddStatus removed = VddRemoveDisplay(vdd, index);
+                    if (removed == VDD_OK) {
+                        displays.pop_back();
+                        printf("Removed the last virtual display, index: %d.\n", index);
+                    }
+                    else {
+                        printf("Remove virtual display failed, got status %d.\n", removed);
+                    }
                 }
                 else {
                     printf("No added virtual displays.\n");
