@@ -347,7 +347,8 @@ pub(crate) fn adapter_ready(status: NTSTATUS) {
         warn!("adapter init failed, status={:#x}", status_word(status));
         return;
     }
-    let settings = read_settings();
+    // Without the file nothing says which monitors were kept: the defaults.
+    let settings = read_settings().unwrap_or_default();
     let adapter = {
         let mut state = lock();
         state.ready = true;
@@ -359,13 +360,20 @@ pub(crate) fn adapter_ready(status: NTSTATUS) {
     restore(&settings);
 }
 
-/// The file, read and logged.
-fn read_settings() -> Settings {
-    let (settings, skipped, found) = file::read();
-    if !found {
-        info!("no settings file, the defaults");
-        return settings;
-    }
+/// The file, read and logged: the defaults where there is none, and nothing
+/// where it's there but can't be read.
+fn read_settings() -> Option<Settings> {
+    let (settings, skipped) = match file::read() {
+        Ok(Some(read)) => read,
+        Ok(None) => {
+            info!("no settings file, the defaults");
+            return Some(Settings::default());
+        }
+        Err(error) => {
+            warn!("the settings file can't be read: {error}");
+            return None;
+        }
+    };
     info!(
         "settings read, gpu={} modes={} restore={} names={} edid={} skipped={skipped}",
         settings
@@ -380,7 +388,7 @@ fn read_settings() -> Settings {
             "own"
         },
     );
-    settings
+    Some(settings)
 }
 
 /// Name the GPU the system renders on: the first hardware GPU the file's
@@ -458,9 +466,12 @@ fn restore(settings: &Settings) {
 }
 
 /// Read the file again, at a controller's word: the GPU at once if it
-/// changed, the rest for what is plugged after.
+/// changed, the rest for what is plugged after. A file that can't be read
+/// changes nothing, and is answered as busy.
 pub(crate) fn reload() -> NTSTATUS {
-    let settings = read_settings();
+    let Some(settings) = read_settings() else {
+        return STATUS_DEVICE_BUSY;
+    };
     let (adapter, ready, gpu_changed) = {
         let mut state = lock();
         let changed = state.settings.gpu != settings.gpu;

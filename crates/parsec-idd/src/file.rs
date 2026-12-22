@@ -69,3 +69,81 @@ pub(crate) fn change(
     })?;
     Ok(settings)
 }
+
+/// The driver's own reader, the source it's built from, for the tests below: its
+/// crate links only with the driver kit, so it has none of its own.
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../idd/src/file.rs"]
+mod driver;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use parsec_idd_proto::modes::Mode;
+    use std::path::Path;
+
+    /// A folder of the test's own, removed when dropped.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let folder = std::env::temp_dir().join(format!("idd-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&folder);
+            std::fs::create_dir_all(&folder).expect("a folder");
+            Self(folder)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Hold `path` so that no other program can open it.
+    fn hold(path: &Path) -> std::fs::File {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(path)
+            .expect("the file to itself")
+    }
+
+    /// **The driver takes only a missing file for none.** One another program
+    /// has to itself for a moment is read once it's let go, and one it keeps is
+    /// an error: taken for none, no kept display came back when the driver
+    /// started, and a reload moved every display to the default GPU.
+    #[test]
+    fn the_driver_tells_a_file_it_cannot_read_from_none() {
+        let scratch = Scratch::new("held");
+        let path = scratch.0.join(FILE_NAME);
+        assert!(matches!(driver::read_at(&path), Ok(None)), "no file");
+
+        std::fs::write(&path, "gpu 10de\nmonitor 2 1920x1080@60\n").expect("written");
+        let kept = |read: std::io::Result<Option<(Settings, u32)>>| {
+            read.expect("read").expect("there").0.restore[2]
+        };
+        assert_eq!(
+            kept(driver::read_at(&path)),
+            Some(Mode::new(1920, 1080, 60))
+        );
+
+        let held = hold(&path);
+        let reader = std::thread::spawn({
+            let path = path.clone();
+            move || driver::read_at(&path)
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!reader.is_finished(), "answered while the file was held");
+        drop(held);
+        assert_eq!(
+            kept(reader.join().expect("no panic")),
+            Some(Mode::new(1920, 1080, 60)),
+            "let go after a moment"
+        );
+
+        let _held = hold(&path);
+        assert!(driver::read_at(&path).is_err(), "kept");
+    }
+}

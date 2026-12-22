@@ -316,7 +316,12 @@ impl Device {
     }
 
     pub(crate) fn reload(&self) -> Result<(), Error> {
-        self.ask(IOCTL_RELOAD, &[], &mut [])?;
+        self.ask(IOCTL_RELOAD, &[], &mut [])
+            .map_err(|error| match error {
+                // The driver couldn't read the file, and stays as it was.
+                Error::Io(ERROR_BUSY) => Error::File,
+                other => other,
+            })?;
         Ok(())
     }
 }
