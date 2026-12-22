@@ -1258,6 +1258,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "parsec-idd-header"
+version = "2.0.0-beta.1"
+dependencies = [
+ "cc",
+ "log",
+ "parsec-idd",
+ "parsec-idd-proto",
+ "windows",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "parsec-idd-proto"
 version = "2.0.0-beta.1"
 

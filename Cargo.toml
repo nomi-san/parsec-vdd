@@ -6,6 +6,7 @@ default-members = [
     "crates/app",
     "crates/core",
     "crates/egui-directx11",
+    "crates/idd-header",
     "crates/idd-proto",
     "crates/parsec-idd",
     "crates/parsec-vdd",
