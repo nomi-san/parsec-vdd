@@ -40,6 +40,7 @@ play! {
     the_pointer_comes_beside_the_pictures
     every_reader_wakes
     who_may_read_is_the_drivers_to_say
+    what_was_opened_is_not_forgotten
     the_drivers_end_is_told_to_every_reader
     a_driver_that_ends_as_it_writes_is_told
     a_slow_gpu_is_waited_for

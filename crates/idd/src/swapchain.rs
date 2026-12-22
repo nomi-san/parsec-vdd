@@ -337,7 +337,7 @@ impl Run {
     fn take_pictures(&self, device: &ID3D11Device, mut cursor: Option<&mut Cursor>) {
         let slot = self.source.slot;
         let hdr = crate::driver::hdr();
-        let mut sharing = Sharing::new(self.source, device);
+        let mut sharing = Sharing::new(self.source, device, monitor::readers);
         // The last picture, the driver's until it asks for the next: for a
         // program that asks for frames while the desktop is still.
         let mut held: Option<(IUnknown, Meta)> = None;
@@ -379,7 +379,11 @@ impl Run {
                     // None set up: Windows draws it into the pictures.
                     None => sharing.pointer(&Pointer::default(), &[]),
                 }
-                sharing.rest(held.as_ref());
+                if sharing.rest(held.as_ref()) {
+                    // Windows assigns another once this one is deleted.
+                    info!("swapchain given up, slot={slot}: fewer may read its frames now");
+                    return;
+                }
                 continue;
             }
             if hr == DXGI_ERROR_ACCESS_LOST {

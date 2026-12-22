@@ -1,10 +1,11 @@
 //! Direct frames: a display's pictures read straight from the driver, the
 //! buffers Windows drew them in, opened on a device of the reader's.
 //!
-//! **Who may is the driver's to say**, by the access lists of what it shares.
-//! The pictures show what desktop duplication keeps from an ordinary program:
-//! the lock screen, elevation prompts, another person's desktop. Refused, a
-//! program duplicates the display instead.
+//! **Who may is the driver's to say**, by the access lists of what it shares:
+//! administrators' programs, and any other once an administrator turned the
+//! switch for it ([`set_for_all`]). The pictures show what desktop duplication
+//! keeps from an ordinary program: the lock screen, elevation prompts, another
+//! person's desktop. Refused, a program duplicates the display instead.
 //!
 //! **The driver waits for no reader**: Windows draws in a picture's buffer
 //! again two pictures later. So a picture is used, and then asked about
@@ -18,6 +19,7 @@ use std::time::{Duration, Instant};
 use parsec_idd_proto::control::Channel;
 use parsec_idd_proto::frames::{self as page, Name, Object, SIZE, STEM, WORDS, event_at};
 pub use parsec_idd_proto::frames::{Picture, Pointer, ShapeKind, Snapshot};
+use parsec_idd_proto::{FRAMES_FOR_ALL, SWITCHES};
 use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL, E_INVALIDARG, HANDLE as Handle};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_FENCE_FLAG_NONE, D3D11_TEXTURE2D_DESC, ID3D11Device, ID3D11Device5, ID3D11DeviceContext4,
@@ -33,12 +35,16 @@ use windows_sys::Wdk::Graphics::Direct3D::{
     D3DKMT_OPENSYNCOBJECTNTHANDLEFROMNAME, D3DKMTOpenSyncObjectNtHandleFromName,
 };
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, GENERIC_READ, GetLastError, HANDLE,
+    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GENERIC_READ, GetLastError, HANDLE,
     STATUS_ACCESS_DENIED, UNICODE_STRING, WAIT_ABANDONED_0, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
 use windows_sys::Win32::System::Memory::{
     FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile,
+};
+use windows_sys::Win32::System::Registry::{
+    HKEY_LOCAL_MACHINE, REG_DWORD, RRF_RT_REG_DWORD, RegDeleteKeyValueW, RegGetValueW,
+    RegSetKeyValueW,
 };
 use windows_sys::Win32::System::Threading::{
     CreateEventW, OpenEventW, OpenMutexW, ReleaseMutex, WaitForMultipleObjects, WaitForSingleObject,
@@ -56,6 +62,59 @@ const GPU: Duration = Duration::from_secs(1);
 /// Where the driver's names are: the machine's. The tests make them in their
 /// own session.
 const BEFORE: &str = if cfg!(test) { "" } else { "Global\\" };
+
+/// Whether any program of a person signed in may read the displays' frames,
+/// and not administrators' alone.
+pub fn for_all() -> bool {
+    let (key, name) = (wide(SWITCHES), wide(FRAMES_FOR_ALL));
+    let (mut on, mut size) = (0u32, size_of::<u32>() as u32);
+    // SAFETY: names ended by a zero, and room for a number of the size said.
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&raw mut on).cast(),
+            &mut size,
+        )
+    };
+    read == ERROR_SUCCESS && on != 0
+}
+
+/// Let any program of a person signed in read the displays' frames, or
+/// administrators' alone again, which the driver sees within a second: it
+/// takes an administrator, and answers with Windows' error where it's none.
+pub fn set_for_all(on: bool) -> Result<(), u32> {
+    let (key, name) = (wide(SWITCHES), wide(FRAMES_FOR_ALL));
+    let value = 1u32;
+    // SAFETY: names ended by a zero, and a number of the size said.
+    let error = unsafe {
+        if on {
+            RegSetKeyValueW(
+                HKEY_LOCAL_MACHINE,
+                key.as_ptr(),
+                name.as_ptr(),
+                REG_DWORD,
+                (&raw const value).cast(),
+                size_of::<u32>() as u32,
+            )
+        } else {
+            RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), name.as_ptr())
+        }
+    };
+    match error {
+        ERROR_SUCCESS => Ok(()),
+        // Off already.
+        ERROR_FILE_NOT_FOUND if !on => Ok(()),
+        error => Err(error),
+    }
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
 
 /// Why a display's frames can't be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -626,6 +685,7 @@ mod tests {
         the_pointer_comes_beside_the_pictures
         every_reader_wakes
         who_may_read_is_the_drivers_to_say
+        what_was_opened_is_not_forgotten
         the_drivers_end_is_told_to_every_reader
         a_driver_that_ends_as_it_writes_is_told
         a_slow_gpu_is_waited_for

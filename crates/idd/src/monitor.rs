@@ -26,8 +26,9 @@ use parsec_idd_proto::edid::{Edid, Name};
 use parsec_idd_proto::frames::Monitor;
 use parsec_idd_proto::modes::{Mode, ModeList};
 use parsec_idd_proto::settings::{GpuChoice, Settings};
-use parsec_idd_proto::{DEVICE, MAX_MONITORS, PROVIDER, container_id};
+use parsec_idd_proto::{DEVICE, FRAMES_FOR_ALL, MAX_MONITORS, PROVIDER, SWITCHES, container_id};
 use vdd_core::gpu::{Gpu, Order, in_order};
+use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
 
 use crate::ffi::{
     DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EXTERNAL, GUID, IDARG_IN_ADAPTER_INIT,
@@ -899,6 +900,33 @@ pub(crate) fn list(asker: Handle<WDFFILEOBJECT__>) -> List {
     list
 }
 
+/// Where the switch is that opens the monitors' frames to any program.
+static SWITCH: [u16; SWITCHES.len() + 1] = wide(SWITCHES);
+static FOR_ALL: [u16; FRAMES_FOR_ALL.len() + 1] = wide(FRAMES_FOR_ALL);
+
+/// Who may read the monitors' frames now: administrators' programs alone, till
+/// an administrator turns the switch.
+pub(crate) fn readers() -> Readers {
+    let (mut on, mut size) = (0u32, size_of::<u32>() as u32);
+    // SAFETY: names ended by a zero, and room for a number of the size said.
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            SWITCH.as_ptr(),
+            FOR_ALL.as_ptr(),
+            RRF_RT_REG_DWORD,
+            core::ptr::null_mut(),
+            (&raw mut on).cast(),
+            &raw mut size,
+        )
+    };
+    if read == 0 && on != 0 {
+        Readers::Users
+    } else {
+        Readers::Administrators
+    }
+}
+
 /// Answer a request for the frames of the monitor at a target.
 pub(crate) fn frames(ask: AskFrames) -> Result<Channel, NTSTATUS> {
     let state = lock();
@@ -914,7 +942,7 @@ pub(crate) fn frames(ask: AskFrames) -> Result<Channel, NTSTATUS> {
         .ok_or(STATUS_INVALID_PARAMETER)?;
     // Under the lock, so what it's told of the monitor is not overtaken by
     // the monitor's end.
-    frames::ask(index, &slot.told(), Readers::Administrators).ok_or(STATUS_INSUFFICIENT_RESOURCES)
+    frames::ask(index, &slot.told(), readers()).ok_or(STATUS_INSUFFICIENT_RESOURCES)
 }
 
 /// The modes of the monitor whose description this is: the slot whose EDID

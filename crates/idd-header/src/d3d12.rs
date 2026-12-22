@@ -4,7 +4,7 @@
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::time::Duration;
 
-use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Foundation::{E_INVALIDARG, HANDLE};
 use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_QUEUE_DESC, D3D12_FENCE_FLAG_NONE,
@@ -19,9 +19,9 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SA
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory4};
 use windows::core::Interface;
 
-use super::driver::{self, Readers, Sharing};
+use super::driver::{self, Readers};
 use super::header::{Driver, Object, Said, Taken};
-use super::scenes::{GREEN, RED, Reader, Swapchain, monitor, source, warp};
+use super::scenes::{GREEN, RED, Reader, Swapchain, monitor, share, source, texture, warp};
 use super::{NoFrames, Waited};
 
 /// Direct3D 12 on the picture's GPU, what it reads and what that's put in.
@@ -153,10 +153,14 @@ impl Reads {
 
 #[test]
 fn a_reader_of_its_own_opens_the_pictures_itself() {
-    let (theirs, slot, number) = (warp(), 14, 16);
+    let (theirs, slot, number) = (warp(), 15, 17);
     let channel = driver::ask(slot, &monitor(number), Readers::Users).unwrap();
-    let mut sharing = Sharing::new(source(slot, number, &theirs), &theirs);
-    let mut frames = Driver::with_frames(&channel, 3).frames(3, None).unwrap();
+    let mut sharing = share(source(slot, number, &theirs), &theirs);
+    let driver = Driver::with_frames(&channel, 3);
+    // A display that isn't there has no frames.
+    assert_eq!(driver.frames(4, None).err(), Some(Said::NoDisplay));
+    assert_eq!(driver.frames(u32::MAX, None).err(), Some(Said::NoDisplay));
+    let mut frames = driver.frames(3, None).unwrap();
     let mut windows = Swapchain::new(&theirs, DXGI_FORMAT_B8G8R8A8_UNORM);
     let (mut reads, mut last) = (None, 0);
     for colour in [RED, GREEN, RED, GREEN] {
@@ -164,6 +168,9 @@ fn a_reader_of_its_own_opens_the_pictures_itself() {
         assert_eq!(frames.wait(Duration::ZERO), Waited::Published);
         let taken = frames.next().unwrap().unwrap();
         assert!(taken.texture.is_null(), "no device, no texture");
+        let into = texture(&theirs, DXGI_FORMAT_B8G8R8A8_UNORM, false);
+        let refused = NoFrames::Failed(E_INVALIDARG.into());
+        assert_eq!(frames.copy(&taken, &into), Err(refused), "nor a copy");
         let reads = reads.get_or_insert_with(|| Reads::on(&taken));
         let handle = |object, number| frames.handle(object, number).unwrap();
         let fence: ID3D12Fence = reads.open(handle(Object::Fence, taken.swapchain));
@@ -182,26 +189,4 @@ fn a_reader_of_its_own_opens_the_pictures_itself() {
     drop(sharing);
     assert!(!frames.shares(last) && !frames.shares(0));
     assert_eq!(frames.handle(Object::Buffer, last).err(), Some(Said::Gone));
-}
-
-/// What's for a device alone says so where none was given.
-#[test]
-fn without_a_device_nothing_is_copied() {
-    let (theirs, slot, number) = (warp(), 15, 17);
-    let channel = driver::ask(slot, &monitor(number), Readers::Users).unwrap();
-    let mut sharing = Sharing::new(source(slot, number, &theirs), &theirs);
-    let driver = Driver::with_frames(&channel, 3);
-    let mut frames = driver.frames(3, None).unwrap();
-    let mut windows = Swapchain::new(&theirs, DXGI_FORMAT_B8G8R8A8_UNORM);
-    windows.show(&mut sharing, RED);
-    let taken = frames.next().unwrap().unwrap();
-    let refused = NoFrames::Failed(windows::Win32::Foundation::E_INVALIDARG.into());
-    let into = super::scenes::texture(&theirs, DXGI_FORMAT_B8G8R8A8_UNORM, false);
-    assert_eq!(frames.copy(&taken, &into), Err(refused));
-    // And a display that isn't there has no frames.
-    assert_eq!(driver.frames(4, None).err(), Some(Said::NoDisplay));
-    assert_eq!(
-        driver.frames(-1_i32 as u32, None).err(),
-        Some(Said::NoDisplay)
-    );
 }

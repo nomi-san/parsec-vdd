@@ -14,10 +14,14 @@
 //! holds every program to: the driver hands out names alone. The account the
 //! driver runs as is not on it, as many of Windows' services run as that one.
 //!
+//! **A buffer once opened can't be taken back**: a program that has it sees
+//! all Windows draws there. So where those that were let in may read no more,
+//! the swapchain itself is given up, and Windows draws in another's buffers.
+//!
 //! A slot's section is made when its frames are first asked for and kept from
 //! then on, so a program reads on through a change of mode. Where others may
-//! read than when it was made, another takes its place, and the one before is
-//! told gone: **no object's list ever changes**.
+//! read than when it was made, it's told gone, and another is made for the next
+//! that asks: **no object's list ever changes**.
 //!
 //! Only Direct3D and plain Win32 are used here, nothing of the driver's
 //! frameworks: the controller's tests run this file against their reader.
@@ -60,9 +64,9 @@ use windows_sys::Win32::System::WindowsProgramming::PUBLIC_OBJECT_BASIC_INFORMAT
 
 /// How long a program that asked has to open what it was told of, in
 /// milliseconds, before having nothing open says that nobody reads.
-const OPENING: u64 = 5_000;
-/// How often it's looked whether anybody reads.
-const LOOK: Duration = Duration::from_secs(1);
+const OPENING: u64 = if cfg!(test) { 500 } else { 5_000 };
+/// How often it's looked whether anybody reads, and who may.
+const LOOK: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 1_000 });
 /// Where the names are: the machine's, for programs of any session. The tests
 /// may only make them in their own.
 const BEFORE: &str = if cfg!(test) { "" } else { "Global\\" };
@@ -81,7 +85,8 @@ static GENERATION: AtomicU64 = AtomicU64::new(0);
 pub(crate) enum Readers {
     /// The system account and administrators' programs, run as such.
     Administrators,
-    /// Any program of a person signed in here.
+    /// Any program of a person signed in here, but those in a sandbox, as a
+    /// browser's pages are.
     Users,
 }
 
@@ -105,7 +110,8 @@ impl Access {
         };
         let users = match readers {
             Readers::Administrators => String::new(),
-            Readers::Users => format!("(A;;{right};;;IU)"),
+            // The label keeps out what runs below the ordinary: no reading up.
+            Readers::Users => format!("(A;;{right};;;IU)S:(ML;;NRNWNX;;;ME)"),
         };
         // Owning an object, as every program of the driver's account does,
         // would else be enough to change its list.
@@ -405,11 +411,7 @@ pub(crate) fn counter() -> u64 {
 /// as [`say`].
 pub(crate) fn ask(slot: usize, monitor: &Monitor, readers: Readers) -> Option<Channel> {
     let mut kept = section(slot)?;
-    // Others may read now: whoever reads the one before asks anew, and is
-    // allowed or not.
-    if let Some(before) = kept.take_if(|section| section.readers != readers) {
-        page::publish_monitor(before.words(), &Monitor::default());
-    }
+    end(&mut kept, |section| section.readers != readers);
     let section = match &mut *kept {
         Some(section) => section,
         none => {
@@ -433,8 +435,16 @@ pub(crate) fn ask(slot: usize, monitor: &Monitor, readers: Readers) -> Option<Ch
     })
 }
 
+/// Have a slot's section be no more where `ends` says so: whoever reads it is
+/// told that it's gone, to ask anew and be allowed or not. Its lock is held by
+/// who calls this, as by whoever else says which monitor it has.
+fn end(kept: &mut Option<Arc<Section>>, ends: impl Fn(&Arc<Section>) -> bool) {
+    if let Some(section) = kept.take_if(|section| ends(section)) {
+        page::publish_monitor(section.words(), &Monitor::default());
+    }
+}
+
 /// Say which monitor `slot` has now, where its frames were ever asked for.
-/// Under the monitors' lock, so one at a time.
 pub(crate) fn say(slot: usize, monitor: &Monitor) {
     if let Some(section) = section(slot).as_deref().and_then(Option::as_ref) {
         page::publish_monitor(section.words(), monitor);
@@ -469,6 +479,11 @@ pub(crate) struct Sharing {
     source: Source,
     /// Where they can make a fence and signal it, from Windows 10 1703 on.
     device: Result<(ID3D11Device5, ID3D11DeviceContext4)>,
+    /// Who may read, as of the asking.
+    may: Box<dyn Fn() -> Readers>,
+    /// A buffer of this swapchain's was open to any program, which may have it
+    /// still, whatever it told the driver since.
+    exposed: bool,
     /// The slot's section that what's below is in, while somebody wants it.
     section: Option<Arc<Section>>,
     live: Option<Live>,
@@ -492,12 +507,18 @@ struct Live {
 }
 
 impl Sharing {
-    pub(crate) fn new(source: Source, device: &ID3D11Device) -> Self {
+    pub(crate) fn new(
+        source: Source,
+        device: &ID3D11Device,
+        may: impl Fn() -> Readers + 'static,
+    ) -> Self {
         // SAFETY: a live device, whose context this thread alone uses.
         let context = unsafe { device.GetImmediateContext() };
         Self {
             source,
             device: context.and_then(|context| Ok((device.cast()?, context.cast()?))),
+            may: Box::new(may),
+            exposed: false,
             section: None,
             live: None,
             said: None,
@@ -518,6 +539,14 @@ impl Sharing {
             self.section.clone_from(&now);
         }
         now
+    }
+
+    /// The slot's section is no more, where it's still `mine`.
+    fn end(&mut self, mine: &Arc<Section>) {
+        if let Some(mut kept) = section(self.source.slot) {
+            end(&mut kept, |section| Arc::ptr_eq(section, mine));
+        }
+        self.leave();
     }
 
     /// Have nothing of this swapchain's in the section any more.
@@ -554,6 +583,14 @@ impl Sharing {
     }
 
     fn share(&mut self, section: &Arc<Section>, surface: &IUnknown, meta: &Meta) -> Result<()> {
+        if self.live.is_none() {
+            if section.readers != (self.may)() {
+                // Asked for before the switch was turned.
+                self.end(section);
+                return Ok(());
+            }
+            self.exposed |= section.readers == Readers::Users;
+        }
         let (device, context) = self.device.as_ref().map_err(Clone::clone)?;
         let live = match &mut self.live {
             Some(live) => live,
@@ -629,23 +666,34 @@ impl Sharing {
     /// Between two pictures. A program that asks while the desktop is still
     /// is given the one Windows handed over last, `held`, as no other comes;
     /// and the sharing ends where nobody reads any more.
-    pub(crate) fn rest(&mut self, held: Option<&(IUnknown, Meta)>) {
+    ///
+    /// True where **the swapchain is to be given up**: programs that may read
+    /// no more can have its buffers.
+    #[must_use]
+    pub(crate) fn rest(&mut self, held: Option<&(IUnknown, Meta)>) -> bool {
+        let looks = self.looked.elapsed() >= LOOK;
+        if looks {
+            self.looked = Instant::now();
+            if self.exposed && (self.may)() == Readers::Administrators {
+                if let Some(mine) = self.section.clone() {
+                    self.end(&mine);
+                }
+                return true;
+            }
+        }
         let Some(section) = self.wanted() else {
-            return;
+            return false;
         };
         if self.live.is_none()
             && let Some((surface, meta)) = held
         {
             self.picture(surface, meta);
         }
-        if self.looked.elapsed() < LOOK {
-            return;
-        }
-        self.looked = Instant::now();
-        if section.read_by_nobody() {
+        if looks && section.read_by_nobody() {
             // Left at the next picture or rest.
             section.unwanted();
         }
+        false
     }
 }
 

@@ -61,6 +61,13 @@ pub const HARDWARE_ID: &str = r"Root\parsec-idd";
 pub const LOG: &str = "parsec-idd";
 /// The settings file's folder, under `%ProgramData%`.
 pub const FOLDER: &str = r"ParsecDisplay\idd";
+/// Where the switches are that an administrator alone may turn, under
+/// `HKEY_LOCAL_MACHINE`: the settings file is anyone's to write.
+pub const SWITCHES: &str = r"SOFTWARE\ParsecDisplay";
+/// The switch that lets any program of a person signed in read the monitors'
+/// pictures ([`frames`]): on with a number that isn't zero. Without it
+/// administrators' programs alone may.
+pub const FRAMES_FOR_ALL: &str = "DirectFramesForAll";
 /// The monitors' code in their hardware IDs: [`edid::MAKER`] and
 /// [`edid::PRODUCT`], as Windows writes them.
 pub const MONITOR_ID: &str = "PDD0001";

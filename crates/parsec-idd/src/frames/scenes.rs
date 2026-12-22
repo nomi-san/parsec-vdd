@@ -6,7 +6,8 @@
 //! as long as it runs.
 
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use parsec_idd_proto::control::Channel;
@@ -27,10 +28,19 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::core::{IUnknown, Interface, PCWSTR};
 use windows_sys::Win32::Foundation::{GENERIC_ALL, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
+use windows_sys::Win32::Security::{
+    CreateWellKnownSid, DuplicateTokenEx, SID_AND_ATTRIBUTES, SecurityImpersonation,
+    SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_DUPLICATE, TOKEN_IMPERSONATE,
+    TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenImpersonation, TokenIntegrityLevel, WinLowLabelSid,
+};
 use windows_sys::Win32::System::Memory::{
     CreateFileMappingW, FILE_MAP_WRITE, MapViewOfFile, PAGE_READWRITE,
 };
-use windows_sys::Win32::System::Threading::{CreateMutexW, SetEvent, WaitForSingleObject};
+use windows_sys::Win32::System::SystemServices::SE_GROUP_INTEGRITY;
+use windows_sys::Win32::System::Threading::{
+    CreateMutexW, GetCurrentProcess, OpenProcessToken, SetEvent, SetThreadToken,
+    WaitForSingleObject,
+};
 
 use super::driver::{self, Meta, Readers, Sharing, Source};
 use super::{NoFrames, Waited};
@@ -243,11 +253,16 @@ pub(super) fn source(slot: usize, number: u64, device: &ID3D11Device) -> Source 
     }
 }
 
+/// A swapchain's sharing on `device`, any program let in.
+pub(super) fn share(source: Source, device: &ID3D11Device) -> Sharing {
+    Sharing::new(source, device, || Readers::Users)
+}
+
 /// A monitor in `slot`, its frames asked for and read.
 fn begin<R: Reader>(slot: usize, number: u64) -> (ID3D11Device, Sharing, ID3D11Device, R) {
     let (theirs, ours) = (warp(), warp());
     let channel = driver::ask(slot, &monitor(number), Readers::Users).unwrap();
-    let sharing = Sharing::new(source(slot, number, &theirs), &theirs);
+    let sharing = share(source(slot, number, &theirs), &theirs);
     let frames = R::open(&channel, &ours).unwrap();
     (theirs, sharing, ours, frames)
 }
@@ -345,15 +360,15 @@ pub(super) fn a_picture_taken_too_late_is_told<R: Reader>() {
 
 pub(super) fn a_still_desktops_picture_is_given_to_who_asks_later<R: Reader>() {
     let (theirs, slot, number) = (warp(), 3, 4);
-    let mut sharing = Sharing::new(source(slot, number, &theirs), &theirs);
+    let mut sharing = share(source(slot, number, &theirs), &theirs);
     let mut windows = Swapchain::new(&theirs, DXGI_FORMAT_B8G8R8A8_UNORM);
     let held = windows.draw(GREEN);
     sharing.picture(&held.0, &held.1);
-    sharing.rest(Some(&held));
+    assert!(!sharing.rest(Some(&held)));
     let channel = driver::ask(slot, &monitor(number), Readers::Users).unwrap();
     let mut frames = R::open(&channel, &warp()).unwrap();
     assert!(frames.take().unwrap().is_none(), "nobody had asked");
-    sharing.rest(Some(&held));
+    assert!(!sharing.rest(Some(&held)));
     let taken = frames.take().unwrap().unwrap();
     let picture = R::picture(&taken);
     assert_eq!(picture.taken, held.1.taken, "timed when it came");
@@ -387,13 +402,13 @@ pub(super) fn the_end_of_a_swapchain_and_of_its_monitor_are_told<R: Reader>() {
     // Not as on a still desktop: the display may be off, its picture old.
     assert_eq!(frames.wait(Duration::from_millis(5)), Waited::Dark);
     // Another of the same monitor's goes on where it left off.
-    let mut sharing = Sharing::new(source(4, 5, &theirs), &theirs);
+    let mut sharing = share(source(4, 5, &theirs), &theirs);
     windows.show(&mut sharing, GREEN);
     assert!(frames.take().unwrap().is_some());
     drop(sharing);
     // The next monitor in its slot isn't the one asked for, nor its pictures,
     // even where they're there before the reader hears of it.
-    let mut sharing = Sharing::new(source(4, 6, &theirs), &theirs);
+    let mut sharing = share(source(4, 6, &theirs), &theirs);
     windows.show(&mut sharing, RED);
     assert!(frames.take().unwrap().is_none());
     driver::say(4, &monitor(6));
@@ -437,7 +452,7 @@ pub(super) fn pictures_that_cant_be_shared_are_told<R: Reader>() {
     // The next swapchain's may be.
     drop(sharing);
     assert!(frames.take().unwrap().is_none());
-    let mut sharing = Sharing::new(source(6, 8, &theirs), &theirs);
+    let mut sharing = share(source(6, 8, &theirs), &theirs);
     let mut windows = Swapchain::new(&theirs, DXGI_FORMAT_B8G8R8A8_UNORM);
     windows.show(&mut sharing, GREEN);
     assert!(frames.take().unwrap().is_some());
@@ -449,7 +464,7 @@ pub(super) fn a_device_on_another_gpu_is_told<R: Reader>() {
         render_luid: luid(&theirs) + 1,
         ..source(7, 9, &theirs)
     };
-    let mut sharing = Sharing::new(elsewhere, &theirs);
+    let mut sharing = share(elsewhere, &theirs);
     let mut windows = Swapchain::new(&theirs, DXGI_FORMAT_B8G8R8A8_UNORM);
     windows.show(&mut sharing, RED);
     assert_eq!(frames.take().err(), Some(NoFrames::OtherGpu));
@@ -555,12 +570,19 @@ fn is_admin() -> bool {
 }
 
 pub(super) fn who_may_read_is_the_drivers_to_say<R: Reader>() {
-    let (theirs, ours) = (warp(), warp());
-    let ask = |readers| driver::ask(10, &monitor(12), readers).unwrap();
-    let closed = R::open(&ask(Readers::Administrators), &ours).err();
+    let (theirs, ours, slot) = (warp(), warp(), 10);
+    let for_all = Arc::new(AtomicBool::new(false));
+    let ask = || driver::ask(slot, &monitor(12), who(&for_all)).unwrap();
+    let share = || {
+        let for_all = Arc::clone(&for_all);
+        Sharing::new(source(slot, 12, &theirs), &theirs, move || who(&for_all))
+    };
+    let closed = R::open(&ask(), &ours).err();
     assert_eq!(closed, (!is_admin()).then_some(NoFrames::Denied));
-    let mut frames = R::open(&ask(Readers::Users), &ours).unwrap();
-    let mut sharing = Sharing::new(source(10, 12, &theirs), &theirs);
+    // The administrator turns the switch.
+    for_all.store(true, Ordering::Relaxed);
+    let mut frames = R::open(&ask(), &ours).unwrap();
+    let mut sharing = share();
     let mut windows = Swapchain::new(&theirs, DXGI_FORMAT_B8G8R8A8_UNORM);
     windows.show(&mut sharing, RED);
     assert!(frames.take().unwrap().is_some());
@@ -573,26 +595,153 @@ pub(super) fn who_may_read_is_the_drivers_to_say<R: Reader>() {
         context.Signal(&frames.fence(), 1_000)
     };
     assert!(signalled.is_err());
-    // Closed to it: it's told the frames are gone, and is refused when it asks
-    // for them anew.
+    // Nor is a program in a sandbox let in.
+    assert_eq!(
+        in_a_sandbox(|| R::open(&ask(), &ours).err()),
+        Some(NoFrames::Denied)
+    );
     let pointer = Pointer {
         hardware: true,
         ..Default::default()
     };
     sharing.pointer(&pointer, &[]);
     assert!(frames.pointer().is_some());
-    let closed = R::open(&ask(Readers::Administrators), &ours).err();
-    assert_eq!(closed, (!is_admin()).then_some(NoFrames::Denied));
-    let held = windows.draw(RED);
-    sharing.picture(&held.0, &held.1);
+    let look = || std::thread::sleep(Duration::from_millis(15));
+    look();
+    assert!(!sharing.rest(None), "they still may");
+    // Turned back: it's told that the frames are gone, and is refused when it
+    // asks for them anew. It has the buffers Windows draws in, so those are
+    // given up with the swapchain.
+    for_all.store(false, Ordering::Relaxed);
+    look();
+    assert!(sharing.rest(None), "the swapchain is given up");
     assert_eq!(frames.wait(Duration::ZERO), Waited::Gone);
     assert_eq!(frames.take().err(), Some(NoFrames::Gone));
-    // Open again, all there is to know is told anew.
-    let mut frames = R::open(&ask(Readers::Users), &ours).unwrap();
+    let closed = R::open(&ask(), &ours).err();
+    assert_eq!(closed, (!is_admin()).then_some(NoFrames::Denied));
+    drop(sharing);
+    // Turned on again, all there is to know is told anew.
+    for_all.store(true, Ordering::Relaxed);
+    let mut sharing = share();
+    let mut frames = R::open(&ask(), &ours).unwrap();
     sharing.pointer(&pointer, &[]);
     assert!(frames.pointer().is_some_and(|pointer| pointer.hardware));
-    sharing.rest(Some(&held));
+    let held = windows.draw(RED);
+    assert!(!sharing.rest(Some(&held)));
     assert!(frames.take().unwrap().is_some());
+}
+
+/// The switch turned back while nothing was drawn yet, or by the time a
+/// program that read has let go of all it showed the driver.
+pub(super) fn what_was_opened_is_not_forgotten<R: Reader>() {
+    let (theirs, ours, slot) = (warp(), warp(), 14);
+    let for_all = Arc::new(AtomicBool::new(true));
+    let mut frames = {
+        let channel = driver::ask(slot, &monitor(16), Readers::Users).unwrap();
+        R::open(&channel, &ours).unwrap()
+    };
+    let share = || {
+        let for_all = Arc::clone(&for_all);
+        Sharing::new(source(slot, 16, &theirs), &theirs, move || who(&for_all))
+    };
+    let mut windows = Swapchain::new(&theirs, DXGI_FORMAT_B8G8R8A8_UNORM);
+    // Asked for, and turned back before the first picture: none is shown it.
+    for_all.store(false, Ordering::Relaxed);
+    let mut sharing = share();
+    windows.show(&mut sharing, RED);
+    assert_eq!(frames.take().err(), Some(NoFrames::Gone));
+    std::thread::sleep(Duration::from_millis(15));
+    assert!(!sharing.rest(None), "nobody has a buffer of this swapchain");
+    // Read, let go of, the sharing ended: the program can have kept a buffer.
+    for_all.store(true, Ordering::Relaxed);
+    let channel = driver::ask(slot, &monitor(16), Readers::Users).unwrap();
+    let mut frames = R::open(&channel, &ours).unwrap();
+    windows.show(&mut sharing, GREEN);
+    assert!(frames.take().unwrap().is_some());
+    drop(frames);
+    let until = Instant::now() + Duration::from_secs(3);
+    let mut late = R::open(&channel, &ours).unwrap();
+    while late.wait(Duration::from_millis(20)) != Waited::Dark {
+        drop(late);
+        assert!(
+            Instant::now() < until,
+            "nobody reads, and it's still shared"
+        );
+        assert!(!sharing.rest(None));
+        std::thread::sleep(Duration::from_millis(15));
+        late = R::open(&channel, &ours).unwrap();
+        // The count is of the last look: only what's published wakes it.
+        let _ = late.take();
+    }
+    drop(late);
+    for_all.store(false, Ordering::Relaxed);
+    std::thread::sleep(Duration::from_millis(15));
+    assert!(sharing.rest(None), "given up all the same");
+}
+
+/// Who may read, as the switch has it.
+fn who(for_all: &AtomicBool) -> Readers {
+    if for_all.load(Ordering::Relaxed) {
+        Readers::Users
+    } else {
+        Readers::Administrators
+    }
+}
+
+/// Run `what` as a program in a sandbox would, at the low integrity of a
+/// browser's pages.
+fn in_a_sandbox<T>(what: impl FnOnce() -> T) -> T {
+    // SAFETY: this thread's own token, a copy of the process's, put back after.
+    unsafe {
+        let (mut own, mut low) = (std::ptr::null_mut(), std::ptr::null_mut());
+        assert_ne!(
+            OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE, &mut own),
+            0
+        );
+        let own = OwnedHandle::from_raw_handle(own);
+        let access = TOKEN_IMPERSONATE | TOKEN_ADJUST_DEFAULT | TOKEN_QUERY;
+        assert_ne!(
+            DuplicateTokenEx(
+                own.as_raw_handle(),
+                access,
+                std::ptr::null(),
+                SecurityImpersonation,
+                TokenImpersonation,
+                &mut low,
+            ),
+            0
+        );
+        let low = OwnedHandle::from_raw_handle(low);
+        let (mut sid, mut size) = ([0u8; 16], 16);
+        assert_ne!(
+            CreateWellKnownSid(
+                WinLowLabelSid,
+                std::ptr::null_mut(),
+                sid.as_mut_ptr().cast(),
+                &mut size,
+            ),
+            0
+        );
+        let label = TOKEN_MANDATORY_LABEL {
+            Label: SID_AND_ATTRIBUTES {
+                Sid: sid.as_mut_ptr().cast(),
+                Attributes: SE_GROUP_INTEGRITY as u32,
+            },
+        };
+        assert_ne!(
+            SetTokenInformation(
+                low.as_raw_handle(),
+                TokenIntegrityLevel,
+                (&raw const label).cast(),
+                size_of_val(&label) as u32,
+            ),
+            0
+        );
+        assert_ne!(SetThreadToken(std::ptr::null(), low.as_raw_handle()), 0);
+        let done = what();
+        assert_ne!(SetThreadToken(std::ptr::null(), std::ptr::null_mut()), 0);
+        done
+    }
 }
 
 /// A mutex whose owner has ended, as the driver's when it does.
