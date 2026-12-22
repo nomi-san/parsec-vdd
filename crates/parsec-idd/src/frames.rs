@@ -439,8 +439,9 @@ impl Frames {
         whole
     }
 
-    /// Copy `taken` into `texture`, of its size and format, and wait for the
-    /// GPU: whether the copy is whole. Where it isn't, take the latest.
+    /// Copy `taken` into `texture`, of its size and format and with one mip,
+    /// slice and sample as it has, and wait for the GPU: whether the copy is
+    /// whole. Where it isn't, take the latest.
     pub fn copy(&mut self, taken: &Taken, texture: &ID3D11Texture2D) -> Result<bool, NoFrames> {
         // Direct3D copies nothing between two that differ, and doesn't say.
         if kind_of(texture) != kind_of(&taken.texture) {
@@ -499,11 +500,12 @@ impl Frames {
 }
 
 /// What two textures have to share for one to be copied into the other.
-fn kind_of(texture: &ID3D11Texture2D) -> (u32, u32, DXGI_FORMAT) {
+fn kind_of(texture: &ID3D11Texture2D) -> (u32, u32, DXGI_FORMAT, [u32; 3]) {
     let mut desc = D3D11_TEXTURE2D_DESC::default();
     // SAFETY: a live texture, and room for the answer.
     unsafe { texture.GetDesc(&mut desc) };
-    (desc.Width, desc.Height, desc.Format)
+    let shape = [desc.MipLevels, desc.ArraySize, desc.SampleDesc.Count];
+    (desc.Width, desc.Height, desc.Format, shape)
 }
 
 /// The driver's answer, opened.
@@ -788,6 +790,7 @@ mod tests {
         pictures_come_as_windows_drew_them
         hdr_comes_and_goes_from_one_picture_to_the_next
         a_picture_taken_too_late_is_told
+        a_texture_unlike_the_picture_is_refused
         a_still_desktops_picture_is_given_to_who_asks_later
         the_end_of_a_swapchain_and_of_its_monitor_are_told
         protected_content_is_told

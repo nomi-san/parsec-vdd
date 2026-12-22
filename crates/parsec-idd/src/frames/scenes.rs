@@ -363,6 +363,55 @@ pub(super) fn a_picture_taken_too_late_is_told<R: Reader>() {
     assert_eq!((g, r), (255, 0), "written over, as told");
 }
 
+/// Into a texture of another size or shape Direct3D copies nothing, in silence:
+/// the reader says it.
+pub(super) fn a_texture_unlike_the_picture_is_refused<R: Reader>() {
+    let _turn = LAST_SLOT.lock();
+    let (theirs, mut sharing, ours, mut frames) = begin::<R>(15, 17);
+    Swapchain::new(&theirs, DXGI_FORMAT_B8G8R8A8_UNORM).show(&mut sharing, RED);
+    let taken = frames.take().unwrap().unwrap();
+    let alike = texture(&ours, DXGI_FORMAT_B8G8R8A8_UNORM, false);
+    let mut desc = D3D11_TEXTURE2D_DESC::default();
+    // SAFETY: a live texture, and room for the answer.
+    unsafe { alike.GetDesc(&mut desc) };
+    let samples = DXGI_SAMPLE_DESC {
+        Count: 4,
+        Quality: 0,
+    };
+    for (what, desc) in [
+        ("wider", D3D11_TEXTURE2D_DESC { Width: 9, ..desc }),
+        ("higher", D3D11_TEXTURE2D_DESC { Height: 5, ..desc }),
+        (
+            "two mips",
+            D3D11_TEXTURE2D_DESC {
+                MipLevels: 2,
+                ..desc
+            },
+        ),
+        (
+            "an array",
+            D3D11_TEXTURE2D_DESC {
+                ArraySize: 2,
+                ..desc
+            },
+        ),
+        (
+            "four samples",
+            D3D11_TEXTURE2D_DESC {
+                SampleDesc: samples,
+                ..desc
+            },
+        ),
+    ] {
+        let mut into = None;
+        // SAFETY: a filled-in description.
+        unsafe { ours.CreateTexture2D(&desc, None, Some(&mut into)) }.unwrap();
+        let refused = NoFrames::Failed(E_INVALIDARG.into());
+        assert_eq!(frames.copy(&taken, &into.unwrap()), Err(refused), "{what}");
+    }
+    assert!(frames.copy(&taken, &alike).unwrap(), "the picture's own");
+}
+
 pub(super) fn a_still_desktops_picture_is_given_to_who_asks_later<R: Reader>() {
     let (theirs, slot, number) = (warp(), 3, 4);
     let mut sharing = share(source(slot, number, &theirs), &theirs);

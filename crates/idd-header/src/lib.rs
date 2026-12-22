@@ -33,6 +33,7 @@ play! {
     pictures_come_as_windows_drew_them
     hdr_comes_and_goes_from_one_picture_to_the_next
     a_picture_taken_too_late_is_told
+    a_texture_unlike_the_picture_is_refused
     a_still_desktops_picture_is_given_to_who_asks_later
     the_end_of_a_swapchain_and_of_its_monitor_are_told
     protected_content_is_told

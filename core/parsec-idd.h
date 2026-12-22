@@ -70,7 +70,9 @@ typedef enum pidd_result {
     PIDD_NO_DISPLAY,    // There is no display at that index.
     PIDD_NOT_YOURS,     // The display was added by another program, for itself.
     PIDD_FULL,          // Every index is taken, or the one asked for.
-    PIDD_BAD_ARGUMENT,  // Not a mode or a name a display may have.
+    PIDD_BAD_ARGUMENT,  // An argument won't do: a mode or a name no display may
+                        // have, a texture unlike the picture, too small a
+                        // buffer.
     PIDD_BUSY,          // The driver is starting, or the display is changing:
                         // try again in a moment.
     PIDD_NOT_SHOWN,     // Windows didn't show the display that way in time.
@@ -283,8 +285,10 @@ PIDD_API int pidd_frames_whole(pidd_frames *frames, const pidd_picture *picture)
 PIDD_API pidd_result pidd_frames_done(pidd_frames *frames,
                                       const pidd_picture *picture) PIDD_NOEXCEPT;
 // Copy the picture into a texture of yours, of its size and format, and wait:
-// PIDD_OK, or PIDD_LATE. PIDD_BAD_ARGUMENT for another size or format, into
-// which Direct3D copies nothing, in silence.
+// PIDD_OK, or PIDD_LATE. PIDD_BAD_ARGUMENT for another size or format, for an
+// array, and for more than one mip or sample: into those Direct3D copies
+// nothing, in silence. Into an array's slice, copy it yourself, then call
+// pidd_frames_done.
 PIDD_API pidd_result pidd_frames_copy(pidd_frames *frames, const pidd_picture *picture,
                                       ID3D11Texture2D *into) PIDD_NOEXCEPT;
 
@@ -509,7 +513,7 @@ PIDD_API const char *pidd_text(pidd_result result) PIDD_NOEXCEPT
         "no such display",
         "another program's display",
         "no room for another display",
-        "not a mode or a name a display may have",
+        "an argument that won't do",
         "busy, try again",
         "Windows didn't show the display that way",
         "the display is on another GPU",
@@ -2120,7 +2124,8 @@ PIDD_API pidd_result pidd_frames_copy(pidd_frames *frames, const pidd_picture *p
     }
     PIDD__CALL(into, GetDesc, &desc);
     if (desc.Width != picture->width || desc.Height != picture->height ||
-        desc.Format != picture->format) {
+        desc.Format != picture->format || desc.ArraySize != 1 || desc.MipLevels != 1 ||
+        desc.SampleDesc.Count != 1) {
         return PIDD_BAD_ARGUMENT;
     }
     PIDD__CALL(frames->context, CopyResource, (ID3D11Resource *)into,
