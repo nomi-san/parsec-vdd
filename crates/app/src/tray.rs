@@ -12,7 +12,8 @@
 //!
 //! An item that would do nothing now is greyed out: adding where Parsec VDD
 //! has no service to keep the display (the installed app offers to install it
-//! instead), and the two options nothing would act on ([`Standing`]).
+//! instead) or while the driver is being installed, and the two options nothing
+//! would act on ([`Standing`]).
 
 use std::cell::Cell;
 use tray_icon::menu::{
@@ -204,7 +205,10 @@ impl Tray {
         self.standing.set(standing);
         let settings = Settings::load();
         self.add.set_text(add_text(standing.adding));
-        self.add.set_enabled(standing.adding != Adding::NoService);
+        self.add.set_enabled(!matches!(
+            standing.adding,
+            Adding::NoService | Adding::Installing
+        ));
         self.startup.set_checked(prefs::run_on_startup());
         self.restore.set_checked(settings.restore);
         self.restore.set_enabled(standing.restores);
@@ -243,6 +247,7 @@ fn add_text(adding: Adding) -> String {
         Adding::Install => t("t_install_driver"),
         Adding::Update => t("t_update_driver"),
         Adding::Service => t("t_install_service"),
+        Adding::Installing => t("t_installing"),
     }
 }
 

@@ -49,6 +49,9 @@ pub enum Adding {
     /// Our own driver is older than the app, which can't speak to it: the
     /// app updates it, the same way it installs it.
     Update,
+    /// The app is installing what it needs, and Windows may be asking about it:
+    /// greyed out until that's done.
+    Installing,
 }
 
 impl Adding {
@@ -71,12 +74,22 @@ impl Adding {
             _ => Self::Ready,
         }
     }
+
+    /// The same on `kind` while the app is `installing` for a driver. Ours has
+    /// its device before Windows asks about its driver, and would look ready.
+    pub fn amid(self, installing: Option<DriverKind>, kind: DriverKind) -> Self {
+        if installing == Some(kind) {
+            Self::Installing
+        } else {
+            self
+        }
+    }
 }
 
-pub fn adding(kind: DriverKind) -> Adding {
+pub fn adding(kind: DriverKind, installing: Option<DriverKind>) -> Adding {
     let installed = installed(kind);
     let outdated = kind == DriverKind::Idd && installed && parsec_idd::outdated();
-    Adding::of(kind, installed, keeper::running(), outdated, servable())
+    Adding::of(kind, installed, keeper::running(), outdated, servable()).amid(installing, kind)
 }
 
 /// The app runs from where only administrators may change it, as the setup
@@ -111,7 +124,8 @@ pub struct Standing {
     pub falls_back: bool,
 }
 
-pub fn standing() -> Standing {
+/// `installing`: the driver the app is installing for, if it is.
+pub fn standing(installing: Option<DriverKind>) -> Standing {
     let ours = installed(DriverKind::Idd);
     let parsec = installed(DriverKind::Parsec);
     let kept = keeper::running();
@@ -122,7 +136,8 @@ pub fn standing() -> Standing {
     };
     let outdated = preferred == DriverKind::Idd && ours && parsec_idd::outdated();
     Standing {
-        adding: Adding::of(preferred, there, kept, outdated, servable()),
+        adding: Adding::of(preferred, there, kept, outdated, servable())
+            .amid(installing, preferred),
         restores: (parsec && kept) || ours,
         falls_back: (parsec && kept) || (preferred == DriverKind::Idd && ours),
     }
@@ -186,6 +201,20 @@ mod tests {
             Adding::of(Parsec, true, true, true, false),
             Adding::Ready,
             "ours alone is updated"
+        );
+    }
+
+    #[test]
+    fn waits_for_what_is_being_installed() {
+        // Ours has a device already, and Windows is still asking.
+        let ours = Adding::of(Idd, true, false, false, false);
+        assert_eq!(ours.amid(Some(Idd), Idd), Adding::Installing);
+        assert_eq!(ours.amid(None, Idd), Adding::Ready);
+        // The service, for Parsec VDD, holds up nothing of ours.
+        assert_eq!(ours.amid(Some(Parsec), Idd), Adding::Ready);
+        assert_eq!(
+            Adding::Service.amid(Some(Parsec), Parsec),
+            Adding::Installing
         );
     }
 }

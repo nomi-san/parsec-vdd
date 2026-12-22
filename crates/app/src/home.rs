@@ -131,6 +131,7 @@ pub fn show(
             Adding::NoService | Adding::Service => "t_parsec_needs_service",
             Adding::Install => "t_msg_please_install_driver",
             Adding::Update => "t_msg_driver_outdated",
+            Adding::Installing => "t_hint_installing",
         };
         let hint = text(ui, t(hint), 16.0, HINT);
         // v1's label: 183 from the top, plus its padding.
@@ -413,9 +414,15 @@ fn buttons(ui: &Ui, textures: &Textures, model: &Model, actions: &mut Vec<Action
     if custom.clicked() {
         actions.push(Action::Custom);
     }
-    // Greyed out where a display added would not last, and still hearing the
-    // right click: another driver may take one.
-    let ready = model.adding != Adding::NoService;
+    // Greyed out where a display added would not last, or while the driver is
+    // being installed, with the reason; and still hearing the right click:
+    // another driver may take one.
+    let why_not = match model.adding {
+        Adding::NoService => Some("t_parsec_needs_service"),
+        Adding::Installing => Some("t_hint_installing"),
+        _ => None,
+    };
+    let ready = why_not.is_none();
     let mut add = button_sensing(
         ui,
         place(655.0, 120.0),
@@ -427,18 +434,19 @@ fn buttons(ui: &Ui, textures: &Textures, model: &Model, actions: &mut Vec<Action
         Adding::Install => "t_install_driver",
         Adding::Update => "t_update_driver",
         Adding::Service => "t_install_service",
+        Adding::Installing => "t_installing",
         Adding::Ready | Adding::NoService => "t_add_display",
     };
     label(ui, add.rect, t(words), ready);
-    if !ready {
-        add = add.on_hover_text(t("t_parsec_needs_service"));
+    if let Some(why_not) = why_not {
+        add = add.on_hover_text(t(why_not));
     }
     if add.clicked() {
         match model.adding {
             Adding::Ready => actions.push(Action::Add),
             Adding::Install | Adding::Update => actions.push(Action::InstallDriver),
             Adding::Service => actions.push(Action::InstallService),
-            Adding::NoService => {}
+            Adding::NoService | Adding::Installing => {}
         }
     } else if add.secondary_clicked() && model.adders.len() > 1 {
         actions.push(Action::AddMenu);

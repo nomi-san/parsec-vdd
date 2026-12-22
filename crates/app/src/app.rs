@@ -151,8 +151,9 @@ struct App {
     /// A display's rename box, while it's open.
     renaming: Option<Rename>,
     checking: bool,
-    /// `vdd driver install` is running.
-    installing: bool,
+    /// The driver an install is running for: ours, or the service for Parsec
+    /// VDD.
+    installing: Option<DriverKind>,
     /// Puts the desktop right after the last add.
     extending: Option<JoinHandle<()>>,
 }
@@ -175,7 +176,7 @@ impl App {
             page: None,
             renaming: None,
             checking: false,
-            installing: false,
+            installing: None,
             extending: None,
         }
     }
@@ -192,7 +193,7 @@ impl App {
         match View::new(event_loop, self.proxy.clone()) {
             Ok(view) => {
                 self.view = Some(view);
-                self.model = model();
+                self.model = model(self.installing);
                 self.model_at = Instant::now() + MODEL_CHECK;
                 // Debug builds only: open the settings page, for screenshots.
                 #[cfg(debug_assertions)]
@@ -222,7 +223,7 @@ impl App {
         let Some(view) = &self.view else {
             return;
         };
-        let model = model();
+        let model = model(self.installing);
         if model != self.model {
             self.model = model;
             view.request_redraw();
@@ -237,12 +238,13 @@ impl App {
             }
             Item::Add => {
                 let preferred = drivers::preferred();
-                match drivers::adding(preferred) {
+                match drivers::adding(preferred, self.installing) {
                     Adding::Ready => self.add_display(preferred),
                     Adding::Install | Adding::Update => self.install_driver(),
                     Adding::Service => self.install_service(),
                     // Greyed out; asked all the same, it says why.
                     Adding::NoService => dialog::warn(self.owner(), &t("t_parsec_needs_service")),
+                    Adding::Installing => {}
                 }
             }
             Item::RemoveLast => self.remove_last_display(),
@@ -262,7 +264,7 @@ impl App {
             Item::Update => self.check_update(),
             Item::Exit => self.exit(event_loop),
         }
-        self.standing = drivers::standing();
+        self.standing = drivers::standing(self.installing);
         if let Some(tray) = &self.tray {
             tray.refresh(self.standing);
         }
@@ -272,7 +274,7 @@ impl App {
     /// Look at how the drivers stand; the tray's menu and the window follow a
     /// change.
     fn look_at_drivers(&mut self) {
-        let standing = drivers::standing();
+        let standing = drivers::standing(self.installing);
         if standing == self.standing {
             return;
         }
@@ -870,7 +872,7 @@ impl App {
     /// Install our own driver: `vdd driver install` as administrator, which
     /// answers later.
     fn install_driver(&mut self) {
-        if self.installing || !self.complete(&[elevate::VDD, elevate::DRIVER]) {
+        if self.installing.is_some() || !self.complete(&[elevate::VDD, elevate::DRIVER]) {
             return;
         }
         // Windows asks before a driver it doesn't know the publisher of: say
@@ -878,7 +880,8 @@ impl App {
         if !dialog::ask(self.owner(), &t("t_msg_driver_prompt_ahead"), false) {
             return;
         }
-        self.installing = true;
+        self.installing = Some(DriverKind::Idd);
+        self.look_at_drivers();
         info!("Installing parsec-idd: vdd driver install");
         let proxy = self.proxy.clone();
         let owner = self.owner().map_or(0, |hwnd| hwnd as usize);
@@ -890,7 +893,7 @@ impl App {
 
     /// `vdd driver install` ended: its exit code says how.
     fn driver_installed(&mut self, ended: Elevated) {
-        self.installing = false;
+        self.installing = None;
         let owner = self.owner();
         match ended {
             Elevated::Ran(0) => info!("Installed parsec-idd"),
@@ -916,10 +919,11 @@ impl App {
 
     /// Parsec VDD has no service: install it, as administrator.
     fn install_service(&mut self) {
-        if self.installing || !self.complete(&[elevate::VDD]) {
+        if self.installing.is_some() || !self.complete(&[elevate::VDD]) {
             return;
         }
-        self.installing = true;
+        self.installing = Some(DriverKind::Parsec);
+        self.look_at_drivers();
         info!("Installing the service: vdd service install");
         let proxy = self.proxy.clone();
         let owner = self.owner().map_or(0, |hwnd| hwnd as usize);
@@ -932,7 +936,7 @@ impl App {
 
     /// `vdd service install` ended: 0 when the service runs.
     fn service_installed(&mut self, ended: Elevated) {
-        self.installing = false;
+        self.installing = None;
         let owner = self.owner();
         match ended {
             Elevated::Ran(0) => info!("Installed the service"),
@@ -1082,7 +1086,7 @@ impl ApplicationHandler<UserEvent> for App {
             Ok(tray) => self.tray = Some(tray),
             Err(error) => warn!("No tray icon ({error})"),
         }
-        self.standing = drivers::standing();
+        self.standing = drivers::standing(self.installing);
         if let Some(tray) = &self.tray {
             tray.refresh(self.standing);
         }
@@ -1244,13 +1248,13 @@ fn driver_info() -> String {
 
 /// What the page shows: both drivers' displays by their number, the
 /// preferred driver's label, and what adding a display comes to.
-pub(crate) fn model() -> Model {
-    model_for(None)
+pub(crate) fn model(installing: Option<DriverKind>) -> Model {
+    model_for(None, installing)
 }
 
 /// The same with new displays going on `chosen`, whatever the settings say:
 /// for a picture of a state this machine isn't in.
-pub(crate) fn model_for(chosen: Option<DriverKind>) -> Model {
+pub(crate) fn model_for(chosen: Option<DriverKind>, installing: Option<DriverKind>) -> Model {
     let kept = keeper::running();
     let preferred = chosen.unwrap_or_else(drivers::preferred);
     let mut model = Model::default();
@@ -1261,9 +1265,10 @@ pub(crate) fn model_for(chosen: Option<DriverKind>) -> Model {
         let displays = driver.displays();
         // Ours older than the app, which then can't list its displays.
         let outdated = matches!(displays, Err(vdd_core::Error::Outdated));
-        let adding = Adding::of(kind, installed, kept, outdated, drivers::servable());
+        let adding =
+            Adding::of(kind, installed, kept, outdated, drivers::servable()).amid(installing, kind);
         // Each installed driver, and ours to install where it's missing.
-        if installed || adding == Adding::Install {
+        if installed || matches!(adding, Adding::Install | Adding::Installing) {
             model.adders.push((kind, adding));
         }
         if let Ok(displays) = displays {

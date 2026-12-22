@@ -355,6 +355,11 @@ pub fn adders(drivers: &[(DriverKind, Adding)]) -> Result<Menu, String> {
                 format!("{} ({})", t("t_update_driver"), driver.name()),
                 true,
             ),
+            Adding::Installing => (
+                "install".to_string(),
+                format!("{} ({})", t("t_installing"), driver.name()),
+                false,
+            ),
         };
         menu.append(&MenuItem::with_id(id, words, enabled, None))
             .map_err(|error| error.to_string())?;
@@ -620,15 +625,25 @@ mod tests {
         ];
         let menu = adders(&both).unwrap();
         assert_eq!(menu.items().len(), 2);
-        let enabled: Vec<bool> = menu
-            .items()
-            .iter()
-            .filter_map(|item| item.as_menuitem().map(MenuItem::is_enabled))
-            .collect();
+        let enabled = |menu: &Menu| -> Vec<bool> {
+            menu.items()
+                .iter()
+                .filter_map(|item| item.as_menuitem().map(MenuItem::is_enabled))
+                .collect()
+        };
         assert_eq!(
-            enabled,
+            enabled(&menu),
             [true, false],
             "install on, a display that won't last off"
+        );
+        let both = [
+            (DriverKind::Idd, Adding::Installing),
+            (DriverKind::Parsec, Adding::Ready),
+        ];
+        assert_eq!(
+            enabled(&adders(&both).unwrap()),
+            [false, true],
+            "only the one being installed waits"
         );
     }
 

@@ -69,3 +69,5 @@ t_msg_service_install_failed = Could not install the service: {0}
 t_msg_service_install_declined = Could not install the service, access denied!
 t_msg_driver_prompt_ahead = Windows will now ask whether to install the Open Parsec Display driver from "SignPath Foundation", which signs it. Untick "Always trust" there, then choose Install. Left ticked, Windows would install any driver SignPath Foundation signs without asking.\n\nGo on?
 t_msg_copy_incomplete = This copy of ParsecDisplay is incomplete: there is no "{0}" beside it. If you opened it inside the zip file, extract the whole zip first, then start ParsecDisplay from the extracted folder.
+t_installing = Installing...
+t_hint_installing = Installing... Windows may be asking about it behind this window.

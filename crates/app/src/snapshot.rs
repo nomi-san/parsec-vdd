@@ -2,10 +2,11 @@
 //! all, to check its look without touching the desktop:
 //!
 //! `ParsecDisplay --snapshot FILE [--page parsec|idd] [--lang CODE] [--scale S]
-//! [--driver parsec|idd] [--rename TEXT] [--tiles]`
+//! [--driver parsec|idd] [--installing] [--rename TEXT] [--tiles]`
 //!
 //! `--driver` draws it as with new displays going on that driver, whatever the
-//! settings say: the add button greyed out, or offering to install. `--rename`
+//! settings say: the add button greyed out, or offering to install, and with
+//! `--installing` as while the app installs what that driver needs. `--rename`
 //! draws the rename box over it, for display 2, with TEXT typed. `--tiles`
 //! draws sample displays in place of the real ones (`sample_tiles`).
 
@@ -42,6 +43,7 @@ fn snapshot(args: &[String]) -> Result<String, String> {
     let mut scale = 1.0f32;
     let mut renaming = None;
     let mut tiles = false;
+    let mut installing = false;
     let mut words = args.iter();
     while let Some(word) = words.next() {
         let mut value = || {
@@ -53,6 +55,7 @@ fn snapshot(args: &[String]) -> Result<String, String> {
         match word.as_str() {
             "--page" => tab = Some(DriverKind::parse(&value()?).ok_or("Unknown page")?),
             "--tiles" => tiles = true,
+            "--installing" => installing = true,
             "--lang" => lang = Some(value()?),
             "--driver" => chosen = Some(DriverKind::parse(&value()?).ok_or("Unknown driver")?),
             "--scale" => scale = value()?.parse().map_err(|_| "Bad scale")?,
@@ -81,7 +84,8 @@ fn snapshot(args: &[String]) -> Result<String, String> {
     let ctx = egui::Context::default();
     ctx.set_fonts(crate::view::system_fonts());
     let textures = Textures::load(&ctx);
-    let mut model = crate::app::model_for(chosen);
+    let installing = installing.then(|| chosen.unwrap_or_else(drivers::preferred));
+    let mut model = crate::app::model_for(chosen, installing);
     if tiles {
         model.displays = sample_tiles();
     }
