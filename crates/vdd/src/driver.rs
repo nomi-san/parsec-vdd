@@ -126,7 +126,15 @@ pub fn main(driver: Option<DriverKind>, args: &[String]) -> Result<i32, String> 
             install_parsec(&installer, if_newer)
         }),
         Some("remove") => {
-            as_administrator().and_then(|()| remove(if parsec { &PARSEC } else { &OURS }))
+            as_administrator().and_then(|()| {
+                let done = remove(if parsec { &PARSEC } else { &OURS })?;
+                if !parsec {
+                    // Installed again, it starts as it did at first: its
+                    // displays' frames are for administrators' programs alone.
+                    let _ = parsec_idd::frames::set_for_all(false);
+                }
+                Ok(done)
+            })
         }
         _ => {
             println!("{USAGE}");

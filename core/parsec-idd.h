@@ -56,8 +56,9 @@ typedef enum pidd_result {
     PIDD_OTHER_VERSION, // The driver is too old for this, or newer than this
                         // header knows.
     PIDD_DENIED,        // This program may not. For frames: duplicate instead.
-    PIDD_GONE,          // The display is gone, or the driver was updated,
-                        // restarted or ended. Close it and open it again.
+    PIDD_GONE,          // The display is gone, the driver was updated,
+                        // restarted or ended, or for frames, who may read them
+                        // was changed. Close it and open it again.
     PIDD_NO_DISPLAY,    // There is no display at that index.
     PIDD_NOT_YOURS,     // The display was added by another program, for itself.
     PIDD_FULL,          // Every index is taken, or the one asked for.
@@ -173,8 +174,9 @@ PIDD_API pidd_result pidd_remove(pidd_driver *driver, int index);
 // it, ask whether it was still whole. pidd_frames_copy does both.
 //
 // They show all that's on the display, the lock screen and elevation prompts
-// too, so not every program may read them: PIDD_DENIED from pidd_frames_open
-// says to use desktop duplication.
+// too, so at first administrators' programs alone may read them, and any other
+// once an administrator allows it: `vdd frames all`, or ParsecDisplay's
+// settings. PIDD_DENIED from pidd_frames_open says to use desktop duplication.
 
 // A display's frames, for one thread at a time: the one your device's
 // immediate context is used on.

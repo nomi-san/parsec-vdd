@@ -6,8 +6,8 @@
 //
 //     idd-demo [width height hz]
 //
-// Reading takes an administrator's rights, unless the PC's administrator has
-// opened direct frames to every program.
+// Reading takes an administrator's rights, or an administrator's leave for
+// every program: `vdd frames all`.
 
 #define PARSEC_IDD_IMPLEMENTATION
 #include "parsec-idd.h"
@@ -141,7 +141,7 @@ static void read_frames(pidd_driver *driver, const pidd_display *display)
     } else {
         printf("  stopped: %s.\n", pidd_text(result));
         if (result == PIDD_DENIED) {
-            printf("  Run this as administrator, or use desktop duplication.\n");
+            printf("  Run this as administrator, or have one run `vdd frames all`.\n");
         }
     }
     pidd_frames_close(frames);

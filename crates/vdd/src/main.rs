@@ -25,11 +25,13 @@ mod cli {
 mod cli {
     use std::time::Duration;
 
+    use parsec_idd::frames as direct;
     use vdd_core::gpu::{self, vendor};
     use vdd_core::parsec::{self as parsec, CustomMode};
     use vdd_core::{
         DeviceState, Driver, DriverKind, Error, GpuTarget, ModeChange, keeper, settings, topology,
     };
+    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
 
     const HELP: &str = "\
 vdd [--driver parsec|idd] command [args...]
@@ -62,6 +64,11 @@ vdd [--driver parsec|idd] command [args...]
             X        - Render the virtual displays on GPU X (number from the list)
             nvidia   - Render them on the first NVIDIA GPU, likewise amd and intel
             auto     - parsec-idd only: let the driver pick; igpu for the power-saving one
+    frames           - Show who may read the pictures of parsec-idd's displays straight
+                        from the driver, as streaming hosts do
+            all      - Let any program of a person signed in (as administrator): it then
+                        sees the lock screen and Windows' permission prompts too
+            admin    - Only programs run as administrator, as at first (as administrator)
     -v|version       - Query driver version and status
     -h|help          - Show this help
     service install  - Install and start the service that keeps Parsec VDD's displays
@@ -92,6 +99,7 @@ vdd [--driver parsec|idd] command [args...]
                 Some("hdr") => hdr(driver, &args),
                 Some("-c" | "custom") => custom(driver, &args),
                 Some("-g" | "gpu") => set_gpu(driver, &args),
+                Some("frames") => frames(&args),
                 Some("-v" | "version") => version(driver),
                 Some("service") => crate::service::main(&args[1..]),
                 Some("driver") => crate::driver::main(driver, &args[1..]),
@@ -261,6 +269,46 @@ vdd [--driver parsec|idd] command [args...]
             ));
         }
         println!("Display index {index} has HDR {word}.");
+        Ok(0)
+    }
+
+    /// Who may read our own driver's displays straight from it: shown, or
+    /// changed, which Windows leaves to an administrator.
+    fn frames(args: &[String]) -> Result<i32, String> {
+        let for_all = match args.get(1).map(String::as_str) {
+            None => {
+                println!(
+                    "{}",
+                    if direct::for_all() {
+                        "Any program may read parsec-idd's displays straight from the driver."
+                    } else {
+                        "Only programs run as administrator may read parsec-idd's displays \
+                         straight from the driver."
+                    }
+                );
+                return Ok(0);
+            }
+            Some("all") => true,
+            Some("admin") => false,
+            Some(other) => return Err(format!("Invalid setting '{other}': use all or admin.")),
+        };
+        direct::set_for_all(for_all).map_err(|code| match code {
+            ERROR_ACCESS_DENIED => "Run this as administrator.".to_string(),
+            code => format!(
+                "Can't save it ({}).",
+                std::io::Error::from_raw_os_error(code as i32)
+            ),
+        })?;
+        println!(
+            "{}",
+            if for_all {
+                "Any program may now read parsec-idd's displays straight from the driver, the \
+                 lock screen and Windows' permission prompts with them."
+            } else {
+                "Only programs run as administrator may now read parsec-idd's displays straight \
+                 from the driver."
+            }
+        );
         Ok(0)
     }
 
