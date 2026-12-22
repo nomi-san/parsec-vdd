@@ -102,7 +102,7 @@ static void read_frames(pidd_driver *driver, const pidd_display *display)
             age = 0;
             told = GetTickCount64();
         }
-        result = pidd_frames_wait(frames, 100);
+        result = pidd_frames_wait(frames, PIDD_PICTURE | PIDD_POINTER, 100);
         if (result == PIDD_NOTHING || result == PIDD_DARK) {
             // A still desktop, or one that isn't drawn now.
             result = PIDD_OK;

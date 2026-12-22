@@ -38,6 +38,7 @@ play! {
     pictures_that_cant_be_shared_are_told
     a_device_on_another_gpu_is_told
     the_pointer_comes_beside_the_pictures
+    what_is_not_taken_is_told_once
     every_reader_wakes
     who_may_read_is_the_drivers_to_say
     what_was_opened_is_not_forgotten

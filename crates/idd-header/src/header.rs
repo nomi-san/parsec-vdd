@@ -54,6 +54,10 @@ pub enum Said {
 pub const KEEP: u32 = 1;
 pub const AT_INDEX: u32 = 2;
 
+/// `PIDD_PICTURE` and `PIDD_POINTER`.
+pub const PICTURE: u32 = 1;
+pub const POINTER: u32 = 2;
+
 /// `pidd_plan`.
 #[derive(Debug)]
 #[repr(C)]
@@ -184,7 +188,7 @@ unsafe extern "C" {
         frames: *mut *mut c_void,
     ) -> Said;
     fn pidd_frames_close(frames: *mut c_void);
-    fn pidd_frames_wait(frames: *mut c_void, milliseconds: u32) -> Said;
+    fn pidd_frames_wait(frames: *mut c_void, what: u32, milliseconds: u32) -> Said;
     fn pidd_frames_take(frames: *mut c_void, picture: *mut Taken) -> Said;
     fn pidd_frames_whole(frames: *mut c_void, picture: *const Taken) -> c_int;
     fn pidd_frames_copy(frames: *mut c_void, picture: *const Taken, into: *mut c_void) -> Said;
@@ -434,6 +438,11 @@ fn no_frames(said: Said) -> NoFrames {
 }
 
 impl Frames {
+    pub fn wait_for(&mut self, what: u32, timeout: Duration) -> Said {
+        // SAFETY: a live reader.
+        unsafe { pidd_frames_wait(self.0, what, timeout.as_millis() as u32) }
+    }
+
     pub fn next(&mut self) -> Result<Option<Taken>, Said> {
         let mut picture = Taken::default();
         // SAFETY: a live reader, and room for the answer.
@@ -472,9 +481,8 @@ impl Reader for Frames {
             .map_err(no_frames)
     }
 
-    fn wait(&self, timeout: Duration) -> Waited {
-        // SAFETY: a live reader.
-        match unsafe { pidd_frames_wait(self.0, timeout.as_millis() as u32) } {
+    fn wait(&mut self, timeout: Duration) -> Waited {
+        match self.wait_for(PICTURE | POINTER, timeout) {
             Said::Ok => Waited::Published,
             Said::Nothing => Waited::Nothing,
             Said::Dark => Waited::Dark,

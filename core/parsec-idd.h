@@ -240,10 +240,14 @@ PIDD_API pidd_result pidd_frames_open(pidd_driver *driver, int index, ID3D11Devi
                                       pidd_frames **frames);
 PIDD_API void pidd_frames_close(pidd_frames *frames);
 
-// Wait for a picture or a change of the pointer that you haven't taken yet:
-// PIDD_OK, or after `milliseconds` PIDD_NOTHING, as a still desktop has none,
-// or PIDD_DARK. For long, that says the last picture is no longer what's shown.
-PIDD_API pidd_result pidd_frames_wait(pidd_frames *frames, DWORD milliseconds);
+// What to wait for: a picture, a change of the pointer, or either.
+#define PIDD_PICTURE 1
+#define PIDD_POINTER 2
+// Wait for `what` till there's one you weren't told of: PIDD_OK, which says so
+// once, so take it then. After `milliseconds` PIDD_NOTHING, as a still desktop
+// has none, or PIDD_DARK. For long, that says the last picture is no longer
+// what's shown.
+PIDD_API pidd_result pidd_frames_wait(pidd_frames *frames, unsigned what, DWORD milliseconds);
 
 // The display's latest picture. PIDD_NOTHING where you took it already, or
 // there's none yet.
@@ -1296,8 +1300,9 @@ struct pidd_frames {
     // for an odd one. Open, they tell the driver that somebody reads.
     HANDLE pictures[2], pointer[2];
     pidd__words section;
-    // How often each part was published when it was last read.
-    unsigned long long picture_count, pointer_count;
+    // How often each part was published when its reader was last told of it,
+    // and the pointer's when it was last read.
+    unsigned long long picture_told, pointer_told, pointer_count;
     // The picture taken last; no swapchain has the number 0.
     unsigned long long last_swapchain;
     unsigned last_frame;
@@ -1576,26 +1581,33 @@ static int pidd__is_drawn(const pidd_frames *frames)
            (PIDD__HIGH(words[PIDD__P_FRAME]) & PIDD__REFUSED);
 }
 
-PIDD_API pidd_result pidd_frames_wait(pidd_frames *frames, DWORD milliseconds)
+PIDD_API pidd_result pidd_frames_wait(pidd_frames *frames, unsigned what, DWORD milliseconds)
 {
     double until = pidd__now() + (double)milliseconds;
+    if (!what || what > (PIDD_PICTURE | PIDD_POINTER)) {
+        return PIDD_BAD_ARGUMENT;
+    }
     for (;;) {
         unsigned long long picture, pointer;
         double left;
         HANDLE handles[3];
-        DWORD woke;
+        DWORD woke, count = 0;
         if (!pidd__still_there(frames)) {
             return PIDD_GONE;
         }
         // What can't be read is no news: the driver may have ended as it
         // wrote, which the wait below is told of.
-        if (!pidd__read(frames->section + PIDD__W_PICTURE, &picture, 1)) {
-            picture = frames->picture_count;
+        if (!(what & PIDD_PICTURE) ||
+            !pidd__read(frames->section + PIDD__W_PICTURE, &picture, 1)) {
+            picture = frames->picture_told;
         }
-        if (!pidd__read(frames->section + PIDD__W_POINTER, &pointer, 1)) {
-            pointer = frames->pointer_count;
+        if (!(what & PIDD_POINTER) ||
+            !pidd__read(frames->section + PIDD__W_POINTER, &pointer, 1)) {
+            pointer = frames->pointer_told;
         }
-        if (picture != frames->picture_count || pointer != frames->pointer_count) {
+        if (picture != frames->picture_told || pointer != frames->pointer_told) {
+            frames->picture_told = picture;
+            frames->pointer_told = pointer;
             return PIDD_OK;
         }
         left = milliseconds == INFINITE ? PIDD__SLICE : until - pidd__now();
@@ -1605,12 +1617,16 @@ PIDD_API pidd_result pidd_frames_wait(pidd_frames *frames, DWORD milliseconds)
         // The event of the next publish, set by it and reset by the one after.
         // A look every so often finds what two publishes hid from a wait about
         // to begin.
-        handles[0] = frames->pictures[(picture + 1) & 1];
-        handles[1] = frames->pointer[(pointer + 1) & 1];
-        handles[2] = frames->driver;
-        woke = WaitForMultipleObjects(3, handles, FALSE,
+        handles[count++] = frames->driver;
+        if (what & PIDD_PICTURE) {
+            handles[count++] = frames->pictures[(picture + 1) & 1];
+        }
+        if (what & PIDD_POINTER) {
+            handles[count++] = frames->pointer[(pointer + 1) & 1];
+        }
+        woke = WaitForMultipleObjects(count, handles, FALSE,
                                       left > PIDD__SLICE ? PIDD__SLICE : (DWORD)left + 1);
-        if (woke == WAIT_OBJECT_0 + 2 || woke == WAIT_ABANDONED_0 + 2) {
+        if (woke == WAIT_OBJECT_0 || woke == WAIT_ABANDONED_0) {
             // Ours now, the driver having ended: passed on to other readers.
             ReleaseMutex(frames->driver);
             return PIDD_GONE;
@@ -1798,7 +1814,7 @@ PIDD_API pidd_result pidd_frames_take(pidd_frames *frames, pidd_picture *picture
         if (!pidd__read(frames->section + PIDD__W_PICTURE, words, PIDD__P_WORDS)) {
             return PIDD_NOTHING;
         }
-        frames->picture_count = words[PIDD__P_PUBLISHED];
+        frames->picture_told = words[PIDD__P_PUBLISHED];
         if (PIDD__HIGH(words[PIDD__P_FRAME]) & PIDD__REFUSED) {
             return PIDD_NOT_SHARED;
         }
@@ -1928,7 +1944,7 @@ PIDD_API pidd_result pidd_frames_pointer(pidd_frames *frames, pidd_pointer *poin
         words[PIDD__C_PUBLISHED] == frames->pointer_count) {
         return PIDD_NOTHING;
     }
-    frames->pointer_count = words[PIDD__C_PUBLISHED];
+    frames->pointer_count = frames->pointer_told = words[PIDD__C_PUBLISHED];
     if (PIDD__HIGH(words[PIDD__C_SIZE]) > PIDD_POINTER_SIDE ||
         PIDD__LOW(words[PIDD__C_SIZE]) > PIDD_POINTER_SIDE) {
         return PIDD_NOTHING;

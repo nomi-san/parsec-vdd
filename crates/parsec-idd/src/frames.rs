@@ -207,8 +207,10 @@ pub struct Frames {
     buffers: Vec<(u64, ID3D11Texture2D)>,
     /// The generation and frame number of the picture taken last.
     last: Option<(u64, u32)>,
-    /// How many times each part was published when it was last read.
-    pictures: u64,
+    /// How many times each part was published when [`Frames::wait`] last told
+    /// of it, or it was read since; and the pointer's when it was read.
+    pictures_told: u64,
+    pointers_told: u64,
     pointers: u64,
     /// Tells when the GPU has done what was asked of it so far.
     done: (ID3D11Fence, u64, OwnedHandle),
@@ -252,16 +254,18 @@ impl Frames {
                 fence: None,
                 buffers: Vec::new(),
                 last: None,
-                pictures: 0,
+                pictures_told: 0,
+                pointers_told: 0,
                 pointers: 0,
                 done: (fence.ok_or(NoFrames::Failed(E_FAIL.into()))?, 0, event),
             })
         }
     }
 
-    /// Wait until a picture or the pointer is published that wasn't there
-    /// when it was last taken, for `timeout` at most.
-    pub fn wait(&self, timeout: Duration) -> Waited {
+    /// Wait until a picture or the pointer is published, for `timeout` at
+    /// most. **Each is told once**, taken or not: one that isn't would else
+    /// have a program that has no use for it wait no more.
+    pub fn wait(&mut self, timeout: Duration) -> Waited {
         let until = Instant::now() + timeout;
         loop {
             if !self.channel.shows_it() {
@@ -270,9 +274,11 @@ impl Frames {
             // What can't be read is no news: the driver may have ended as it
             // wrote, which the wait below is told of.
             let words = self.channel.words();
-            let picture = page::read(words).map_or(self.pictures, |now| now.published);
-            let pointer = page::read_pointer(words).map_or(self.pointers, |now| now.published);
-            if picture != self.pictures || pointer != self.pointers {
+            let picture = page::read(words).map_or(self.pictures_told, |now| now.published);
+            let pointer = page::read_pointer(words).map_or(self.pointers_told, |now| now.published);
+            if picture != self.pictures_told || pointer != self.pointers_told {
+                self.pictures_told = picture;
+                self.pointers_told = pointer;
                 return Waited::Published;
             }
             let left = until.saturating_duration_since(Instant::now()).min(SLICE);
@@ -281,15 +287,15 @@ impl Frames {
                 return if drawn { Waited::Nothing } else { Waited::Dark };
             }
             let handles = [
+                self.channel.driver.as_raw_handle(),
                 self.channel.pictures[event_at(picture + 1)].as_raw_handle(),
                 self.channel.pointer[event_at(pointer + 1)].as_raw_handle(),
-                self.channel.driver.as_raw_handle(),
             ];
             // SAFETY: three live handles, each one to wait on.
             let woke = unsafe {
                 WaitForMultipleObjects(3, handles.as_ptr(), 0, left.as_millis().max(1) as u32)
             };
-            if woke == WAIT_OBJECT_0 + 2 || woke == WAIT_ABANDONED_0 + 2 {
+            if woke == WAIT_OBJECT_0 || woke == WAIT_ABANDONED_0 {
                 // This thread's now, the driver having ended: passed on, for
                 // any other reader to wake as well.
                 // SAFETY: a live mutex.
@@ -309,7 +315,7 @@ impl Frames {
             let Some(now) = page::read(self.channel.words()) else {
                 return Ok(None);
             };
-            self.pictures = now.published;
+            self.pictures_told = now.published;
             if now.refused {
                 return Err(NoFrames::NotShared);
             }
@@ -436,6 +442,7 @@ impl Frames {
         let now = page::read_pointer(self.channel.words())?;
         let news = now.published != self.pointers;
         self.pointers = now.published;
+        self.pointers_told = now.published;
         news.then_some(now)
     }
 
@@ -626,7 +633,7 @@ mod tests {
         fn open(channel: &Channel, device: &ID3D11Device) -> Result<Self, NoFrames> {
             Self::of(channel, device)
         }
-        fn wait(&self, timeout: Duration) -> Waited {
+        fn wait(&mut self, timeout: Duration) -> Waited {
             self.wait(timeout)
         }
         fn take(&mut self) -> Result<Option<Taken>, NoFrames> {
@@ -683,6 +690,7 @@ mod tests {
         pictures_that_cant_be_shared_are_told
         a_device_on_another_gpu_is_told
         the_pointer_comes_beside_the_pictures
+        what_is_not_taken_is_told_once
         every_reader_wakes
         who_may_read_is_the_drivers_to_say
         what_was_opened_is_not_forgotten

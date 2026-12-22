@@ -4,6 +4,7 @@
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::time::Duration;
 
+use parsec_idd_proto::frames::Pointer;
 use windows::Win32::Foundation::{E_INVALIDARG, HANDLE};
 use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
 use windows::Win32::Graphics::Direct3D12::{
@@ -20,8 +21,10 @@ use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFact
 use windows::core::Interface;
 
 use super::driver::{self, Readers};
-use super::header::{Driver, Object, Said, Taken};
-use super::scenes::{GREEN, RED, Reader, Swapchain, monitor, share, source, texture, warp};
+use super::header::{Driver, Object, PICTURE, POINTER, Said, Taken};
+use super::scenes::{
+    GREEN, LAST_SLOT, RED, Reader, Swapchain, monitor, share, source, texture, warp,
+};
 use super::{NoFrames, Waited};
 
 /// Direct3D 12 on the picture's GPU, what it reads and what that's put in.
@@ -153,6 +156,7 @@ impl Reads {
 
 #[test]
 fn a_reader_of_its_own_opens_the_pictures_itself() {
+    let _turn = LAST_SLOT.lock();
     let (theirs, slot, number) = (warp(), 15, 17);
     let channel = driver::ask(slot, &monitor(number), Readers::Users).unwrap();
     let mut sharing = share(source(slot, number, &theirs), &theirs);
@@ -185,6 +189,18 @@ fn a_reader_of_its_own_opens_the_pictures_itself() {
         last = taken.buffer;
     }
     assert!(matches!(frames.next(), Ok(None)), "taken once");
+    // Waiting for pictures alone, it isn't woken for the pointer.
+    let pointer = Pointer {
+        hardware: true,
+        ..Default::default()
+    };
+    sharing.pointer(&pointer, &[]);
+    assert_eq!(frames.wait_for(PICTURE, Duration::ZERO), Said::Nothing);
+    assert_eq!(frames.wait_for(POINTER, Duration::ZERO), Said::Ok);
+    windows.show(&mut sharing, RED);
+    assert_eq!(frames.wait_for(POINTER, Duration::ZERO), Said::Nothing);
+    assert_eq!(frames.wait_for(PICTURE, Duration::ZERO), Said::Ok);
+    assert_eq!(frames.wait_for(0, Duration::ZERO), Said::BadArgument);
     // The swapchain gone, its buffers are to be let go, and aren't had again.
     drop(sharing);
     assert!(!frames.shares(last) && !frames.shares(0));

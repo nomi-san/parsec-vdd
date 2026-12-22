@@ -3,11 +3,11 @@
 //! `core/parsec-idd.h`'s in C, which so keep the same promises.
 //!
 //! Each scene has a slot of its own, as the driver keeps a slot's section for
-//! as long as it runs.
+//! as long as it runs. The last one's have to take turns ([`LAST_SLOT`]).
 
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use parsec_idd_proto::control::Channel;
@@ -50,7 +50,8 @@ pub(super) trait Reader: Sized + Send + 'static {
     type Taken;
 
     fn open(channel: &Channel, device: &ID3D11Device) -> Result<Self, NoFrames>;
-    fn wait(&self, timeout: Duration) -> Waited;
+    /// For a picture, or a change of the pointer.
+    fn wait(&mut self, timeout: Duration) -> Waited;
     fn take(&mut self) -> Result<Option<Self::Taken>, NoFrames>;
     /// What it was told of the picture.
     fn picture(taken: &Self::Taken) -> Picture;
@@ -72,6 +73,10 @@ pub(super) trait Reader: Sized + Send + 'static {
     /// The event the GPU's end of work sets.
     fn done_event(&self) -> HANDLE;
 }
+
+/// Held by who plays in the last slot, with the monitor numbered 17: the header
+/// has more to try than there are slots.
+pub(super) static LAST_SLOT: Mutex<()> = Mutex::new(());
 
 pub(super) const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 pub(super) const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
@@ -520,6 +525,38 @@ pub(super) fn the_pointer_comes_beside_the_pictures<R: Reader>() {
     sharing.pointer(&pointer, &[9; 20]);
     let now = frames.pointer().unwrap();
     assert_eq!((now.hardware, now.visible), (false, false));
+}
+
+/// A program that has no use for the pointer never takes it. Told of it again
+/// and again, it would never wait, nor hear that the driver ended.
+pub(super) fn what_is_not_taken_is_told_once<R: Reader>() {
+    let _turn = LAST_SLOT.lock();
+    let (theirs, mut sharing, _ours, mut frames) = begin::<R>(15, 17);
+    let mut windows = Swapchain::new(&theirs, DXGI_FORMAT_B8G8R8A8_UNORM);
+    windows.show(&mut sharing, RED);
+    let pointer = Pointer {
+        hardware: true,
+        ..Default::default()
+    };
+    sharing.pointer(&pointer, &[]);
+    assert_eq!(frames.wait(Duration::ZERO), Waited::Published);
+    let began = Instant::now();
+    assert_eq!(frames.wait(Duration::from_millis(30)), Waited::Nothing);
+    assert!(began.elapsed() >= Duration::from_millis(25), "waited");
+    // Told of or not, they're there to take.
+    assert!(frames.take().unwrap().is_some());
+    assert!(frames.pointer().is_some());
+    sharing.pointer(
+        &Pointer {
+            place: Some((1, 1)),
+            ..pointer
+        },
+        &[],
+    );
+    assert_eq!(frames.wait(Duration::ZERO), Waited::Published);
+    let mutex = frames.swap_driver(abandoned());
+    assert_eq!(frames.wait(Duration::from_secs(5)), Waited::Gone);
+    frames.swap_driver(mutex);
 }
 
 /// Two readers at once, each waiting: both wake at every picture, and at once,
