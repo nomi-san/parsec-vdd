@@ -49,6 +49,11 @@ vdd [--driver parsec|idd] command [args...]
             X        - Render the virtual displays on GPU X (number from the list)
             nvidia   - Render them on the first NVIDIA GPU, likewise amd and intel
             auto     - parsec-idd only: let the driver pick; igpu for the power-saving one
+    frames           - Show who may read the pictures of parsec-idd's displays straight
+                        from the driver, as streaming hosts do
+            all      - Let any program of a person signed in (as administrator): it then
+                        sees the lock screen and Windows' permission prompts too
+            admin    - Only programs run as administrator, as at first (as administrator)
     -v|version       - Query driver version and status
     -h|help          - Show this help
     service install  - Install and start the service that keeps Parsec VDD's displays
@@ -314,6 +319,24 @@ applies again. The numbers follow the system's order, which can change once
 the displays move, so list again before picking by number. With two GPUs of
 one vendor, pick by number. If Windows keeps the displays on another GPU, the
 command fails and names it.
+
+### Opening direct frames to other programs
+
+Streaming hosts can read parsec-idd's displays straight from the driver instead of
+capturing the screen (see [the library's guide](./IDD_LIBRARY_USAGE.md)). At first
+only programs run as administrator may. To see who may, and to change it as
+administrator:
+
+```sh
+vdd frames
+vdd frames all
+vdd frames admin
+```
+
+With `all`, every program of the people signed in may read them. Such a program
+then sees all that is on those displays, the lock screen, Windows' permission
+prompts and windows that hide from screen capture among it. The driver follows a
+change within a second, and removing the driver sets it back to `admin`.
 
 ### Querying version
 

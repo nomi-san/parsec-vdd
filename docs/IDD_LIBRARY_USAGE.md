@@ -144,7 +144,7 @@ in, on your own device.
 |                                 | Desktop duplication                             | Direct frames                                    |
 | :------------------------------ | :---------------------------------------------- | :----------------------------------------------- |
 | Which displays                  | Any                                             | Open Parsec Display's                            |
-| Who may                         | The person's programs; for the lock screen and elevation prompts, the system account alone | The system account and administrators' programs |
+| Who may                         | The person's programs; for the lock screen and elevation prompts, the system account alone | The system account and administrators' programs; others once an administrator [allows it](#who-may-read) |
 | Programs at a time              | Four                                            | Any number                                       |
 | Mode changes, fullscreen games, elevation prompts | Access is lost: duplicate again | It goes on                                       |
 | While it waits                  | Holds the Direct3D device, so your other threads wait too | Holds nothing                          |
@@ -231,7 +231,7 @@ once is hardly ever late, as the copy takes a fraction of a millisecond.
 | `PIDD_NOTHING`, again and again                  | The desktop is still                      | Keep the last picture                       |
 | `PIDD_DARK`                                      | Windows isn't drawing the display: its mode is changing, or it is turned off or asleep | Wait. After a second or two, take the display for turned off: the last picture is old |
 | `PIDD_LATE`                                      | The picture was drawn over                | Take the latest                             |
-| `PIDD_GONE`                                      | The display was removed, or the driver updated or restarted | Close; look for the display again |
+| `PIDD_GONE`                                      | The display was removed, the driver updated or restarted, or who may read was changed | Close; look for the display and open again |
 | `PIDD_OTHER_GPU`                                 | Windows draws the display on another GPU now | Get `gpu` from `pidd_list`, make a device there, open again |
 | `PIDD_PROTECTED`                                 | Windows protects the picture from being copied | Keep the last one; if it lasts, duplicate the display |
 | `PIDD_DENIED`, `PIDD_OTHER_VERSION`, `PIDD_NOT_SHARED` | Direct frames can't be had here     | Duplicate the display                       |
@@ -296,11 +296,27 @@ Several programs can wait at once, and each is woken.
 
 Direct frames show all that is on a display: the lock screen, elevation prompts,
 another person's desktop, and windows that programs hide from capture. Windows
-keeps those from ordinary programs, and so does the driver: only the system account
-and programs run as administrator may read. Others get `PIDD_DENIED` from
+keeps those from ordinary programs. So at first only the system account and
+programs run as administrator may read. Any other gets `PIDD_DENIED` from
 `pidd_frames_open`, and should duplicate the display.
 
-A host that runs as a service, as Sunshine does, needs nothing more.
+A host that runs as a service, as Sunshine does, needs nothing more. For an
+ordinary program, an administrator can open direct frames to every program:
+
+```sh
+vdd frames all      # every program of the people signed in
+vdd frames admin    # only programs run as administrator again
+```
+
+The same switch is in ParsecDisplay's settings, as **Direct frames for every
+program**. Your installer can turn it on, as it runs as administrator. Ask the
+person first: from then on, every program they run can see all of the above.
+Programs in a sandbox, such as a browser's pages, stay out.
+
+A program that may no longer read gets `PIDD_GONE` within a second of the switch
+being turned off, and `PIDD_DENIED` when it opens the frames again. One that still
+may can get `PIDD_GONE` as well when the switch is turned: it opens them again and
+goes on.
 
 ---
 
