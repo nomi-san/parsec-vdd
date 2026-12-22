@@ -96,6 +96,17 @@ flowchart LR
 - [docs/PARSEC_VDD_RE.md](./docs/PARSEC_VDD_RE.md): how Parsec's own host
   drives the driver, for re-implementations.
 
+### With our own driver
+
+Open Parsec Display, this project's own display driver, needs no pings: a display
+lives as long as the program that added it. Its library also reads the displays'
+pictures straight from the driver, HDR included, without desktop duplication.
+
+- [core/parsec-idd.h](./core/parsec-idd.h): a single C/C++ header, for streaming
+  hosts and any program that captures a display.
+- [core/idd-demo.cc](./core/idd-demo.cc): a small demo program.
+- [docs/IDD_LIBRARY_USAGE.md](./docs/IDD_LIBRARY_USAGE.md): the guide.
+
 ### Picking a driver
 
 Install a driver before adding displays.
