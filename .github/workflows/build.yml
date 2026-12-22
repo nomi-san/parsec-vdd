@@ -56,15 +56,21 @@ jobs:
       - name: Tests
         run: cargo test --locked
 
-      # The driver's C header as programs built with MinGW have it, and its demo. MSVC
-      # compiles both for the tests.
-      - name: C header with MinGW
+      # The C headers as programs built with MinGW have them, and their demos. MSVC compiles
+      # our driver's for the tests. All of Parsec VDD's functions are static, so one that a
+      # program doesn't call is no fault.
+      - name: C headers with MinGW
         shell: bash
         run: |
           printf '#define PARSEC_IDD_IMPLEMENTATION\n#include "parsec-idd.h"\n' > target/header.c
           gcc -std=c99 -Wall -Wextra -Werror -Icore -c target/header.c -o target/header.o
           g++ -Wall -Wextra -Werror core/idd-demo.cc -o target/idd-demo.exe \
             -ld3d11 -ldxgi -lcfgmgr32 -luser32
+          printf '#include "parsec-vdd.h"\n' > target/vdd-header.c
+          gcc -std=c99 -Wall -Wextra -Werror -Wno-unused-function -Icore \
+            -c target/vdd-header.c -o target/vdd-header.o
+          g++ -Wall -Wextra -Werror -Wno-unused-function core/vdd-demo.cc \
+            -o target/vdd-demo.exe -lsetupapi -lcfgmgr32
 
       - name: Release build
         run: cargo build --release --locked -p parsec-display -p vdd
