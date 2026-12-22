@@ -33,7 +33,7 @@ For Parsec's own driver see [VDD_LIBRARY_USAGE.md](./VDD_LIBRARY_USAGE.md).
 |                   |                                                                   |
 | :---------------- | :---------------------------------------------------------------- |
 | Windows           | 10 1809 or later, x64. HDR on the displays: Windows 11 23H2.      |
-| Driver            | Open Parsec Display. Direct frames came after 2.0.0-beta.1.       |
+| Driver            | Open Parsec Display, 2.0.0-beta.1 or later.                       |
 | Compiler          | MSVC, Clang or MinGW; C99 or C++11.                               |
 | For direct frames | A Direct3D 11 or 12 device on the display's GPU, and the [rights](#who-may-read). |
 
@@ -122,6 +122,15 @@ ones, yours or not, any program may change and remove. One that ParsecDisplay or
 **HDR.** `pidd_display.hdr` says whether it is on, off, or not offered, and
 `pidd_set_hdr` switches it. Direct3D programs get HDR on these displays. Vulkan
 programs don't, as the GPU makers' drivers don't offer it on virtual displays.
+
+**Awake.** Windows lets a virtual display's refresh signal fall asleep while no
+program waits for it. The next picture then waits as well, and the whole desktop
+with it, for up to a second. So the header waits for the refresh of each display
+you add, until it goes, and of each whose frames you read: a small thread for each,
+which takes next to no processor time. A display you neither added nor read frames
+of, as when you only duplicate it, is yours to keep awake, with
+`IDXGIOutput::WaitForVBlank` on a thread; ParsecDisplay does so for every virtual
+display while it runs.
 
 **Where to call from.** The person's own session: a service in session 0 can't
 change the desktop. While the lock screen or an elevation prompt is up, call from
