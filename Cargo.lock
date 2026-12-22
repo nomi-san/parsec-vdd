@@ -1218,7 +1218,7 @@ dependencies = [
 
 [[package]]
 name = "parsec-display"
-version = "2.0.0-dev"
+version = "2.0.0-beta.1"
 dependencies = [
  "egui",
  "egui-directx11",
@@ -1236,7 +1236,7 @@ dependencies = [
 
 [[package]]
 name = "parsec-idd"
-version = "2.0.0-dev"
+version = "2.0.0-beta.1"
 dependencies = [
  "parsec-idd-proto",
  "vdd-core",
@@ -1245,7 +1245,7 @@ dependencies = [
 
 [[package]]
 name = "parsec-idd-driver"
-version = "2.0.0-dev"
+version = "2.0.0-beta.1"
 dependencies = [
  "embed-resource",
  "log",
@@ -1257,11 +1257,11 @@ dependencies = [
 
 [[package]]
 name = "parsec-idd-proto"
-version = "2.0.0-dev"
+version = "2.0.0-beta.1"
 
 [[package]]
 name = "parsec-vdd"
-version = "2.0.0-dev"
+version = "2.0.0-beta.1"
 dependencies = [
  "windows-sys 0.61.2",
 ]
@@ -1806,7 +1806,7 @@ checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 
 [[package]]
 name = "vdd"
-version = "2.0.0-dev"
+version = "2.0.0-beta.1"
 dependencies = [
  "embed-resource",
  "log",
@@ -1820,7 +1820,7 @@ dependencies = [
 
 [[package]]
 name = "vdd-core"
-version = "2.0.0-dev"
+version = "2.0.0-beta.1"
 dependencies = [
  "log",
  "parsec-vdd",
