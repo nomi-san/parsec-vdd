@@ -444,6 +444,11 @@ fn refused(refusal: Refusal) -> Error {
             format!("The display at slot {slot} is plugged, but Windows has not finished.")
         }
         Refusal::File => "The driver's settings file could not be read or written.".into(),
+        Refusal::Linked => {
+            "The driver's settings folder is a link to another place, so nothing was written: \
+             delete it, then run 'vdd driver install' as administrator to make it again."
+                .into()
+        }
         Refusal::NoNameField => {
             "The EDID the driver shows has no field for a name: set another EDID, or none.".into()
         }

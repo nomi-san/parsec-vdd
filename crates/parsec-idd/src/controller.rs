@@ -78,6 +78,9 @@ pub enum Error {
     NotReady(u8),
     /// The settings file could not be read or written.
     File,
+    /// The settings file's folder is a link to another place, which nothing is
+    /// written through.
+    Linked,
     /// The EDID the driver shows has no descriptor to carry a name in.
     NoNameField,
     /// Any other answer from the system, its error code.
