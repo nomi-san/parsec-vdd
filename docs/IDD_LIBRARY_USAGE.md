@@ -405,6 +405,11 @@ if (pidd_frames_whole(frames, &picture)) {
 }
 ```
 
+- A shader can read the picture in place, with no copy before it: give it a shader
+  resource view of `texture`, and dispatch or draw where the copy is above. It needs
+  no barrier, as the buffers open with
+  `D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS`. What it made of the picture is good
+  when `pidd_frames_whole` says so, as a copy is.
 - Open each buffer and each fence once, and keep them by their numbers.
 - Let go of a buffer once `pidd_frames_shares` says it is shared no more, and of a
   fence once pictures come from another `swapchain`: a buffer holds its memory as
