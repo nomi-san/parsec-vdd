@@ -1243,7 +1243,7 @@ PIDD_API pidd_result pidd_set_hdr(pidd_driver *driver, int index, int on)
             }
             // 24H2's own switch, as the older one could turn on wide colour.
             pidd__head(&change.head,
-                       newer ? 16 : DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE,
+                       newer ? 16 : (int)DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE,
                        sizeof change, &config.paths[at]);
             change.value = on != 0;
             result = PIDD_OK;
