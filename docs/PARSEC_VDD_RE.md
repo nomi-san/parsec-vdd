@@ -98,8 +98,11 @@ struct VDD_IOCTL_Input {
 For VERSION and `0x22A014` the driver checks the buffer: shorter than 32 bytes
 fails with `STATUS_BUFFER_TOO_SMALL`, and longer than 32 bytes or a non-zero
 byte 0 with `STATUS_INVALID_PARAMETER`. An unknown code fails with
-`STATUS_INVALID_DEVICE_REQUEST`. The device's security descriptor gives
-everyone read and write access, so no IOCTL needs admin rights.
+`STATUS_INVALID_DEVICE_REQUEST`. An ADD fails with `STATUS_NO_MORE_ENTRIES`
+(`ERROR_NO_MORE_ITEMS`, 259) when all 16 indexes are taken, and just so until
+the adapter has started: the driver doesn't tell the two apart. The device's
+security descriptor gives everyone read and write access, so no IOCTL needs
+admin rights.
 
 ### Measured timing
 

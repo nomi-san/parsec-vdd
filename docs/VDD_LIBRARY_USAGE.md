@@ -94,26 +94,47 @@ enum VddCtlCode {
 };
 ```
 
+#### Status
+
+```c
+enum VddStatus {
+    VDD_OK = 0,                // Done
+    VDD_INVALID_HANDLE,        // The device handle is not open
+    VDD_DRIVER_GONE,           // The driver has ended, open the device again
+    VDD_NOT_SUPPORTED,         // The driver or Windows is too old for it
+    VDD_NO_FREE_INDEX,         // All 16 displays are in use, or the driver is still starting
+    VDD_INVALID_INDEX,         // No display can have that index
+    VDD_GPU_NOT_FOUND,         // No GPU has that LUID
+    VDD_BUSY,                  // Too many adds and removes are waiting, try again
+    VDD_TIMEOUT,               // The driver did not answer in time
+    VDD_FAILED                 // Anything else, GetLastError() tells
+};
+```
+
+- Every function below returns one. An index or a version comes through a pointer.
+- **Coming from an older copy of the header:** `VddAddDisplay` and `VddVersion` returned the index and the version, and `VddIoControl` the driver's answer. They take a pointer for it now, so the compiler stops at each older call.
+
 #### Generic DeviceIoControl
 
 ```c
-DWORD VddIoControl(HANDLE vdd, VddCtlCode code, const void *data, size_t size);
+VddStatus VddIoControl(HANDLE vdd, VddCtlCode code, const void *data, size_t size, DWORD *result);
 ```
 
-- Sends an IOCTL to the VDD device.
+- Sends an IOCTL to the VDD device and waits until it is done: up to 20 seconds for an add or a remove, up to 5 for the rest.
+- `result` receives the driver's answer, and may be `NULL`.
 
 #### Query Driver Version
 
 ```c
-int VddVersion(HANDLE vdd);
+VddStatus VddVersion(HANDLE vdd, int *minor);
 ```
 
-- Returns the minor version of the VDD driver.
+- Gives the minor version of the VDD driver, 45 for 0.45.
 
 #### Update/Ping VDD
 
 ```c
-void VddUpdate(HANDLE vdd);
+VddStatus VddUpdate(HANDLE vdd);
 ```
 
 - **Must** be called every ~100 ms (no longer than ~200 ms apart) to keep displays alive. This is the driver's watchdog for hosts that crash: about 1 second after the last ping it removes the first display, then one more every ~3 seconds. Either run a dedicated thread or schedule a timer.
@@ -122,19 +143,20 @@ void VddUpdate(HANDLE vdd);
 #### Add Virtual Display
 
 ```c
-int VddAddDisplay(HANDLE vdd);
+VddStatus VddAddDisplay(HANDLE vdd, int *index);
 ```
 
 - Adds a new virtual display.
-- Returns the index of the added display.
+- Gives the index of the added display, or -1 when it fails.
+- The driver leaves 3 seconds between one add or remove and the next, so a call right after another waits that long.
 
 #### Remove Virtual Display
 
 ```c
-void VddRemoveDisplay(HANDLE vdd, int index);
+VddStatus VddRemoveDisplay(HANDLE vdd, int index);
 ```
 
-- Removes the display at the given index.
+- Removes the display at the given index. Where there is none, that is `VDD_OK` too.
 
 #### Keep the Display Awake
 
@@ -154,14 +176,13 @@ while (running) {
 #### Set the Render GPU
 
 ```c
-BYTE in[9] = {0};                    // byte 0 stays 0
-memcpy(in + 1, &luid, sizeof(LUID)); // the GPU's LUID, e.g. from DXGI_ADAPTER_DESC1
-VddIoControl(vdd, VDD_IOCTL_SET_RENDER_ADAPTER, in, sizeof(in));
+VddStatus VddSetRenderAdapter(HANDLE vdd, LUID gpu);
 ```
 
-- Renders all virtual displays on that GPU. Windows moves them at once, and the choice lasts until the driver restarts.
-- Returns 0 on success, or `(DWORD)-1` when no GPU has that LUID or the call fails.
-- Details in [PARSEC_VDD_RE.md](./PARSEC_VDD_RE.md), section 13.
+- Renders all virtual displays on the GPU with that LUID, e.g. `AdapterLuid` of its `DXGI_ADAPTER_DESC1`. Windows moves them at once, and the choice lasts until the driver restarts.
+- After `VDD_OK` Windows may still pick another GPU, e.g. when that one is stopped.
+- Needs driver 0.45 and Windows 10 1903.
+- DXGI lists each virtual display adapter too, under its GPU's name but with a LUID of its own, which is no GPU to choose. [PARSEC_VDD_RE.md](./PARSEC_VDD_RE.md), section 13, tells them apart.
 
 ---
 
