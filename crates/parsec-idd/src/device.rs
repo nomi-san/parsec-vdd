@@ -13,8 +13,8 @@ use std::sync::{Mutex, PoisonError};
 
 use parsec_idd_proto::CONTROL_INTERFACE;
 use parsec_idd_proto::control::{
-    IOCTL_LIST, IOCTL_PLUG, IOCTL_RELOAD, IOCTL_REPLUG, IOCTL_UNPLUG, IOCTL_VERSION, List, Plug,
-    Plugged, Replug, Unplug, VERSION, Version,
+    AskFrames, Channel, IOCTL_FRAMES, IOCTL_LIST, IOCTL_PLUG, IOCTL_RELOAD, IOCTL_REPLUG,
+    IOCTL_UNPLUG, IOCTL_VERSION, List, Plug, Plugged, Replug, Unplug, VERSION, Version,
 };
 use parsec_idd_proto::edid::Name;
 use parsec_idd_proto::modes::Mode;
@@ -28,8 +28,9 @@ use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
 };
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_BAD_COMMAND, ERROR_BUSY, ERROR_DRIVER_PROCESS_TERMINATED,
-    ERROR_GEN_FAILURE, ERROR_INVALID_PARAMETER, ERROR_NO_SYSTEM_RESOURCES, ERROR_NOT_SUPPORTED,
-    ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, GetLastError, INVALID_HANDLE_VALUE,
+    ERROR_GEN_FAILURE, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NO_SYSTEM_RESOURCES,
+    ERROR_NOT_SUPPORTED, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, GetLastError,
+    INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
@@ -313,6 +314,25 @@ impl Device {
         let mut out = vec![0u8; List::LEN];
         let len = self.ask(IOCTL_LIST, &[], &mut out)?;
         List::decode(out.get(..len).unwrap_or(&[])).map_err(|_| Error::Version(VERSION))
+    }
+
+    pub(crate) fn frames(&self, adapter: u64, target: u32) -> Result<Channel, Error> {
+        let mut input = [0u8; AskFrames::LEN];
+        AskFrames {
+            os_target_id: target,
+            os_adapter_luid: adapter,
+        }
+        .encode(&mut input)
+        .map_err(|_| Error::Argument)?;
+        let mut out = [0u8; Channel::LEN];
+        let len = self
+            .ask(IOCTL_FRAMES, &input, &mut out)
+            .map_err(|error| match error {
+                // A driver from before this request.
+                Error::Io(ERROR_INVALID_FUNCTION) => Error::NoFrames,
+                other => Self::monitor_error(other, false),
+            })?;
+        Channel::decode(out.get(..len).unwrap_or(&[])).map_err(|_| Error::Version(VERSION))
     }
 
     pub(crate) fn reload(&self) -> Result<(), Error> {

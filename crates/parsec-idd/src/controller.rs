@@ -21,7 +21,7 @@
 use std::time::{Duration, Instant};
 
 use parsec_idd_proto::MAX_MONITORS;
-use parsec_idd_proto::control::{Entry, Lifetime, Plug};
+use parsec_idd_proto::control::{Channel, Entry, Lifetime, Plug};
 use parsec_idd_proto::edid::Name;
 use parsec_idd_proto::modes::Mode;
 use parsec_idd_proto::settings::Settings;
@@ -83,6 +83,8 @@ pub enum Error {
     Linked,
     /// The EDID the driver shows has no descriptor to carry a name in.
     NoNameField,
+    /// The driver is older than direct frames.
+    NoFrames,
     /// Any other answer from the system, its error code.
     Io(u32),
 }
@@ -496,6 +498,13 @@ impl Controller {
             come_back(settings, slot, restore.then_some(mode), entry.name);
         })?;
         self.monitor(slot)
+    }
+
+    /// Where the pictures of the monitor at `slot` are published.
+    pub fn frames(&self, slot: u8) -> Result<Channel, Error> {
+        let entry = self.entry(slot)?;
+        self.device
+            .frames(entry.os_adapter_luid, entry.os_target_id)
     }
 
     fn entry(&self, slot: u8) -> Result<Entry, Error> {

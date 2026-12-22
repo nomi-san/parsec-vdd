@@ -1238,8 +1238,10 @@ dependencies = [
 name = "parsec-idd"
 version = "2.0.0-beta.1"
 dependencies = [
+ "log",
  "parsec-idd-proto",
  "vdd-core",
+ "windows",
  "windows-sys 0.61.2",
 ]
 

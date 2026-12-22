@@ -11,7 +11,17 @@ publish.workspace = true
 [target.'cfg(windows)'.dependencies]
 parsec-idd-proto.workspace = true
 vdd-core.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Security",
+] }
 windows-sys = { workspace = true, features = [
+    "Wdk_Foundation",
+    "Wdk_Graphics_Direct3D",
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Display",
     "Win32_Foundation",
@@ -19,7 +29,21 @@ windows-sys = { workspace = true, features = [
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
+    "Win32_System_Memory",
     "Win32_System_Threading",
+] }
+
+# The driver's half of direct frames, which the tests run against the reader.
+[target.'cfg(windows)'.dev-dependencies]
+log.workspace = true
+windows-sys = { workspace = true, features = [
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_System_Performance",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_SystemInformation",
+    "Win32_System_WindowsProgramming",
+    "Win32_UI_Shell",
 ] }
 
 [lints]

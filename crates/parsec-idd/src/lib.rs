@@ -12,6 +12,7 @@ mod controller;
 mod device;
 mod display;
 mod file;
+pub mod frames;
 
 use controller::{Controller, Error as Refusal, Monitor};
 use parsec_idd_proto::control::{Lifetime, VERSION};
@@ -452,6 +453,7 @@ fn refused(refusal: Refusal) -> Error {
         Refusal::NoNameField => {
             "The EDID the driver shows has no field for a name: set another EDID, or none.".into()
         }
+        Refusal::NoFrames => "The driver is older than direct frames.".into(),
         Refusal::Io(code) => format!("The driver answered error {code}."),
     };
     Error::Failed(text)
