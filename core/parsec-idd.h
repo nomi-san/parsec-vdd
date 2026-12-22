@@ -33,6 +33,14 @@
 #define PIDD_API
 #endif
 
+// No function here throws, which C++ is told. MSVC's own macro is asked first,
+// as its __cplusplus says C++98 unless told otherwise.
+#if defined(_MSVC_LANG) || (defined(__cplusplus) && __cplusplus >= 201103L)
+#define PIDD_NOEXCEPT noexcept
+#else
+#define PIDD_NOEXCEPT
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -76,7 +84,7 @@ typedef enum pidd_result {
 } pidd_result;
 
 // The result in a few words, for a log.
-PIDD_API const char *pidd_text(pidd_result result);
+PIDD_API const char *pidd_text(pidd_result result) PIDD_NOEXCEPT;
 
 // ---- Displays ----
 
@@ -139,16 +147,17 @@ typedef struct pidd_plan {
 // Open the driver. **An open driver holds up its own update**, so this one
 // closes itself when Windows asks for the device back: your displays go, and
 // every call after says PIDD_GONE.
-PIDD_API pidd_result pidd_open(pidd_driver **driver);
+PIDD_API pidd_result pidd_open(pidd_driver **driver) PIDD_NOEXCEPT;
 // Close it. The displays added through it for this program go.
-PIDD_API void pidd_close(pidd_driver *driver);
+PIDD_API void pidd_close(pidd_driver *driver) PIDD_NOEXCEPT;
 
 // Every display the driver has, whoever added it. `displays` is room for
 // PIDD_MAX_DISPLAYS of them.
-PIDD_API pidd_result pidd_list(pidd_driver *driver, pidd_display *displays, int *count);
+PIDD_API pidd_result pidd_list(pidd_driver *driver, pidd_display *displays,
+                               int *count) PIDD_NOEXCEPT;
 // The driver's display at \\.\DISPLAYn. PIDD_NO_DISPLAY for any other.
 PIDD_API pidd_result pidd_find(pidd_driver *driver, const wchar_t *device,
-                               pidd_display *display);
+                               pidd_display *display) PIDD_NOEXCEPT;
 
 // What follows changes the desktop: call it in the session of who's signed in,
 // and while the lock screen or an elevation prompt is up from a thread on that
@@ -157,19 +166,20 @@ PIDD_API pidd_result pidd_find(pidd_driver *driver, const wchar_t *device,
 // Add a display, and wait until Windows shows it at its mode, three seconds
 // at most. Where it fails, no display is left behind.
 PIDD_API pidd_result pidd_add(pidd_driver *driver, const pidd_plan *plan,
-                              pidd_display *display);
+                              pidd_display *display) PIDD_NOEXCEPT;
 // Give a display another mode, and wait for it. A mode it doesn't list yet
 // takes it off the desktop for a moment. `display` may be NULL.
 //
 // A display that ParsecDisplay or `vdd` brings back when Windows starts comes
 // back as they left it, whatever is done to it by this and pidd_remove.
 PIDD_API pidd_result pidd_set_mode(pidd_driver *driver, int index, unsigned width,
-                                   unsigned height, unsigned hz, pidd_display *display);
+                                   unsigned height, unsigned hz,
+                                   pidd_display *display) PIDD_NOEXCEPT;
 // Turn a display's HDR on or off, as Windows' Settings does. The driver's
 // displays have HDR from Windows 11 23H2; PIDD_BAD_ARGUMENT where they don't.
-PIDD_API pidd_result pidd_set_hdr(pidd_driver *driver, int index, int on);
+PIDD_API pidd_result pidd_set_hdr(pidd_driver *driver, int index, int on) PIDD_NOEXCEPT;
 // Remove a display, and wait until it's off the desktop.
-PIDD_API pidd_result pidd_remove(pidd_driver *driver, int index);
+PIDD_API pidd_result pidd_remove(pidd_driver *driver, int index) PIDD_NOEXCEPT;
 
 // ---- Direct frames ----
 //
@@ -246,8 +256,8 @@ typedef struct pidd_pointer {
 // are no textures, for a reader that opens the buffers itself. The driver may
 // be closed after, where no display of this program's needs it open.
 PIDD_API pidd_result pidd_frames_open(pidd_driver *driver, int index, ID3D11Device *device,
-                                      pidd_frames **frames);
-PIDD_API void pidd_frames_close(pidd_frames *frames);
+                                      pidd_frames **frames) PIDD_NOEXCEPT;
+PIDD_API void pidd_frames_close(pidd_frames *frames) PIDD_NOEXCEPT;
 
 // What to wait for: a picture, a change of the pointer, or either.
 #define PIDD_PICTURE 1
@@ -256,32 +266,36 @@ PIDD_API void pidd_frames_close(pidd_frames *frames);
 // once, so take it then. After `milliseconds` PIDD_NOTHING, as a still desktop
 // has none, or PIDD_DARK. For long, that says the last picture is no longer
 // what's shown.
-PIDD_API pidd_result pidd_frames_wait(pidd_frames *frames, unsigned what, DWORD milliseconds);
+PIDD_API pidd_result pidd_frames_wait(pidd_frames *frames, unsigned what,
+                                      DWORD milliseconds) PIDD_NOEXCEPT;
 
 // The display's latest picture. PIDD_NOTHING where you took it already, or
 // there's none yet.
-PIDD_API pidd_result pidd_frames_take(pidd_frames *frames, pidd_picture *picture);
+PIDD_API pidd_result pidd_frames_take(pidd_frames *frames,
+                                      pidd_picture *picture) PIDD_NOEXCEPT;
 
 // Whether the picture is still whole. **True only of what the GPU has done by
 // now**: asked right after your work is queued, it says nothing of when that
 // work runs. Where it's 0, the next take gives you the latest again.
-PIDD_API int pidd_frames_whole(pidd_frames *frames, const pidd_picture *picture);
+PIDD_API int pidd_frames_whole(pidd_frames *frames, const pidd_picture *picture) PIDD_NOEXCEPT;
 // Wait until the GPU has done all you asked of the device, then the same:
 // PIDD_OK, or PIDD_LATE. For your own shader: draw, then this.
-PIDD_API pidd_result pidd_frames_done(pidd_frames *frames, const pidd_picture *picture);
+PIDD_API pidd_result pidd_frames_done(pidd_frames *frames,
+                                      const pidd_picture *picture) PIDD_NOEXCEPT;
 // Copy the picture into a texture of yours, of its size and format, and wait:
 // PIDD_OK, or PIDD_LATE. PIDD_BAD_ARGUMENT for another size or format, into
 // which Direct3D copies nothing, in silence.
 PIDD_API pidd_result pidd_frames_copy(pidd_frames *frames, const pidd_picture *picture,
-                                      ID3D11Texture2D *into);
+                                      ID3D11Texture2D *into) PIDD_NOEXCEPT;
 
 // The pointer, where more was said of it since you last asked; else
 // PIDD_NOTHING.
-PIDD_API pidd_result pidd_frames_pointer(pidd_frames *frames, pidd_pointer *pointer);
+PIDD_API pidd_result pidd_frames_pointer(pidd_frames *frames,
+                                         pidd_pointer *pointer) PIDD_NOEXCEPT;
 // The pixels of the shape a pointer names, info.Pitch * info.Height bytes of
 // BGRA. PIDD_LATE where another was set since: ask for the pointer again.
 PIDD_API pidd_result pidd_frames_shape(pidd_frames *frames, const pidd_pointer *pointer,
-                                       void *pixels, size_t size);
+                                       void *pixels, size_t size) PIDD_NOEXCEPT;
 
 // ---- Direct frames without a Direct3D 11 device ----
 
@@ -293,10 +307,11 @@ typedef enum pidd_object {
 // OpenSharedHandle takes it. Open each once, and close the handle after with
 // CloseHandle. PIDD_GONE where the driver shares it no more: take the latest.
 PIDD_API pidd_result pidd_frames_handle(pidd_frames *frames, pidd_object object,
-                                        unsigned long long number, HANDLE *handle);
+                                        unsigned long long number,
+                                        HANDLE *handle) PIDD_NOEXCEPT;
 // Whether the buffer of that number is still shared. **Let go of one that
 // isn't**: it holds its memory while it's open.
-PIDD_API int pidd_frames_shares(pidd_frames *frames, unsigned long long buffer);
+PIDD_API int pidd_frames_shares(pidd_frames *frames, unsigned long long buffer) PIDD_NOEXCEPT;
 
 #ifdef __cplusplus
 }
@@ -480,7 +495,7 @@ typedef char pidd__sizes[(sizeof(pidd__version) == 12 && sizeof(pidd__plug) == 4
                              ? 1
                              : -1];
 
-PIDD_API const char *pidd_text(pidd_result result)
+PIDD_API const char *pidd_text(pidd_result result) PIDD_NOEXCEPT
 {
     static const char *const texts[] = {
         "done",
@@ -599,7 +614,7 @@ static pidd_result pidd__ask(pidd_driver *driver, DWORD code, const void *in, DW
     return result;
 }
 
-PIDD_API pidd_result pidd_open(pidd_driver **opened)
+PIDD_API pidd_result pidd_open(pidd_driver **opened) PIDD_NOEXCEPT
 {
     pidd_driver *driver;
     wchar_t *path = NULL;
@@ -661,7 +676,7 @@ PIDD_API pidd_result pidd_open(pidd_driver **opened)
     return PIDD_OK;
 }
 
-PIDD_API void pidd_close(pidd_driver *driver)
+PIDD_API void pidd_close(pidd_driver *driver) PIDD_NOEXCEPT
 {
     int at;
     if (driver) {
@@ -1253,7 +1268,8 @@ static pidd_result pidd__drawn(pidd_driver *driver, int index, double until,
     return PIDD_OK;
 }
 
-PIDD_API pidd_result pidd_list(pidd_driver *driver, pidd_display *displays, int *count)
+PIDD_API pidd_result pidd_list(pidd_driver *driver, pidd_display *displays,
+                               int *count) PIDD_NOEXCEPT
 {
     pidd__entries entries;
     pidd_result result;
@@ -1269,7 +1285,7 @@ PIDD_API pidd_result pidd_list(pidd_driver *driver, pidd_display *displays, int 
 }
 
 PIDD_API pidd_result pidd_find(pidd_driver *driver, const wchar_t *device,
-                               pidd_display *display)
+                               pidd_display *display) PIDD_NOEXCEPT
 {
     pidd_display displays[PIDD_MAX_DISPLAYS];
     int count, at;
@@ -1297,7 +1313,7 @@ static void pidd__unplug_at(pidd_driver *driver, DWORD slot)
 }
 
 PIDD_API pidd_result pidd_add(pidd_driver *driver, const pidd_plan *plan,
-                              pidd_display *display)
+                              pidd_display *display) PIDD_NOEXCEPT
 {
     pidd__plug plug;
     pidd__plugged plugged;
@@ -1342,7 +1358,8 @@ PIDD_API pidd_result pidd_add(pidd_driver *driver, const pidd_plan *plan,
 }
 
 PIDD_API pidd_result pidd_set_mode(pidd_driver *driver, int index, unsigned width,
-                                   unsigned height, unsigned hz, pidd_display *display)
+                                   unsigned height, unsigned hz,
+                                   pidd_display *display) PIDD_NOEXCEPT
 {
     pidd__entry entry;
     pidd__config before;
@@ -1388,7 +1405,7 @@ PIDD_API pidd_result pidd_set_mode(pidd_driver *driver, int index, unsigned widt
     return result == PIDD_OK ? pidd__drawn(driver, index, until, display) : result;
 }
 
-PIDD_API pidd_result pidd_set_hdr(pidd_driver *driver, int index, int on)
+PIDD_API pidd_result pidd_set_hdr(pidd_driver *driver, int index, int on) PIDD_NOEXCEPT
 {
     pidd__entry entry;
     pidd__config config;
@@ -1426,7 +1443,7 @@ PIDD_API pidd_result pidd_set_hdr(pidd_driver *driver, int index, int on)
     return result;
 }
 
-PIDD_API pidd_result pidd_remove(pidd_driver *driver, int index)
+PIDD_API pidd_result pidd_remove(pidd_driver *driver, int index) PIDD_NOEXCEPT
 {
     pidd__entry entry;
     pidd__unplug unplug;
@@ -1628,7 +1645,7 @@ static pidd_result pidd__on_device(pidd_frames *frames, ID3D11Device *device)
 }
 
 PIDD_API pidd_result pidd_frames_open(pidd_driver *driver, int index, ID3D11Device *device,
-                                      pidd_frames **opened)
+                                      pidd_frames **opened) PIDD_NOEXCEPT
 {
     pidd__entry entry;
     pidd__ask_frames ask;
@@ -1699,7 +1716,7 @@ PIDD_API pidd_result pidd_frames_open(pidd_driver *driver, int index, ID3D11Devi
     return PIDD_OK;
 }
 
-PIDD_API void pidd_frames_close(pidd_frames *frames)
+PIDD_API void pidd_frames_close(pidd_frames *frames) PIDD_NOEXCEPT
 {
     int at;
     if (!frames) {
@@ -1752,7 +1769,8 @@ static int pidd__is_drawn(const pidd_frames *frames)
            (PIDD__HIGH(words[PIDD__P_FRAME]) & PIDD__REFUSED);
 }
 
-PIDD_API pidd_result pidd_frames_wait(pidd_frames *frames, unsigned what, DWORD milliseconds)
+PIDD_API pidd_result pidd_frames_wait(pidd_frames *frames, unsigned what,
+                                      DWORD milliseconds) PIDD_NOEXCEPT
 {
     double until = pidd__now() + (double)milliseconds;
     if (!what || what > (PIDD_PICTURE | PIDD_POINTER)) {
@@ -1812,7 +1830,8 @@ PIDD_API pidd_result pidd_frames_wait(pidd_frames *frames, unsigned what, DWORD 
 // alone. The kernel's calls under it take a name, in its own form, and the
 // rights that are wanted.
 PIDD_API pidd_result pidd_frames_handle(pidd_frames *frames, pidd_object object,
-                                        unsigned long long number, HANDLE *handle)
+                                        unsigned long long number,
+                                        HANDLE *handle) PIDD_NOEXCEPT
 {
     struct {
         USHORT length, room;
@@ -1971,7 +1990,7 @@ static void pidd__tell(const unsigned long long *words, pidd_picture *picture)
     picture->whole_until = words[PIDD__P_WHOLE_UNTIL];
 }
 
-PIDD_API pidd_result pidd_frames_take(pidd_frames *frames, pidd_picture *picture)
+PIDD_API pidd_result pidd_frames_take(pidd_frames *frames, pidd_picture *picture) PIDD_NOEXCEPT
 {
     unsigned long long words[PIDD__P_WORDS], again[PIDD__P_WORDS];
     HRESULT hr;
@@ -2039,7 +2058,7 @@ PIDD_API pidd_result pidd_frames_take(pidd_frames *frames, pidd_picture *picture
     return PIDD_NOTHING;
 }
 
-PIDD_API int pidd_frames_whole(pidd_frames *frames, const pidd_picture *picture)
+PIDD_API int pidd_frames_whole(pidd_frames *frames, const pidd_picture *picture) PIDD_NOEXCEPT
 {
     unsigned long long words[PIDD__P_WORDS];
     int whole = pidd__read(frames->section + PIDD__W_PICTURE, words, PIDD__P_WORDS) &&
@@ -2052,14 +2071,15 @@ PIDD_API int pidd_frames_whole(pidd_frames *frames, const pidd_picture *picture)
     return whole;
 }
 
-PIDD_API int pidd_frames_shares(pidd_frames *frames, unsigned long long buffer)
+PIDD_API int pidd_frames_shares(pidd_frames *frames, unsigned long long buffer) PIDD_NOEXCEPT
 {
     unsigned long long words[PIDD__P_WORDS];
     return pidd__read(frames->section + PIDD__W_PICTURE, words, PIDD__P_WORDS) &&
            pidd__names(words, buffer);
 }
 
-PIDD_API pidd_result pidd_frames_done(pidd_frames *frames, const pidd_picture *picture)
+PIDD_API pidd_result pidd_frames_done(pidd_frames *frames,
+                                      const pidd_picture *picture) PIDD_NOEXCEPT
 {
     double until = pidd__now() + PIDD__GPU, left;
     unsigned long long done;
@@ -2092,7 +2112,7 @@ PIDD_API pidd_result pidd_frames_done(pidd_frames *frames, const pidd_picture *p
 }
 
 PIDD_API pidd_result pidd_frames_copy(pidd_frames *frames, const pidd_picture *picture,
-                                      ID3D11Texture2D *into)
+                                      ID3D11Texture2D *into) PIDD_NOEXCEPT
 {
     D3D11_TEXTURE2D_DESC desc;
     if (!frames->device || !picture->texture) {
@@ -2108,7 +2128,8 @@ PIDD_API pidd_result pidd_frames_copy(pidd_frames *frames, const pidd_picture *p
     return pidd_frames_done(frames, picture);
 }
 
-PIDD_API pidd_result pidd_frames_pointer(pidd_frames *frames, pidd_pointer *pointer)
+PIDD_API pidd_result pidd_frames_pointer(pidd_frames *frames,
+                                         pidd_pointer *pointer) PIDD_NOEXCEPT
 {
     unsigned long long words[PIDD__C_WORDS], flags;
     if (!pidd__read(frames->section + PIDD__W_POINTER, words, PIDD__C_WORDS) ||
@@ -2143,7 +2164,7 @@ PIDD_API pidd_result pidd_frames_pointer(pidd_frames *frames, pidd_pointer *poin
 }
 
 PIDD_API pidd_result pidd_frames_shape(pidd_frames *frames, const pidd_pointer *pointer,
-                                       void *pixels, size_t size)
+                                       void *pixels, size_t size) PIDD_NOEXCEPT
 {
     // The part: its lock, the shape's number, its length, then its pixels.
     pidd__words part = frames->section + PIDD__W_SHAPE;
