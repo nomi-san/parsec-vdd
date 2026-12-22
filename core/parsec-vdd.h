@@ -352,6 +352,24 @@ static void VddRemoveDisplay(HANDLE vdd, int index)
     VddUpdate(vdd);
 }
 
+/**
+* Switch the GPU that renders the virtual displays (the parent GPU).
+* Windows moves them all at once; the choice lasts until the driver restarts.
+* Needs driver v0.45 and Windows 10 1903.
+*
+* @param vdd The device handle of VDD.
+* @param gpu The LUID of the GPU, e.g. DXGI_ADAPTER_DESC::AdapterLuid.
+* @return TRUE, or FALSE when no GPU has that LUID or the call fails.
+*/
+static BOOL VddSetRenderAdapter(HANDLE vdd, LUID gpu)
+{
+    // Byte 0 stays 0, the LUID takes bytes 1 to 8.
+    BYTE input[1 + sizeof(LUID)] = { 0 };
+    memcpy(input + 1, &gpu, sizeof(gpu));
+
+    return VddIoControl(vdd, VDD_IOCTL_SET_RENDER_ADAPTER, input, sizeof(input)) != (DWORD)-1;
+}
+
 #ifdef __cplusplus
 }
 #endif
