@@ -617,8 +617,8 @@ impl App {
             Some(_) => "t_mirror_cursor_back",
             None => "t_mirror_hotkey_taken",
         };
-        for mirror in &self.mirrors {
-            mirror.set_hint(&t1(hint, &keys.name));
+        for mirror in &mut self.mirrors {
+            mirror.set_hint(t1(hint, &keys.name));
         }
     }
 
@@ -641,7 +641,7 @@ impl App {
                 self.mirrors[at].rename(device_name);
                 self.hint_mirrors();
             }
-            News::From(origin) => self.mirrors[at].origin = Some(origin),
+            News::From(origin) => self.mirrors[at].set_origin(origin),
             News::Ended(why) => {
                 self.mirrors.remove(at);
                 self.hint_mirrors();
@@ -658,7 +658,7 @@ impl App {
             return;
         };
         let ours = mirror.target.driver == DriverKind::Idd;
-        let origin = mirror.origin.as_ref().filter(|_| ours);
+        let origin = mirror.origin().filter(|_| ours);
         match menus::mirror(prefs::mirroring_fps(), origin) {
             Ok(menu) => menus::show(&menu, mirror.hwnd(), None),
             Err(error) => warn!("Can't make the mirror's menu ({error})"),

@@ -115,7 +115,9 @@ pub struct Mirror {
     /// The display's name, `\\.\DISPLAYn`.
     name: String,
     /// Where its pictures come from, once it's watched.
-    pub origin: Option<Origin>,
+    origin: Option<Origin>,
+    /// How to bring the pointer back, for the title.
+    hint: String,
     window: Window,
     asks: Sender<Ask>,
     thread: JoinHandle<()>,
@@ -199,6 +201,7 @@ impl Mirror {
             target,
             name: display.device_name.clone(),
             origin: None,
+            hint: String::new(),
             window,
             asks,
             thread,
@@ -249,12 +252,29 @@ impl Mirror {
     /// The display came back under this name.
     pub fn rename(&mut self, device_name: String) {
         self.name = device_name;
+        self.retitle();
     }
 
-    /// v1's title, and `hint` after it.
-    pub fn set_hint(&self, hint: &str) {
+    /// How to bring the pointer back, as the title says it.
+    pub fn set_hint(&mut self, hint: String) {
+        self.hint = hint;
+        self.retitle();
+    }
+
+    /// Where its pictures come from now.
+    pub fn set_origin(&mut self, origin: Origin) {
+        self.origin = Some(origin);
+        self.retitle();
+    }
+
+    pub fn origin(&self) -> Option<&Origin> {
+        self.origin.as_ref()
+    }
+
+    fn retitle(&self) {
+        let direct = self.origin.as_ref().is_some_and(|origin| origin.direct);
         self.window
-            .set_title(&format!("Mirror - {} - {hint}", self.name));
+            .set_title(&title(&self.name, direct, &self.hint));
     }
 
     /// The way back for a pointer at `at`, when that's on the display: to
@@ -447,6 +467,13 @@ fn screen_for(device_name: &str) -> Option<view::Place> {
         .filter_map(view::place)
         .find(is_other)
         .or(under)
+}
+
+/// v1's title, whether the pictures come straight from the driver, and how to
+/// bring the pointer back. In English but for the last, as v1's was.
+fn title(name: &str, direct: bool, hint: &str) -> String {
+    let source = if direct { " [Direct frames]" } else { "" };
+    format!("Mirror - {name}{source} - {hint}")
 }
 
 /// The size a mirror's window opens with, in pixels: the display's shape,
@@ -886,6 +913,19 @@ mod tests {
         assert_eq!(window_size((1080, 1920), 1.0, (2560, 1400)), (540, 960));
         // A mode not known yet.
         assert_eq!(window_size((0, 0), 1.0, room), (960, 540));
+    }
+
+    #[test]
+    fn the_title_says_when_the_frames_are_direct() {
+        let hint = "Ctrl+Alt+Z brings the cursor back";
+        assert_eq!(
+            title(r"\\.\DISPLAY5", false, hint),
+            r"Mirror - \\.\DISPLAY5 - Ctrl+Alt+Z brings the cursor back"
+        );
+        assert_eq!(
+            title(r"\\.\DISPLAY5", true, hint),
+            r"Mirror - \\.\DISPLAY5 [Direct frames] - Ctrl+Alt+Z brings the cursor back"
+        );
     }
 
     #[test]
