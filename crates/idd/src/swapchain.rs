@@ -69,7 +69,7 @@ use crate::monitor::{self, Handle, Stats, status_word};
 /// class's own sample does.
 const WAIT_MS: u32 = 17;
 
-/// The white of SDR content where HDR is off, in nits, as Windows says it.
+/// The white of SDR content where HDR is off, in nits.
 const SDR_WHITE: u32 = 80;
 
 /// An event the worker waits on, closed when dropped.
@@ -183,6 +183,7 @@ impl Worker {
                 HighPart: render.HighPart,
             },
             shared: Arc::clone(&shared),
+            hdr: stats.hdr.load(Ordering::Relaxed),
             stats,
         };
         let thread = std::thread::Builder::new()
@@ -262,7 +263,15 @@ struct Run {
     next: Handle<core::ffi::c_void>,
     render: LUID,
     shared: Arc<Shared>,
+    /// HDR is on: the mode was committed before the swapchain was assigned.
+    hdr: bool,
     stats: Arc<Stats>,
+}
+
+/// The white of SDR content, from what Windows says of it. **With HDR off it
+/// says the level the person set for HDR all the same**, which isn't in force.
+fn white(hdr: bool, said: u32) -> u32 {
+    if hdr { said } else { SDR_WHITE }
 }
 
 impl Run {
@@ -329,7 +338,7 @@ impl Run {
         self.stats.assigned.store(true, Ordering::Relaxed);
         // Refused one, the driver does without: Windows then draws the pointer
         // into the pictures.
-        let mut cursor = Cursor::setup(self.monitor, slot);
+        let mut cursor = Cursor::setup(self.monitor, slot, self.hdr);
         self.take_pictures(device, cursor.as_mut());
         self.stats.assigned.store(false, Ordering::Relaxed);
     }
@@ -351,8 +360,8 @@ impl Run {
                 self.stats.exposed.store(true, Ordering::Relaxed);
             }
         };
-        // The format and colours the log last told: for the swapchain's first
-        // picture and again on a change.
+        // How the pictures are drawn, as the log last told: for the swapchain's
+        // first and again on a change.
         let mut told = None;
         while !self.shared.stop.is_set() {
             let (hr, surface, meta) = if hdr {
@@ -403,12 +412,23 @@ impl Run {
             }
             self.stats.frames.fetch_add(1, Ordering::Relaxed);
             if let Some(picture) = &surface {
-                let now = (format_name(picture), meta.colour_space);
+                let now = (
+                    format_name(picture),
+                    meta.colour_space,
+                    meta.sdr_white,
+                    meta.hdr10,
+                );
                 if told.as_ref() != Some(&now) {
                     info!(
-                        "pictures, slot={slot} format={} colour={}",
+                        "pictures, slot={slot} format={} colour={} white={}{}",
                         now.0,
-                        colour_name(meta.colour_space.cast_signed())
+                        colour_name(meta.colour_space.cast_signed()),
+                        meta.sdr_white,
+                        if meta.hdr10.is_some() {
+                            ", HDR10 metadata"
+                        } else {
+                            ""
+                        }
                     );
                     told = Some(now);
                 }
@@ -487,7 +507,7 @@ impl Run {
             protected: picture.HwProtectedSurface != 0,
             due: picture.PresentDisplayQPCTime,
             colour_space: picture.SurfaceColorSpace.cast_unsigned(),
-            sdr_white: picture.SdrWhiteLevel,
+            sdr_white: white(self.hdr, picture.SdrWhiteLevel),
             hdr10: *hdr10,
         };
         (hr, handed_over(picture.pSurface.cast()), meta)
@@ -555,6 +575,8 @@ fn colour_name(space: DXGI_COLOR_SPACE_TYPE) -> String {
 struct Cursor {
     monitor: Handle<IDDCX_MONITOR__>,
     slot: usize,
+    /// HDR is on.
+    hdr: bool,
     event: Event,
     shape: Vec<u8>,
     /// As Windows last said it.
@@ -564,7 +586,7 @@ struct Cursor {
 impl Cursor {
     /// After the swapchain's device is set, once per swapchain; asked at once
     /// for what Windows shows, rather than left to the first change.
-    fn setup(monitor: Handle<IDDCX_MONITOR__>, slot: usize) -> Option<Self> {
+    fn setup(monitor: Handle<IDDCX_MONITOR__>, slot: usize, hdr: bool) -> Option<Self> {
         let event = Event::new(false)?;
         let args = IDARG_IN_SETUP_HWCURSOR {
             CursorInfo: IDDCX_CURSOR_CAPS {
@@ -588,6 +610,7 @@ impl Cursor {
         let mut cursor = Self {
             monitor,
             slot,
+            hdr,
             event,
             shape: vec![0; SHAPE_BYTES],
             said: Pointer {
@@ -625,7 +648,7 @@ impl Cursor {
             if nt_success(hr) {
                 self.said.visible = out.IsCursorVisible != 0;
                 self.said.place = (out.PositionValid != 0).then_some((out.X, out.Y));
-                self.said.sdr_white = out.SdrWhiteLevel;
+                self.said.sdr_white = white(self.hdr, out.SdrWhiteLevel);
             }
             (hr, out.IsCursorShapeUpdated, out.CursorShapeInfo)
         } else {

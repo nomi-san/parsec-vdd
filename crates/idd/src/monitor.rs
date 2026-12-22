@@ -95,6 +95,8 @@ pub(crate) struct Stats {
     /// Any program could open the buffers Windows draws in
     /// ([`Entry::EXPOSED`]).
     pub(crate) exposed: AtomicBool,
+    /// The mode the system committed is an HDR one.
+    pub(crate) hdr: AtomicBool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -984,10 +986,11 @@ pub(crate) fn modes_for_monitor(monitor: Handle<IDDCX_MONITOR__>) -> Option<Mode
 pub(crate) fn committed(monitor: Handle<IDDCX_MONITOR__>, mode: Mode, hdr: bool) {
     let mut state = lock();
     if let Some(index) = find(&state, monitor) {
-        if let Some(slot) = state.slots.get_mut(index)
-            && slot.committed.replace(mode) != Some(mode)
-        {
-            slot.stats.exposed.store(false, Ordering::Relaxed);
+        if let Some(slot) = state.slots.get_mut(index) {
+            slot.stats.hdr.store(hdr, Ordering::Relaxed);
+            if slot.committed.replace(mode) != Some(mode) {
+                slot.stats.exposed.store(false, Ordering::Relaxed);
+            }
         }
         let hdr = if hdr { ", HDR" } else { "" };
         info!("mode committed, slot={index} mode={mode}{hdr}");
