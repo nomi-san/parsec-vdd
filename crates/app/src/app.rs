@@ -58,7 +58,8 @@ pub enum UserEvent {
     /// Windows says displays came, went or changed.
     DisplaysChanged,
     /// `vdd custom`, run as administrator for the settings page, ended.
-    Applied(Elevated),
+    /// What `vdd` was run with for the settings page, and how it ended.
+    Applied(Vec<String>, Elevated),
     /// `vdd driver install`, run as administrator, ended.
     Installed(Elevated),
     /// `vdd service install`, run as administrator, ended.
@@ -415,9 +416,10 @@ impl App {
         self.request_redraw();
     }
 
-    /// Save what changed on the page: parsec-idd's settings here, at once;
-    /// Parsec VDD's through `vdd custom` as administrator, which answers
-    /// later. The page closes when all is saved, as v1's did.
+    /// Save what changed on the page: parsec-idd's settings here, at once; who
+    /// may read its frames, and Parsec VDD's settings, through `vdd` as
+    /// administrator, which answers later. The page closes when all is saved,
+    /// as v1's did.
     fn apply_page(&mut self) {
         let owner = self.owner();
         let Some(page) = &mut self.page else {
@@ -442,6 +444,14 @@ impl App {
                 return;
             }
         };
+        let frames = page.idd.frames_words();
+        // What programs will then see, before it's so.
+        if frames.is_some()
+            && page.idd.frames_for_all
+            && !dialog::ask(owner, &t("t_msg_frames_for_all"), true)
+        {
+            return;
+        }
         if let Some(settings) = idd {
             if let Err(error) = parsec_idd::change_settings(&settings) {
                 warn!("Can't save parsec-idd's settings ({error})");
@@ -449,44 +459,74 @@ impl App {
                 return;
             }
             info!("Saved parsec-idd's settings");
+            let for_all = page.idd.frames_for_all;
             page.idd = IddForm::load();
+            page.idd.frames_for_all = for_all;
         }
-        let Some(words) = parsec else {
+        // An administrator's: `vdd` once for each.
+        let runs: Vec<Vec<String>> = parsec.into_iter().chain(frames).collect();
+        if runs.is_empty() {
             self.page = None;
             return;
-        };
+        }
         if !self.complete(&[elevate::VDD]) {
             return;
         }
-        info!("Saving Parsec VDD's settings: vdd {}", words.join(" "));
         if let Some(page) = &mut self.page {
             page.busy = true;
         }
         let proxy = self.proxy.clone();
         let owner = owner.map_or(0, |hwnd| hwnd as usize);
         thread::spawn(move || {
-            let _ = proxy.send_event(UserEvent::Applied(elevate::run_vdd(&words, owner)));
+            let mut last = (Vec::new(), Elevated::Ran(0));
+            for words in runs {
+                info!("Saving settings: vdd {}", words.join(" "));
+                let ended = elevate::run_vdd(&words, owner);
+                last = (words, ended);
+                if !matches!(last.1, Elevated::Ran(0)) {
+                    break;
+                }
+            }
+            let _ = proxy.send_event(UserEvent::Applied(last.0, last.1));
         });
     }
 
-    /// `vdd custom` ended.
-    fn applied(&mut self, ended: Elevated) {
+    /// `vdd` was run with `words` for the settings page, the last there were
+    /// or the first that failed.
+    fn applied(&mut self, words: &[String], ended: Elevated) {
         let owner = self.owner();
         if let Some(page) = &mut self.page {
             page.busy = false;
         }
         match ended {
             Elevated::Ran(0) => {
-                info!("Saved Parsec VDD's settings");
+                info!("Saved the settings");
                 self.page = None;
+                // The mirrors may be allowed the driver's frames now.
+                if words.first().is_some_and(|word| word == "frames") {
+                    let directly = prefs::mirrors_directly();
+                    for mirror in &self.mirrors {
+                        mirror.set_directly(directly);
+                    }
+                }
             }
             Elevated::Ran(code) => {
-                warn!("vdd custom exited with {code}");
+                warn!("vdd {} exited with {code}", words.join(" "));
                 dialog::warn(owner, &t("t_msg_settings_failed"));
             }
-            Elevated::Declined => dialog::warn(owner, &t("t_msg_custom_access_denied")),
+            Elevated::Declined => {
+                let custom = words.first().is_some_and(|word| word == "custom");
+                dialog::warn(
+                    owner,
+                    &t(if custom {
+                        "t_msg_custom_access_denied"
+                    } else {
+                        "t_msg_settings_failed"
+                    }),
+                );
+            }
             Elevated::Failed(why) => {
-                warn!("Can't run vdd custom ({why})");
+                warn!("Can't run vdd ({why})");
                 dialog::warn(owner, &format!("{} ({why})", t("t_msg_settings_failed")));
             }
         }
@@ -1145,7 +1185,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::DisplaysChanged => {
                 self.model_at = self.model_at.min(Instant::now() + SETTLE);
             }
-            UserEvent::Applied(ended) => self.applied(ended),
+            UserEvent::Applied(words, ended) => self.applied(&words, ended),
             UserEvent::Installed(ended) => self.driver_installed(ended),
             UserEvent::ServiceInstalled(ended) => self.service_installed(ended),
             UserEvent::Mirror(id, news) => self.mirror_news(id, news),

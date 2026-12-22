@@ -1,7 +1,7 @@
 //! The settings page, over the home page as v1's custom page was: Parsec
 //! VDD's five custom modes and parent GPU, laid out as v1's, and parsec-idd's
-//! custom modes, GPU, pointer and EDID, each on its tab when both drivers
-//! are installed.
+//! custom modes, GPU, EDID and who may read its frames, each on its tab when
+//! both drivers are installed.
 
 use egui::{
     Align2, Color32, CursorIcon, FontFamily, FontId, Pos2, Rect, Response, Sense, Stroke,
@@ -35,6 +35,8 @@ const ROW_PITCH: f32 = 31.0;
 const BOX_HEIGHT: f32 = 26.0;
 /// The digits a field takes.
 const DIGITS: usize = 5;
+/// How far a check box's words are from its left edge.
+const CHECK_WORDS: f32 = 19.0;
 
 /// A slot's three fields, as typed.
 pub type Slot = [String; 3];
@@ -110,6 +112,10 @@ pub struct IddForm {
     pub edid: Option<Vec<u8>>,
     /// The file it came from, when loaded on this page.
     pub edid_file: Option<String>,
+    /// Any program may read the displays' frames, not administrators' alone:
+    /// an administrator's to change, so not among the settings.
+    pub frames_for_all: bool,
+    saved_frames_for_all: bool,
     saved: parsec_idd::Settings,
     /// Why the settings couldn't be read, if they couldn't.
     pub unreadable: Option<String>,
@@ -129,8 +135,11 @@ impl IddForm {
                 mode.hz.to_string(),
             ];
         }
+        let frames_for_all = parsec_idd::frames::for_all();
         Self {
             slots,
+            frames_for_all,
+            saved_frames_for_all: frames_for_all,
             gpu: saved.gpu,
             gpus: parsec_idd::gpus(),
             edid: saved.edid.clone(),
@@ -161,6 +170,14 @@ impl IddForm {
             edid: self.edid.clone(),
         };
         Ok((wanted != self.saved).then_some(wanted))
+    }
+
+    /// The words for `vdd` that change who may read the frames; none when
+    /// that stays.
+    pub fn frames_words(&self) -> Option<Vec<String>> {
+        let who = if self.frames_for_all { "all" } else { "admin" };
+        (self.frames_for_all != self.saved_frames_for_all)
+            .then(|| vec!["frames".to_string(), who.to_string()])
     }
 
     /// What the GPU field shows.
@@ -240,7 +257,7 @@ impl Page {
             !self.busy,
         );
         let words = home::text(ui, t("t_apply"), 14.0, Color32::WHITE);
-        if self.tab == DriverKind::Parsec {
+        if self.tab == DriverKind::Parsec || self.idd.frames_words().is_some() {
             // v1's: the shield, then the word, as one group.
             let shield = Rect::from_min_size(pos2(689.0, 399.0), vec2(16.0, 16.0));
             ui.painter().image(
@@ -301,43 +318,11 @@ impl Page {
             }
             left += width + 20.0;
         }
-        // Whether this tab's driver takes new displays.
+        // Whether this tab's driver takes new displays, which one always does.
         let checked = self.preferred == self.tab;
         let words = home::text(ui, t("t_use_for_new_displays"), 12.0, LABEL);
-        let right = 740.0;
-        let text_left = right - words.size().x;
-        let check = Rect::from_min_size(pos2(text_left - 19.0, 11.0), vec2(13.0, 13.0));
-        let area = Rect::from_min_max(pos2(check.left() - 2.0, 6.0), pos2(right, 28.0));
-        let response = ui.interact(
-            area,
-            ui.make_persistent_id("prefer"),
-            if checked {
-                Sense::hover()
-            } else {
-                Sense::click_and_drag()
-            },
-        );
-        let border = if response.hovered() && !checked {
-            BOX_HOVER
-        } else {
-            BOX
-        };
-        ui.painter()
-            .rect_stroke(check, 0.0, Stroke::new(1.0, border), StrokeKind::Inside);
-        if checked {
-            let stroke = Stroke::new(1.6, Color32::WHITE);
-            ui.painter().line_segment(
-                [check.min + vec2(3.0, 6.5), check.min + vec2(5.5, 9.0)],
-                stroke,
-            );
-            ui.painter().line_segment(
-                [check.min + vec2(5.5, 9.0), check.min + vec2(10.0, 3.5)],
-                stroke,
-            );
-        }
-        let at = pos2(text_left, check.center().y - words.size().y / 2.0);
-        ui.painter().galley(at, words, LABEL);
-        if response.clicked() {
+        let left = 740.0 - words.size().x - CHECK_WORDS;
+        if check_box(ui, pos2(left, 17.5), "prefer", words, checked, !checked).clicked() {
             actions.push(PageAction::Prefer(self.tab));
         }
     }
@@ -433,6 +418,13 @@ impl Page {
         if combo_box(ui, gpu, "gpu", &self.idd.gpu_label()).clicked() {
             actions.push(PageAction::GpuMenu(gpu.left_bottom()));
         }
+
+        // Who may read the displays straight from the driver, beside it.
+        let words = home::text(ui, t("t_direct_frames_for_all"), 12.0, LABEL);
+        let at = pos2(gpu.right() + 24.0, gpu.center().y);
+        if check_box(ui, at, "frames", words, self.idd.frames_for_all, true).clicked() {
+            self.idd.frames_for_all = !self.idd.frames_for_all;
+        }
     }
 }
 
@@ -513,6 +505,48 @@ fn text_box(ui: &mut Ui, rect: Rect, id: egui::Id, text: &mut String) {
     };
     ui.painter()
         .rect_stroke(rect, 0.0, Stroke::new(1.0, border), StrokeKind::Inside);
+}
+
+/// A check box and its words, `middle` the box's left edge and middle height.
+/// One that can't be changed takes no click.
+fn check_box(
+    ui: &Ui,
+    middle: Pos2,
+    id: &str,
+    words: std::sync::Arc<egui::Galley>,
+    checked: bool,
+    changes: bool,
+) -> Response {
+    let check = Rect::from_min_size(middle - vec2(0.0, 6.5), vec2(13.0, 13.0));
+    let text_at = pos2(check.left() + CHECK_WORDS, middle.y - words.size().y / 2.0);
+    let area = Rect::from_min_max(
+        pos2(check.left() - 2.0, middle.y - 11.5),
+        pos2(text_at.x + words.size().x, middle.y + 10.5),
+    );
+    let response = ui.interact(
+        area,
+        ui.make_persistent_id(id),
+        if changes {
+            Sense::click_and_drag()
+        } else {
+            Sense::hover()
+        },
+    );
+    let border = if response.hovered() && changes {
+        BOX_HOVER
+    } else {
+        BOX
+    };
+    let painter = ui.painter();
+    painter.rect_stroke(check, 0.0, Stroke::new(1.0, border), StrokeKind::Inside);
+    if checked {
+        let stroke = Stroke::new(1.6, Color32::WHITE);
+        let at = |x, y| check.min + vec2(x, y);
+        painter.line_segment([at(3.0, 6.5), at(5.5, 9.0)], stroke);
+        painter.line_segment([at(5.5, 9.0), at(10.0, 3.5)], stroke);
+    }
+    painter.galley(text_at, words, LABEL);
+    response
 }
 
 /// A closed combo box, in the text boxes' style: v1's was WPF's light one,

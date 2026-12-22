@@ -2,13 +2,14 @@
 //! all, to check its look without touching the desktop:
 //!
 //! `ParsecDisplay --snapshot FILE [--page parsec|idd] [--lang CODE] [--scale S]
-//! [--driver parsec|idd] [--installing] [--rename TEXT] [--tiles]`
+//! [--driver parsec|idd] [--installing] [--rename TEXT] [--tiles] [--for-all]`
 //!
 //! `--driver` draws it as with new displays going on that driver, whatever the
 //! settings say: the add button greyed out, or offering to install, and with
 //! `--installing` as while the app installs what that driver needs. `--rename`
 //! draws the rename box over it, for display 2, with TEXT typed. `--tiles`
-//! draws sample displays in place of the real ones (`sample_tiles`).
+//! draws sample displays in place of the real ones (`sample_tiles`), and
+//! `--for-all` ticks the settings page's box for direct frames.
 
 use egui::{Pos2, Rect, ViewportId};
 use egui_directx11::Renderer;
@@ -44,6 +45,7 @@ fn snapshot(args: &[String]) -> Result<String, String> {
     let mut renaming = None;
     let mut tiles = false;
     let mut installing = false;
+    let mut for_all = false;
     let mut words = args.iter();
     while let Some(word) = words.next() {
         let mut value = || {
@@ -56,6 +58,7 @@ fn snapshot(args: &[String]) -> Result<String, String> {
             "--page" => tab = Some(DriverKind::parse(&value()?).ok_or("Unknown page")?),
             "--tiles" => tiles = true,
             "--installing" => installing = true,
+            "--for-all" => for_all = true,
             "--lang" => lang = Some(value()?),
             "--driver" => chosen = Some(DriverKind::parse(&value()?).ok_or("Unknown driver")?),
             "--scale" => scale = value()?.parse().map_err(|_| "Bad scale")?,
@@ -92,6 +95,7 @@ fn snapshot(args: &[String]) -> Result<String, String> {
     let mut page = tab.map(|tab| {
         let mut page = Page::new(model.installed(), drivers::preferred());
         page.tab = tab;
+        page.idd.frames_for_all |= for_all;
         page
     });
     // Twice: the first frame brings the fonts' atlas.

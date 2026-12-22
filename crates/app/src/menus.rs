@@ -355,7 +355,7 @@ pub fn mirror(fps: Option<u32>, origin: Option<&Origin>) -> Result<Menu, String>
 /// Why a display's pictures can't come from the driver, in a word or two.
 fn refusal(why: &NoFrames) -> &'static str {
     match why {
-        NoFrames::Denied => "t_needs_administrator",
+        NoFrames::Denied => "t_not_for_ordinary_programs",
         NoFrames::Older => "t_needs_newer_driver",
         NoFrames::NotShared | NoFrames::OtherGpu => "t_not_on_this_gpu",
         NoFrames::Protected | NoFrames::Failed(_) | NoFrames::Gone => "t_not_available_now",
