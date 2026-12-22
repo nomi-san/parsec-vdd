@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use log::{info, warn};
 use parsec_idd_proto::CONTROL_INTERFACE;
 use parsec_idd_proto::control::{
-    IOCTL_LIST, IOCTL_PLUG, IOCTL_RELOAD, IOCTL_REPLUG, IOCTL_UNPLUG, IOCTL_VERSION, Plug, Plugged,
-    Refused, Replug, Unplug, VERSION, Version,
+    AskFrames, IOCTL_FRAMES, IOCTL_LIST, IOCTL_PLUG, IOCTL_RELOAD, IOCTL_REPLUG, IOCTL_UNPLUG,
+    IOCTL_VERSION, Plug, Plugged, Refused, Replug, Unplug, VERSION, Version,
 };
 use parsec_idd_proto::modes::{Mode, ModeList};
 
@@ -707,6 +707,18 @@ fn control(
         IOCTL_LIST => {
             let list = monitor::list(owner);
             reply(request, |out| list.encode(out))
+        }
+        // Any caller is answered: with names, and opening what they name is
+        // what Windows allows or not.
+        IOCTL_FRAMES => {
+            let ask = match read(request, AskFrames::decode) {
+                Ok(ask) => ask,
+                Err(status) => return (status, 0),
+            };
+            match monitor::frames(ask) {
+                Ok(channel) => reply(request, |out| channel.encode(out)),
+                Err(status) => (status, 0),
+            }
         }
         _ => (STATUS_INVALID_DEVICE_REQUEST, 0),
     }

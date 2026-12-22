@@ -1,5 +1,6 @@
 //! A monitor's swapchain: the worker that gives it a device and takes its
-//! pictures, each let go at once, as the driver shows them nowhere.
+//! pictures, each shared with who asked for them (`frames`) and finished at
+//! once, as the driver shows them nowhere.
 //!
 //! **The worker makes the device, not the callback.** Windows ends a driver
 //! whose assignment or unassignment takes over five seconds, and making a
@@ -25,6 +26,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 use log::{debug, info, warn};
+use parsec_idd_proto::frames::{POINTER_SIDE, Pointer, SHAPE_BYTES, ShapeKind};
 use windows::Win32::Foundation::{HMODULE, LUID};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
 use windows::Win32::Graphics::Direct3D11::{
@@ -48,8 +50,11 @@ use crate::ffi::{
     E_PENDING, IDARG_IN_QUERY_HWCURSOR, IDARG_IN_RELEASEANDACQUIREBUFFER2, IDARG_IN_SETSWAPCHAIN,
     IDARG_IN_SETUP_HWCURSOR, IDARG_IN_SWAPCHAINSETDEVICE, IDARG_OUT_QUERY_HWCURSOR,
     IDARG_OUT_QUERY_HWCURSOR3, IDARG_OUT_RELEASEANDACQUIREBUFFER,
-    IDARG_OUT_RELEASEANDACQUIREBUFFER2, IDDCX_CURSOR_CAPS, IDDCX_METADATA2, IDDCX_MONITOR,
-    IDDCX_MONITOR__, IDDCX_SWAPCHAIN__, IDDCX_XOR_CURSOR_SUPPORT_FULL,
+    IDARG_OUT_RELEASEANDACQUIREBUFFER2, IDDCX_CURSOR_CAPS, IDDCX_CURSOR_SHAPE_INFO,
+    IDDCX_CURSOR_SHAPE_TYPE_ALPHA, IDDCX_CURSOR_SHAPE_TYPE_MASKED_COLOR,
+    IDDCX_HDR10_FRAME_METADATA_TYPE_NEW, IDDCX_HDR10_FRAME_METADATA_TYPE_UNCHANGED,
+    IDDCX_HDR10_METADATA, IDDCX_METADATA2, IDDCX_METADATA2_VALID_FLAGS_HDR10METADATA,
+    IDDCX_MONITOR, IDDCX_MONITOR__, IDDCX_SWAPCHAIN__, IDDCX_XOR_CURSOR_SUPPORT_FULL,
     INDEX_IDARG_IN_RELEASEANDACQUIREBUFFER2, INDEX_IDDCX_CURSOR_CAPS, INDEX_IDDCX_METADATA2,
     NTSTATUS, STATUS_GRAPHICS_INDIRECT_DISPLAY_ABANDON_SWAPCHAIN, STATUS_SUCCESS,
     idd_monitor_query_hardware_cursor, idd_monitor_query_hardware_cursor3,
@@ -57,15 +62,15 @@ use crate::ffi::{
     idd_swapchain_release_and_acquire_buffer, idd_swapchain_release_and_acquire_buffer2,
     idd_swapchain_set_device, nt_success, wdf_object_delete,
 };
+use crate::frames::{self, Meta, Sharing, Source};
 use crate::monitor::{self, Handle, Stats, status_word};
 
 /// How long the worker waits for a picture before asking again, as the
 /// class's own sample does.
 const WAIT_MS: u32 = 17;
 
-/// The largest pointer reported beside the pictures, in pixels a side. A
-/// larger one Windows draws into them.
-const POINTER_SIDE: u32 = 256;
+/// The white of SDR content where HDR is off, in nits, as Windows says it.
+const SDR_WHITE: u32 = 80;
 
 /// An event the worker waits on, closed when dropped.
 #[derive(Debug)]
@@ -152,11 +157,12 @@ pub(crate) struct Worker {
 
 impl Worker {
     fn start(
-        slot: usize,
+        source: Source,
         monitor: Handle<IDDCX_MONITOR__>,
         args: &IDARG_IN_SETSWAPCHAIN,
         stats: Arc<Stats>,
     ) -> Result<Self, NTSTATUS> {
+        let slot = source.slot;
         let render = args.RenderAdapterLuid;
         stats
             .render_luid
@@ -168,7 +174,7 @@ impl Worker {
             ended: AtomicBool::new(false),
         });
         let run = Run {
-            slot,
+            source,
             monitor,
             swapchain: Handle(args.hSwapChain),
             next: Handle(args.hNextSurfaceAvailable.cast()),
@@ -250,7 +256,7 @@ fn device_on(render: LUID) -> windows::core::Result<ID3D11Device> {
 }
 
 struct Run {
-    slot: usize,
+    source: Source,
     monitor: Handle<IDDCX_MONITOR__>,
     swapchain: Handle<IDDCX_SWAPCHAIN__>,
     next: Handle<core::ffi::c_void>,
@@ -261,7 +267,7 @@ struct Run {
 
 impl Run {
     fn run(self) {
-        let slot = self.slot;
+        let slot = self.source.slot;
         // Above normal work, below the compositor's, so a picture is handed
         // back in time beside busy threads.
         // SAFETY: the calling thread's own pseudo-handle.
@@ -295,7 +301,7 @@ impl Run {
     }
 
     fn work(&self, device: &ID3D11Device) {
-        let slot = self.slot;
+        let slot = self.source.slot;
         let set = match device.cast::<IDXGIDevice>() {
             Ok(dxgi) => {
                 let args = IDARG_IN_SWAPCHAINSETDEVICE {
@@ -324,49 +330,27 @@ impl Run {
         // Refused one, the driver does without: Windows then draws the pointer
         // into the pictures.
         let mut cursor = Cursor::setup(self.monitor, slot);
-        self.take_pictures(cursor.as_mut());
+        self.take_pictures(device, cursor.as_mut());
         self.stats.assigned.store(false, Ordering::Relaxed);
     }
 
-    fn take_pictures(&self, mut cursor: Option<&mut Cursor>) {
-        let slot = self.slot;
+    fn take_pictures(&self, device: &ID3D11Device, mut cursor: Option<&mut Cursor>) {
+        let slot = self.source.slot;
         let hdr = crate::driver::hdr();
-        // The colour space the log last told, with the format of a picture in
-        // it: told for the swapchain's first picture and again on a change.
+        let mut sharing = Sharing::new(self.source, device);
+        // The last picture, the driver's until it asks for the next: for a
+        // program that asks for frames while the desktop is still.
+        let mut held: Option<(IUnknown, Meta)> = None;
+        // The HDR10 metadata now in force, which a picture may leave as it is.
+        let mut hdr10 = None;
+        // The format and colours the log last told: for the swapchain's first
+        // picture and again on a change.
         let mut told = None;
         while !self.shared.stop.is_set() {
-            let (hr, surface, space) = if hdr {
-                let mut args = IDARG_IN_RELEASEANDACQUIREBUFFER2 {
-                    Size: idd_size::<IDARG_IN_RELEASEANDACQUIREBUFFER2>(
-                        INDEX_IDARG_IN_RELEASEANDACQUIREBUFFER2,
-                    ),
-                    AcquireSystemMemoryBuffer: 0,
-                };
-                let mut acquired = IDARG_OUT_RELEASEANDACQUIREBUFFER2 {
-                    MetaData: IDDCX_METADATA2 {
-                        Size: idd_size::<IDDCX_METADATA2>(INDEX_IDDCX_METADATA2),
-                        ..Default::default()
-                    },
-                };
-                // SAFETY: the swapchain this worker took; live arguments.
-                let hr = unsafe {
-                    idd_swapchain_release_and_acquire_buffer2(
-                        self.swapchain.0,
-                        &raw mut args,
-                        &raw mut acquired,
-                    )
-                };
-                let picture = &acquired.MetaData;
-                (hr, picture.pSurface, picture.SurfaceColorSpace)
+            let (hr, surface, meta) = if hdr {
+                self.acquire_hdr(&mut hdr10)
             } else {
-                let mut acquired = IDARG_OUT_RELEASEANDACQUIREBUFFER::default();
-                // SAFETY: the swapchain this worker took.
-                let hr = unsafe {
-                    idd_swapchain_release_and_acquire_buffer(self.swapchain.0, &raw mut acquired)
-                };
-                // This call's pictures are all sRGB.
-                let space = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
-                (hr, acquired.MetaData.pSurface, space)
+                self.acquire()
             };
             if hr == E_PENDING {
                 // The pointer's event when there is one: a wait may not name
@@ -390,6 +374,12 @@ impl Run {
                     }
                     return;
                 }
+                match cursor.as_deref() {
+                    Some(cursor) => sharing.pointer(&cursor.said, cursor.pixels()),
+                    // None set up: Windows draws it into the pictures.
+                    None => sharing.pointer(&Pointer::default(), &[]),
+                }
+                sharing.rest(held.as_ref());
                 continue;
             }
             if hr == DXGI_ERROR_ACCESS_LOST {
@@ -403,20 +393,19 @@ impl Run {
                 return;
             }
             self.stats.frames.fetch_add(1, Ordering::Relaxed);
-            if !surface.is_null() {
-                // SAFETY: the reference the acquire handed over, the driver's
-                // to release.
-                let picture = unsafe { IUnknown::from_raw(surface.cast()) };
-                if told != Some(space) {
+            if let Some(picture) = &surface {
+                let now = (format_name(picture), meta.colour_space);
+                if told.as_ref() != Some(&now) {
                     info!(
                         "pictures, slot={slot} format={} colour={}",
-                        format_name(&picture),
-                        colour_name(space)
+                        now.0,
+                        colour_name(meta.colour_space.cast_signed())
                     );
-                    told = Some(space);
+                    told = Some(now);
                 }
-                drop(picture);
+                sharing.picture(picture, &meta);
             }
+            held = surface.map(|picture| (picture, meta));
             // SAFETY: the swapchain this worker took.
             let hr = unsafe { idd_swapchain_finished_processing_frame(self.swapchain.0) };
             if hr < 0 {
@@ -425,6 +414,101 @@ impl Run {
             }
         }
     }
+
+    /// Ask for the next picture: how that went, and the picture with what
+    /// Windows says of it.
+    fn acquire(&self) -> (i32, Option<IUnknown>, Meta) {
+        let mut acquired = IDARG_OUT_RELEASEANDACQUIREBUFFER::default();
+        // SAFETY: the swapchain this worker took.
+        let hr = unsafe {
+            idd_swapchain_release_and_acquire_buffer(self.swapchain.0, &raw mut acquired)
+        };
+        let picture = &acquired.MetaData;
+        let meta = Meta {
+            taken: frames::counter(),
+            frame: picture.PresentationFrameNumber,
+            protected: picture.HwProtectedSurface != 0,
+            due: picture.PresentDisplayQPCTime,
+            // This call's pictures are all sRGB.
+            colour_space: DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709.cast_unsigned(),
+            sdr_white: SDR_WHITE,
+            hdr10: None,
+        };
+        (hr, handed_over(picture.pSurface.cast()), meta)
+    }
+
+    /// The same of an adapter that takes HDR. `hdr10` is the metadata in
+    /// force, kept from one picture to the next.
+    fn acquire_hdr(&self, hdr10: &mut Option<[u16; 12]>) -> (i32, Option<IUnknown>, Meta) {
+        let mut args = IDARG_IN_RELEASEANDACQUIREBUFFER2 {
+            Size: idd_size::<IDARG_IN_RELEASEANDACQUIREBUFFER2>(
+                INDEX_IDARG_IN_RELEASEANDACQUIREBUFFER2,
+            ),
+            AcquireSystemMemoryBuffer: 0,
+        };
+        let mut acquired = IDARG_OUT_RELEASEANDACQUIREBUFFER2 {
+            MetaData: IDDCX_METADATA2 {
+                Size: idd_size::<IDDCX_METADATA2>(INDEX_IDDCX_METADATA2),
+                ..Default::default()
+            },
+        };
+        // SAFETY: the swapchain this worker took; live arguments.
+        let hr = unsafe {
+            idd_swapchain_release_and_acquire_buffer2(
+                self.swapchain.0,
+                &raw mut args,
+                &raw mut acquired,
+            )
+        };
+        let picture = &acquired.MetaData;
+        if hr >= 0 {
+            let said = &picture.Hdr10FrameMetaData;
+            let valid = picture.ValidFlags & IDDCX_METADATA2_VALID_FLAGS_HDR10METADATA != 0;
+            if valid && said.Type == IDDCX_HDR10_FRAME_METADATA_TYPE_NEW {
+                *hdr10 = Some(hdr10_words(&said.NewMetaData));
+            } else if !valid || said.Type != IDDCX_HDR10_FRAME_METADATA_TYPE_UNCHANGED {
+                // The monitor's own, or none.
+                *hdr10 = None;
+            }
+        }
+        let meta = Meta {
+            taken: frames::counter(),
+            frame: picture.PresentationFrameNumber,
+            protected: picture.HwProtectedSurface != 0,
+            due: picture.PresentDisplayQPCTime,
+            colour_space: picture.SurfaceColorSpace.cast_unsigned(),
+            sdr_white: picture.SdrWhiteLevel,
+            hdr10: *hdr10,
+        };
+        (hr, handed_over(picture.pSurface.cast()), meta)
+    }
+}
+
+/// The reference an acquire handed over, the driver's to release; none where
+/// it handed over nothing.
+fn handed_over(surface: *mut core::ffi::c_void) -> Option<IUnknown> {
+    // SAFETY: a reference of the driver's own, taken over once.
+    (!surface.is_null()).then(|| unsafe { IUnknown::from_raw(surface) })
+}
+
+/// A program's HDR10 metadata, in the class's order.
+fn hdr10_words(data: &IDDCX_HDR10_METADATA) -> [u16; 12] {
+    let ([rx, ry], [gx, gy]) = (data.RedPrimary, data.GreenPrimary);
+    let ([bx, by], [wx, wy]) = (data.BluePrimary, data.WhitePoint);
+    [
+        rx,
+        ry,
+        gx,
+        gy,
+        bx,
+        by,
+        wx,
+        wy,
+        data.MaxMasteringLuminance,
+        data.MinMasteringLuminance,
+        data.MaxContentLightLevel,
+        data.MaxFrameAverageLightLevel,
+    ]
 }
 
 /// A picture's format as the log tells it: the three the system composes in
@@ -456,14 +540,15 @@ fn colour_name(space: DXGI_COLOR_SPACE_TYPE) -> String {
 }
 
 /// The hardware cursor: Windows draws no pointer into the pictures and
-/// reports its shape and position instead, which nobody here needs -- what
-/// duplicates the display hears them from Windows itself.
+/// reports its shape and position instead, for who reads the monitor's frames
+/// -- what duplicates the display hears them from Windows itself.
 struct Cursor {
     monitor: Handle<IDDCX_MONITOR__>,
     slot: usize,
     event: Event,
     shape: Vec<u8>,
-    last_shape: u32,
+    /// As Windows last said it.
+    said: Pointer,
 }
 
 impl Cursor {
@@ -494,18 +579,28 @@ impl Cursor {
             monitor,
             slot,
             event,
-            shape: vec![0; (POINTER_SIDE * POINTER_SIDE * 4) as usize],
-            last_shape: 0,
+            shape: vec![0; SHAPE_BYTES],
+            said: Pointer {
+                hardware: true,
+                ..Default::default()
+            },
         };
         cursor.query();
         Some(cursor)
+    }
+
+    /// The pixels of the shape last said.
+    fn pixels(&self) -> &[u8] {
+        self.shape
+            .get(..self.said.shape_bytes())
+            .unwrap_or_default()
     }
 
     /// Ask what Windows shows now, as it expects of a driver it signals new
     /// cursor data to.
     fn query(&mut self) {
         let args = IDARG_IN_QUERY_HWCURSOR {
-            LastShapeId: self.last_shape,
+            LastShapeId: self.said.shape,
             ShapeBufferSizeInBytes: self.shape.len() as u32,
             pShapeBuffer: self.shape.as_mut_ptr(),
         };
@@ -517,18 +612,24 @@ impl Cursor {
             let hr = unsafe {
                 idd_monitor_query_hardware_cursor3(self.monitor.0, &raw const args, &raw mut out)
             };
-            (hr, out.IsCursorShapeUpdated, out.CursorShapeInfo.ShapeId)
+            if nt_success(hr) {
+                self.said.visible = out.IsCursorVisible != 0;
+                self.said.place = (out.PositionValid != 0).then_some((out.X, out.Y));
+                self.said.sdr_white = out.SdrWhiteLevel;
+            }
+            (hr, out.IsCursorShapeUpdated, out.CursorShapeInfo)
         } else {
             let mut out = IDARG_OUT_QUERY_HWCURSOR::default();
             // SAFETY: as above.
             let status = unsafe {
                 idd_monitor_query_hardware_cursor(self.monitor.0, &raw const args, &raw mut out)
             };
-            (
-                status,
-                out.IsCursorShapeUpdated,
-                out.CursorShapeInfo.ShapeId,
-            )
+            if nt_success(status) {
+                self.said.visible = out.IsCursorVisible != 0;
+                self.said.place = self.said.visible.then_some((out.X, out.Y));
+                self.said.sdr_white = SDR_WHITE;
+            }
+            (status, out.IsCursorShapeUpdated, out.CursorShapeInfo)
         };
         if !nt_success(status) {
             debug!(
@@ -536,9 +637,33 @@ impl Cursor {
                 self.slot,
                 status_word(status)
             );
-        } else if updated != 0 && shape != 0 {
-            self.last_shape = shape;
+        } else if updated != 0 {
+            self.take_shape(&shape);
         }
+    }
+
+    /// A shape came with the answer, its pixels in the buffer. **Only then is
+    /// its number the last one**: with the pointer hidden Windows says nothing
+    /// of the shape, and one set meanwhile comes when it shows again.
+    fn take_shape(&mut self, shape: &IDDCX_CURSOR_SHAPE_INFO) {
+        let kind = match shape.CursorType {
+            IDDCX_CURSOR_SHAPE_TYPE_ALPHA => ShapeKind::Colour,
+            IDDCX_CURSOR_SHAPE_TYPE_MASKED_COLOR => ShapeKind::MaskedColour,
+            _ => return,
+        };
+        let bytes = u64::from(shape.Pitch) * u64::from(shape.Height);
+        if shape.ShapeId == 0 || bytes > self.shape.len() as u64 {
+            return;
+        }
+        self.said = Pointer {
+            shape: shape.ShapeId,
+            kind: Some(kind),
+            width: shape.Width,
+            height: shape.Height,
+            pitch: shape.Pitch,
+            hot: (shape.XHot, shape.YHot),
+            ..self.said
+        };
     }
 }
 
@@ -555,8 +680,13 @@ pub(crate) unsafe extern "C" fn assign(
     // Begun before anything else, and ended on every way out below: an
     // unassignment that comes meanwhile waits for the end and finds the
     // worker started here.
-    let (slot, stats, stale) = match monitor::begin_assign(monitor) {
-        monitor::Assignment::Proceed { slot, stats, stale } => (slot, stats, stale),
+    let render = monitor::luid_value(args.RenderAdapterLuid);
+    let (source, stats, stale) = match monitor::begin_assign(monitor, render) {
+        monitor::Assignment::Proceed {
+            source,
+            stats,
+            stale,
+        } => (source, stats, stale),
         monitor::Assignment::Refused => {
             info!("a swapchain for a monitor not known or departing, abandoned");
             return STATUS_GRAPHICS_INDIRECT_DISPLAY_ABANDON_SWAPCHAIN;
@@ -564,11 +694,11 @@ pub(crate) unsafe extern "C" fn assign(
     };
     if let Some(stale) = stale {
         if stale.running() {
-            warn!("a worker outlived its swapchain, slot={slot}");
+            warn!("a worker outlived its swapchain, slot={}", source.slot);
         }
         stale.stop_and_leave();
     }
-    let (status, worker) = match Worker::start(slot, monitor, args, stats) {
+    let (status, worker) = match Worker::start(source, monitor, args, stats) {
         Ok(worker) => (STATUS_SUCCESS, Some(worker)),
         Err(status) => (status, None),
     };

@@ -1,6 +1,7 @@
 //! parsec-idd: an indirect display adapter whose monitors Windows composes
 //! desktops for, plugged through a control interface (`parsec-idd-proto`).
-//! The pictures go nowhere: what wants them duplicates the display, as any.
+//! The driver shows the pictures nowhere. What wants them duplicates the
+//! display, as any, or asks the driver for them (`frames`).
 //!
 //! A user-mode driver. Windows' driver host loads this library and calls the
 //! user-mode framework's entry point, which the framework's stub library
@@ -15,6 +16,7 @@
 mod driver;
 mod ffi;
 mod file;
+mod frames;
 mod log;
 mod monitor;
 mod swapchain;

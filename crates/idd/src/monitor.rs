@@ -21,8 +21,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::ThreadId;
 
 use log::{info, warn};
-use parsec_idd_proto::control::{Entry, Lifetime, List, Plug, Plugged};
+use parsec_idd_proto::control::{AskFrames, Channel, Entry, Lifetime, List, Plug, Plugged};
 use parsec_idd_proto::edid::{Edid, Name};
+use parsec_idd_proto::frames::Monitor;
 use parsec_idd_proto::modes::{Mode, ModeList};
 use parsec_idd_proto::settings::{GpuChoice, Settings};
 use parsec_idd_proto::{DEVICE, MAX_MONITORS, PROVIDER, container_id};
@@ -46,6 +47,7 @@ use crate::ffi::{
     wdf_object_delete,
 };
 use crate::file;
+use crate::frames::{self, Readers, Source};
 use crate::swapchain::Worker;
 
 /// A framework handle: the name of an object the framework owns.
@@ -101,9 +103,15 @@ enum Phase {
     Departing,
 }
 
+/// The last number given to a monitor.
+static NUMBER: AtomicU64 = AtomicU64::new(0);
+
 #[derive(Debug)]
 struct Slot {
     phase: Phase,
+    /// Another for each monitor plugged, which one plugged again keeps: what
+    /// a program that reads its frames tells it by.
+    number: u64,
     monitor: Handle<IDDCX_MONITOR__>,
     /// The handle that plugged it, whose end unplugs it; none for a kept one.
     owner: Handle<WDFFILEOBJECT__>,
@@ -133,6 +141,7 @@ impl Slot {
     fn free() -> Self {
         Self {
             phase: Phase::Free,
+            number: 0,
             monitor: Handle::NONE,
             owner: Handle::NONE,
             kept: false,
@@ -155,6 +164,15 @@ impl Slot {
     /// for a kept one.
     fn answers_to(&self, asker: Handle<WDFFILEOBJECT__>) -> bool {
         self.kept || self.owner == asker
+    }
+
+    /// The monitor, as who reads its frames is told of it.
+    fn told(&self) -> Monitor {
+        Monitor {
+            number: self.number,
+            os_target_id: self.os_target_id,
+            os_adapter_luid: self.os_adapter_luid,
+        }
     }
 }
 
@@ -258,9 +276,14 @@ fn luid_of(value: u64) -> LUID {
     }
 }
 
-/// A new device in this host process: nothing of a previous one carries over.
+/// A new device in this host process: nothing of a previous one carries over,
+/// and who reads a monitor's frames is told that it's gone.
 pub(crate) fn reset() {
-    *lock() = State::new();
+    let mut state = lock();
+    *state = State::new();
+    for (index, slot) in state.slots.iter().enumerate() {
+        frames::say(index, &slot.told());
+    }
 }
 
 const fn wide<const N: usize>(text: &str) -> [u16; N] {
@@ -515,8 +538,10 @@ fn named_in_log(name: Option<&Name>) -> String {
 }
 
 fn release_slot(index: usize) {
-    if let Some(slot) = lock().slots.get_mut(index) {
+    let mut state = lock();
+    if let Some(slot) = state.slots.get_mut(index) {
         *slot = Slot::free();
+        frames::say(index, &slot.told());
     }
 }
 
@@ -564,6 +589,7 @@ fn plug_monitor(owner: Handle<WDFFILEOBJECT__>, plug: Plug) -> Result<Plugged, N
             .ok_or(STATUS_INSUFFICIENT_RESOURCES)?;
         *entry = Slot {
             phase: Phase::Arriving,
+            number: NUMBER.fetch_add(1, Ordering::Relaxed) + 1,
             owner,
             kept: plug.lifetime == Lifetime::Kept,
             restore: plug.restore,
@@ -616,6 +642,7 @@ fn settle(index: usize, target: u32, luid: u64) -> bool {
     };
     entry.os_target_id = target;
     entry.os_adapter_luid = luid;
+    frames::say(index, &entry.told());
     if entry.orphaned {
         entry.phase = Phase::Departing;
         return true;
@@ -872,6 +899,24 @@ pub(crate) fn list(asker: Handle<WDFFILEOBJECT__>) -> List {
     list
 }
 
+/// Answer a request for the frames of the monitor at a target.
+pub(crate) fn frames(ask: AskFrames) -> Result<Channel, NTSTATUS> {
+    let state = lock();
+    let (index, slot) = state
+        .slots
+        .iter()
+        .enumerate()
+        .find(|(_, slot)| {
+            matches!(slot.phase, Phase::Live | Phase::Replugging)
+                && slot.os_target_id == ask.os_target_id
+                && slot.os_adapter_luid == ask.os_adapter_luid
+        })
+        .ok_or(STATUS_INVALID_PARAMETER)?;
+    // Under the lock, so what it's told of the monitor is not overtaken by
+    // the monitor's end.
+    frames::ask(index, &slot.told(), Readers::Administrators).ok_or(STATUS_INSUFFICIENT_RESOURCES)
+}
+
 /// The modes of the monitor whose description this is: the slot whose EDID
 /// it is, byte for byte.
 pub(crate) fn modes_for_description(description: &[u8]) -> Option<ModeList> {
@@ -915,11 +960,11 @@ pub(crate) fn committed(monitor: Handle<IDDCX_MONITOR__>, mode: Mode, hdr: bool)
 
 /// What an assignment of a monitor may do.
 pub(crate) enum Assignment {
-    /// Start a worker for the slot, reporting into its counters; `stale` is a
-    /// worker still there, whose swapchain the system has taken back without
-    /// an unassignment here.
+    /// Start a worker for the monitor `source` says, reporting into its
+    /// counters; `stale` is a worker still there, whose swapchain the system
+    /// has taken back without an unassignment here.
     Proceed {
-        slot: usize,
+        source: Source,
         stats: Arc<Stats>,
         stale: Option<Worker>,
     },
@@ -927,9 +972,10 @@ pub(crate) enum Assignment {
     Refused,
 }
 
-/// Begin assigning this monitor a swapchain on this thread. **Every
-/// assignment begun is ended** ([`end_assign`]): an unassignment waits for it.
-pub(crate) fn begin_assign(monitor: Handle<IDDCX_MONITOR__>) -> Assignment {
+/// Begin assigning this monitor a swapchain on this thread, rendered on the
+/// GPU of the LUID `render`. **Every assignment begun is ended**
+/// ([`end_assign`]): an unassignment waits for it.
+pub(crate) fn begin_assign(monitor: Handle<IDDCX_MONITOR__>, render: u64) -> Assignment {
     let mut state = lock();
     let Some(index) = find(&state, monitor) else {
         return Assignment::Refused;
@@ -941,8 +987,17 @@ pub(crate) fn begin_assign(monitor: Handle<IDDCX_MONITOR__>) -> Assignment {
         return Assignment::Refused;
     }
     slot.assigning = Some(std::thread::current().id());
+    let mode = slot
+        .committed
+        .or(slot.modes.map(|modes| modes.preferred()))
+        .unwrap_or_default();
     Assignment::Proceed {
-        slot: index,
+        source: Source {
+            slot: index,
+            monitor: slot.number,
+            render_luid: render,
+            refresh: (mode.refresh_hz, 1),
+        },
         stats: Arc::clone(&slot.stats),
         stale: slot.worker.take(),
     }
