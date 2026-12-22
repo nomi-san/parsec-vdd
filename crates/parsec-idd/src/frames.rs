@@ -43,7 +43,8 @@ use windows_sys::Win32::System::Memory::{
     FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile,
 };
 use windows_sys::Win32::System::Registry::{
-    HKEY_LOCAL_MACHINE, REG_DWORD, RRF_RT_REG_DWORD, RegDeleteKeyValueW, RegGetValueW,
+    HKEY, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, REG_DWORD, RRF_RT_REG_DWORD, RegCloseKey,
+    RegDeleteKeyValueW, RegDeleteKeyW, RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW,
     RegSetKeyValueW,
 };
 use windows_sys::Win32::System::Threading::{
@@ -66,12 +67,16 @@ const BEFORE: &str = if cfg!(test) { "" } else { "Global\\" };
 /// Whether any program of a person signed in may read the displays' frames,
 /// and not administrators' alone.
 pub fn for_all() -> bool {
-    let (key, name) = (wide(SWITCHES), wide(FRAMES_FOR_ALL));
+    is_on(HKEY_LOCAL_MACHINE, SWITCHES)
+}
+
+fn is_on(root: HKEY, key: &str) -> bool {
+    let (key, name) = (wide(key), wide(FRAMES_FOR_ALL));
     let (mut on, mut size) = (0u32, size_of::<u32>() as u32);
     // SAFETY: names ended by a zero, and room for a number of the size said.
     let read = unsafe {
         RegGetValueW(
-            HKEY_LOCAL_MACHINE,
+            root,
             key.as_ptr(),
             name.as_ptr(),
             RRF_RT_REG_DWORD,
@@ -87,13 +92,18 @@ pub fn for_all() -> bool {
 /// administrators' alone again, which the driver sees within a second: it
 /// takes an administrator, and answers with Windows' error where it's none.
 pub fn set_for_all(on: bool) -> Result<(), u32> {
-    let (key, name) = (wide(SWITCHES), wide(FRAMES_FOR_ALL));
+    turn(HKEY_LOCAL_MACHINE, SWITCHES, on)
+}
+
+/// Off, the switch is gone, and so is its key where nothing else is in it.
+fn turn(root: HKEY, key: &str, on: bool) -> Result<(), u32> {
+    let (key, name) = (wide(key), wide(FRAMES_FOR_ALL));
     let value = 1u32;
     // SAFETY: names ended by a zero, and a number of the size said.
     let error = unsafe {
         if on {
             RegSetKeyValueW(
-                HKEY_LOCAL_MACHINE,
+                root,
                 key.as_ptr(),
                 name.as_ptr(),
                 REG_DWORD,
@@ -101,14 +111,46 @@ pub fn set_for_all(on: bool) -> Result<(), u32> {
                 size_of::<u32>() as u32,
             )
         } else {
-            RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), name.as_ptr())
+            RegDeleteKeyValueW(root, key.as_ptr(), name.as_ptr())
         }
     };
+    if !on && is_empty(root, &key) {
+        // SAFETY: a name ended by a zero. Left behind, it says nothing.
+        unsafe { RegDeleteKeyW(root, key.as_ptr()) };
+    }
     match error {
         ERROR_SUCCESS => Ok(()),
         // Off already.
         ERROR_FILE_NOT_FOUND if !on => Ok(()),
         error => Err(error),
+    }
+}
+
+/// Whether a key is there with nothing in it.
+fn is_empty(root: HKEY, key: &[u16]) -> bool {
+    let (mut open, mut keys, mut values) = (std::ptr::null_mut(), 0u32, 0u32);
+    let none = std::ptr::null_mut::<u32>;
+    // SAFETY: a name ended by a zero; `open` takes the key, closed once.
+    unsafe {
+        if RegOpenKeyExW(root, key.as_ptr(), 0, KEY_QUERY_VALUE, &mut open) != ERROR_SUCCESS {
+            return false;
+        }
+        let told = RegQueryInfoKeyW(
+            open,
+            std::ptr::null_mut(),
+            none(),
+            std::ptr::null(),
+            &mut keys,
+            none(),
+            none(),
+            &mut values,
+            none(),
+            none(),
+            none(),
+            std::ptr::null_mut(),
+        );
+        RegCloseKey(open);
+        told == ERROR_SUCCESS && keys == 0 && values == 0
     }
 }
 
@@ -625,7 +667,69 @@ mod scenes;
 
 #[cfg(test)]
 mod tests {
+    use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
+
     use super::*;
+
+    /// A key of this test's own, of the person's that runs it.
+    struct Key(String);
+
+    impl Drop for Key {
+        fn drop(&mut self) {
+            // SAFETY: a name ended by a zero.
+            unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, wide(&self.0).as_ptr()) };
+        }
+    }
+
+    impl Key {
+        fn is_there(&self) -> bool {
+            let mut open = std::ptr::null_mut();
+            let name = wide(&self.0);
+            // SAFETY: a name ended by a zero; the key is closed once.
+            unsafe {
+                let there = RegOpenKeyExW(
+                    HKEY_CURRENT_USER,
+                    name.as_ptr(),
+                    0,
+                    KEY_QUERY_VALUE,
+                    &mut open,
+                ) == ERROR_SUCCESS;
+                if there {
+                    RegCloseKey(open);
+                }
+                there
+            }
+        }
+    }
+
+    #[test]
+    fn a_switch_turned_off_leaves_nothing_behind() {
+        let id = std::process::id();
+        let key = Key(format!("SOFTWARE\\ParsecDisplay-test-{id}"));
+        let is_on = || is_on(HKEY_CURRENT_USER, &key.0);
+        let turn = |on| turn(HKEY_CURRENT_USER, &key.0, on);
+        assert!(!is_on());
+        assert_eq!(turn(false), Ok(()), "off already");
+        assert_eq!((turn(true), is_on()), (Ok(()), true));
+        assert_eq!((turn(false), is_on()), (Ok(()), false));
+        assert!(!key.is_there());
+        // What else is kept there stays, and its key with it.
+        let other = 5u32;
+        // SAFETY: names ended by a zero, and a number of the size said.
+        let kept = unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                wide(&key.0).as_ptr(),
+                wide("Other").as_ptr(),
+                REG_DWORD,
+                (&raw const other).cast(),
+                size_of::<u32>() as u32,
+            )
+        };
+        assert_eq!(kept, ERROR_SUCCESS);
+        assert_eq!((turn(true), turn(false)), (Ok(()), Ok(())));
+        assert!(!is_on() && key.is_there());
+    }
 
     impl scenes::Reader for Frames {
         type Taken = Taken;
