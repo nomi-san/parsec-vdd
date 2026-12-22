@@ -181,6 +181,7 @@ VddStatus VddSetRenderAdapter(HANDLE vdd, LUID gpu);
 
 - Renders all virtual displays on the GPU with that LUID, e.g. `AdapterLuid` of its `DXGI_ADAPTER_DESC1`. Windows moves them at once, and the choice lasts until the driver restarts.
 - After `VDD_OK` Windows may still pick another GPU, e.g. when that one is stopped.
+- A program that captures a display loses it when it moves. Capture it again with a device on the new GPU, the one whose `EnumOutputs` lists the display now, and expect to lose it a few more times in the first second or two.
 - Needs driver 0.45 and Windows 10 1903.
 - DXGI lists each virtual display adapter too, under its GPU's name but with a LUID of its own, which is no GPU to choose. [PARSEC_VDD_RE.md](./PARSEC_VDD_RE.md), section 13, tells them apart.
 
