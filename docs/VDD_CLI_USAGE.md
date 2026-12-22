@@ -95,6 +95,10 @@ A Parsec VDD display lives only while something pings the driver, which is the
 service's work: without the service running, `vdd add` refuses on Parsec VDD
 and says so. A parsec-idd display needs nothing running.
 
+Leave ParsecDisplay in the tray all the same: it keeps virtual displays awake.
+Without it, or a host that does so, Windows 11 can freeze the whole desktop for
+up to a second now and then.
+
 A parsec-idd display comes back when Windows starts, at the mode it had, while
 `restore = on` in `%ProgramData%\ParsecDisplay\settings.conf`: the default,
 and what the app's **Restore displays** option sets. Turning the option off or

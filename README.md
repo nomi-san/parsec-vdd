@@ -198,6 +198,15 @@ task at logon, or use the service-based fork
 [ParsecVDA-Always-Connected](https://github.com/timminator/ParsecVDA-Always-Connected)
 for a single display.
 
+### 4. The desktop freezes for a moment
+
+While there is a virtual display, of any driver, Windows 11 can stop drawing the
+whole desktop now and then, real monitors included, for up to a second. It lets
+the virtual display's refresh signal fall asleep, and the next picture waits for
+it. The app keeps virtual displays awake while it runs, so leave it in the tray.
+A host can do the same with a thread for each display that calls
+`IDXGIOutput::WaitForVBlank` over and over.
+
 ## 🤔 Comparison with other IDDs
 
 | Project                        | Iddcx version | Signed | Gaming | HDR | H-Cursor | Tweakable | Controller |

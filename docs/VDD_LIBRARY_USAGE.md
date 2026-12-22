@@ -136,6 +136,21 @@ void VddRemoveDisplay(HANDLE vdd, int index);
 
 - Removes the display at the given index.
 
+#### Keep the Display Awake
+
+```cpp
+// On a thread of its own for each display; `output` is its IDXGIOutput.
+while (running) {
+    if (FAILED(output->WaitForVBlank())) {
+        break; // Its mode changed, or it went: find the output again.
+    }
+}
+```
+
+- Windows lets a virtual display's refresh signal fall asleep while no program waits for it. The next picture then waits as well, and the whole desktop with it, for up to a second (seen on Windows 11 24H2). A program that waits for each refresh prevents that.
+- It has to run in the person's session: a service in session 0 can't do it.
+- ParsecDisplay does it for every virtual display while it runs.
+
 #### Set the Render GPU
 
 ```c
