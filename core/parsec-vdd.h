@@ -211,12 +211,12 @@ static HANDLE OpenDeviceHandle(const GUID *interfaceGuid)
                     OPEN_EXISTING,
                     FILE_ATTRIBUTE_NORMAL | FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED | FILE_FLAG_WRITE_THROUGH,
                     NULL);
-
-                if (handle != NULL && handle != INVALID_HANDLE_VALUE)
-                    break;
             }
 
             free(detail);
+
+            if (handle != NULL && handle != INVALID_HANDLE_VALUE)
+                break;
         }
 
         SetupDiDestroyDeviceInfoList(devInfo);
@@ -236,18 +236,18 @@ static void CloseDeviceHandle(HANDLE handle)
 //////////////////////////////////////////////////
 
 // Display name info.
-static const char *VDD_DISPLAY_ID = "PSCCDD0";      // You will see it in registry (HKLM\SYSTEM\CurrentControlSet\Enum\DISPLAY)
-static const char *VDD_DISPLAY_NAME = "ParsecVDA";  // You will see it in the [Advanced display settings] tab.
+static const char *const VDD_DISPLAY_ID = "PSCCDD0";      // You will see it in registry (HKLM\SYSTEM\CurrentControlSet\Enum\DISPLAY)
+static const char *const VDD_DISPLAY_NAME = "ParsecVDA";  // You will see it in the [Advanced display settings] tab.
 
 // Apdater GUID to obtain the device handle.
 // {00b41627-04c4-429e-a26e-0265cf50c8fa}
 static const GUID VDD_ADAPTER_GUID = { 0x00b41627, 0x04c4, 0x429e, { 0xa2, 0x6e, 0x02, 0x65, 0xcf, 0x50, 0xc8, 0xfa } };
-static const char *VDD_ADAPTER_NAME = "Parsec Virtual Display Adapter";
+static const char *const VDD_ADAPTER_NAME = "Parsec Virtual Display Adapter";
 
 // Class and hwid to query device status.
 // {4d36e968-e325-11ce-bfc1-08002be10318}
 static const GUID VDD_CLASS_GUID = { 0x4d36e968, 0xe325, 0x11ce, { 0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18 } };
-static const char *VDD_HARDWARE_ID = "Root\\Parsec\\VDA";
+static const char *const VDD_HARDWARE_ID = "Root\\Parsec\\VDA";
 
 // Actually up to 16 devices could be created per adapter
 //  so just use a half to avoid plugging lag.
@@ -270,7 +270,7 @@ typedef enum {
 static DWORD VddIoControl(HANDLE vdd, VddCtlCode code, const void *data, size_t size)
 {
     if (vdd == NULL || vdd == INVALID_HANDLE_VALUE)
-        return -1;
+        return (DWORD)-1;
 
     BYTE InBuffer[32];
     ZeroMemory(InBuffer, sizeof(InBuffer));
@@ -280,23 +280,38 @@ static DWORD VddIoControl(HANDLE vdd, VddCtlCode code, const void *data, size_t 
 
     DWORD OutBuffer = 0;
     DWORD NumberOfBytesTransferred;
+    BOOL Done;
+
+    // The driver holds an add or a remove for 3 s after the one before, and
+    // queues up to five.
+    DWORD Timeout = (code == VDD_IOCTL_ADD || code == VDD_IOCTL_REMOVE) ? 20000 : 5000;
 
     if (data != NULL && size > 0)
         memcpy(InBuffer, data, (size < sizeof(InBuffer)) ? size : sizeof(InBuffer));
 
     Overlapped.hEvent = CreateEventA(NULL, TRUE, FALSE, NULL);
-    DeviceIoControl(vdd, (DWORD)code, InBuffer, sizeof(InBuffer), &OutBuffer, sizeof(DWORD), NULL, &Overlapped);
+    if (Overlapped.hEvent == NULL)
+        return (DWORD)-1;
 
-    if (!GetOverlappedResultEx(vdd, &Overlapped, &NumberOfBytesTransferred, 5000, FALSE))
+    Done = DeviceIoControl(vdd, (DWORD)code, InBuffer, sizeof(InBuffer), &OutBuffer, sizeof(DWORD), NULL, &Overlapped);
+
+    // Refused at once, it has nothing to wait for.
+    if (Done || GetLastError() == ERROR_IO_PENDING)
     {
-        CloseHandle(Overlapped.hEvent);
-        return -1;
+        Done = GetOverlappedResultEx(vdd, &Overlapped, &NumberOfBytesTransferred, Timeout, FALSE);
+
+        // Not done in time: cancel it, and return only once the system is done
+        // with the buffers above, which it would write to later otherwise.
+        if (!Done && !HasOverlappedIoCompleted(&Overlapped))
+        {
+            CancelIoEx(vdd, &Overlapped);
+            Done = GetOverlappedResult(vdd, &Overlapped, &NumberOfBytesTransferred, TRUE);
+        }
     }
 
-    if (Overlapped.hEvent != NULL)
-        CloseHandle(Overlapped.hEvent);
+    CloseHandle(Overlapped.hEvent);
 
-    return OutBuffer;
+    return Done ? OutBuffer : (DWORD)-1;
 }
 
 /**
