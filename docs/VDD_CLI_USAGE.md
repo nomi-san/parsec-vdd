@@ -335,8 +335,14 @@ vdd frames admin
 
 With `all`, every program of the people signed in may read them. Such a program
 then sees all that is on those displays, the lock screen, Windows' permission
-prompts and windows that hide from screen capture among it. The driver follows a
-change within a second, and removing the driver sets it back to `admin`.
+prompts and windows that hide from screen capture among it. Removing the driver
+sets it back to `admin`.
+
+`admin` takes effect within a second. A display that ordinary programs could read
+changes its refresh rate for a moment as well, so that a program that read it before
+loses sight of it for certain. Where that can't be done, as from outside the desktop's
+session, the command warns and exits with 1: set another mode for that display, or
+remove it.
 
 ### Querying version
 

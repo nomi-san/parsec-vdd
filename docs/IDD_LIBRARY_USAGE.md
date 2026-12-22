@@ -166,7 +166,7 @@ if (result != PIDD_OK) {
 }
 
 while (running) {
-    result = pidd_frames_wait(frames, 100);
+    result = pidd_frames_wait(frames, PIDD_PICTURE, 100);
     if (result == PIDD_NOTHING) {
         continue; /* A still desktop: the last picture holds. */
     }
@@ -180,7 +180,7 @@ while (running) {
     pidd_picture picture;
     result = pidd_frames_take(frames, &picture);
     if (result == PIDD_NOTHING || result == PIDD_PROTECTED) {
-        continue; /* Only the pointer moved, or it isn't to be copied. */
+        continue; /* The same as before, or one that isn't to be copied. */
     }
     if (result != PIDD_OK) {
         break;
@@ -197,6 +197,9 @@ while (running) {
 
 pidd_frames_close(frames);
 ```
+
+`pidd_frames_wait` tells of each picture once, so take it then. To follow the
+pointer as well, wait for `PIDD_PICTURE | PIDD_POINTER`.
 
 For a display you didn't add yourself, `pidd_find(driver, L"\\\\.\\DISPLAY5",
 &display)` gives its index and GPU. The driver may be closed once the frames are
@@ -261,7 +264,7 @@ Each picture says how it was drawn:
 ### The pointer
 
 Windows leaves the pointer out of the pictures and tells of it beside them, so you
-can draw it, send it to the client, or leave it out:
+can draw it, send it to the client, or leave it out. Wait for `PIDD_POINTER`, then:
 
 ```c
 pidd_pointer pointer;
@@ -271,7 +274,7 @@ if (pidd_frames_pointer(frames, &pointer) == PIDD_OK && !pointer.in_picture) {
         pidd_frames_shape(frames, &pointer, pixels, sizeof pixels);
         last_shape = pointer.shape;
     }
-    /* Draw it at pointer.x, pointer.y while pointer.visible. */
+    /* Draw it on the picture at pointer.x, pointer.y while pointer.visible. */
 }
 ```
 
@@ -282,8 +285,12 @@ is drawn into the pictures by Windows, and then `visible` is 0.
 ### Turned displays
 
 A picture has the monitor's own sides, however the display is turned, as with
-desktop duplication. `pidd_display.turned` says how far. The driver isn't told, so
-ask again (`pidd_find`) when Windows says that displays changed.
+desktop duplication. **The pointer is turned with it**: its place, its shape and its
+hot spot are in the picture's sides too, where desktop duplication gives them
+upright. So draw the pointer on the picture, and turn the two together.
+
+`pidd_display.turned` says how far. The driver isn't told, and the frames go on
+through a turn, so ask again (`pidd_find`) when Windows says that displays changed.
 
 ### Timing
 
@@ -318,6 +325,12 @@ being turned off, and `PIDD_DENIED` when it opens the frames again. One that sti
 may can get `PIDD_GONE` as well when the switch is turned: it opens them again and
 goes on.
 
+Turning it off also takes the displays away from programs that would not let go. A
+picture's buffer, once opened, can't be taken back, but Windows draws in new ones
+after a change of mode. So `vdd frames admin` puts each display that ordinary programs
+could read at another refresh rate and back, which takes about a second. That needs the
+person's own session; from anywhere else it warns that it couldn't, and exits with 1.
+
 ---
 
 ## Coming from desktop duplication
@@ -330,7 +343,7 @@ goes on.
 | `AcquireNextFrame`                                | `pidd_frames_wait`, then `pidd_frames_take`                |
 | `CopyResource`, then `ReleaseFrame`               | `pidd_frames_copy`, and drop the copy on `PIDD_LATE`       |
 | `LastPresentTime`                                 | `pidd_picture.taken`                                       |
-| `LastMouseUpdateTime`, `PointerPosition`          | `pidd_frames_pointer`                                      |
+| `LastMouseUpdateTime`, `PointerPosition`          | `pidd_frames_pointer`, [turned as the picture is](#turned-displays) |
 | `GetFramePointerShape`                            | `pidd_frames_shape`                                        |
 | `DXGI_ERROR_WAIT_TIMEOUT`                         | `PIDD_NOTHING`, or `PIDD_DARK` for a display that is off   |
 | `DXGI_ERROR_ACCESS_LOST`                          | `PIDD_GONE`, and only when the display or the driver went  |
