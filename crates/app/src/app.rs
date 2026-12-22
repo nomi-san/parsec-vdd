@@ -498,16 +498,23 @@ impl App {
         if let Some(page) = &mut self.page {
             page.busy = false;
         }
+        let frames = words.first().is_some_and(|word| word == "frames");
         match ended {
-            Elevated::Ran(0) => {
+            // Who may read the frames is saved with 1 as well, and programs
+            // that did may see some display still.
+            Elevated::Ran(code) if code == 0 || (frames && code == 1) => {
                 info!("Saved the settings");
                 self.page = None;
                 // The mirrors may be allowed the driver's frames now.
-                if words.first().is_some_and(|word| word == "frames") {
+                if frames {
                     let directly = prefs::mirrors_directly();
                     for mirror in &self.mirrors {
                         mirror.set_directly(directly);
                     }
+                }
+                if code == 1 {
+                    warn!("vdd {}: some display wasn't renewed", words.join(" "));
+                    dialog::warn(owner, &t("t_msg_frames_may_linger"));
                 }
             }
             Elevated::Ran(code) => {

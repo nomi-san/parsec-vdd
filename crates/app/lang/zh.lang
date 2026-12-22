@@ -80,3 +80,4 @@ t_not_on_this_gpu = 此 GPU 不支持
 t_not_available_now = 目前不可用
 t_direct_frames_for_all = 允许所有程序使用直接帧
 t_msg_frames_for_all = 您运行的所有程序（不仅是以管理员身份运行的程序）都将能够直接从驱动程序读取虚拟显示器上的内容，包括锁屏界面、Windows 的权限提示以及禁止截屏的窗口。\n\n是否继续？
+t_msg_frames_may_linger = 已保存。但之前读取过虚拟显示器的程序可能仍能看到它，直到您更改其显示模式或将其移除。

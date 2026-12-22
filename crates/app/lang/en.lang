@@ -80,3 +80,4 @@ t_not_on_this_gpu = not on this GPU
 t_not_available_now = not available now
 t_direct_frames_for_all = Direct frames for every program
 t_msg_frames_for_all = Every program you run, not only those run as administrator, will be able to read what is on the virtual displays straight from the driver. That includes the lock screen, Windows' permission prompts and windows that hide from screen capture.\n\nContinue?
+t_msg_frames_may_linger = Saved. But programs that read a virtual display before may still see it, until you set another mode for it or remove it.
