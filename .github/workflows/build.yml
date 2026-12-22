@@ -56,6 +56,16 @@ jobs:
       - name: Tests
         run: cargo test --locked
 
+      # The driver's C header as programs built with MinGW have it, and its demo. MSVC
+      # compiles both for the tests.
+      - name: C header with MinGW
+        shell: bash
+        run: |
+          printf '#define PARSEC_IDD_IMPLEMENTATION\n#include "parsec-idd.h"\n' > target/header.c
+          gcc -std=c99 -Wall -Wextra -Werror -Icore -c target/header.c -o target/header.o
+          g++ -Wall -Wextra -Werror core/idd-demo.cc -o target/idd-demo.exe \
+            -ld3d11 -ldxgi -lcfgmgr32 -luser32
+
       - name: Release build
         run: cargo build --release --locked -p parsec-display -p vdd
 
