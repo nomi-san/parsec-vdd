@@ -512,6 +512,10 @@ impl App {
                 self.set_mirroring_fps(fps);
                 return;
             }
+            Pick::MirrorDirectly(directly) => {
+                self.set_mirrors_directly(directly);
+                return;
+            }
             Pick::Rename(target) => {
                 self.open_rename(target);
                 return;
@@ -637,6 +641,7 @@ impl App {
                 self.mirrors[at].rename(device_name);
                 self.hint_mirrors();
             }
+            News::From(origin) => self.mirrors[at].origin = Some(origin),
             News::Ended(why) => {
                 self.mirrors.remove(at);
                 self.hint_mirrors();
@@ -652,7 +657,9 @@ impl App {
         let Some(mirror) = self.mirrors.iter().find(|mirror| mirror.id() == id) else {
             return;
         };
-        match menus::mirror(prefs::mirroring_fps()) {
+        let ours = mirror.target.driver == DriverKind::Idd;
+        let origin = mirror.origin.as_ref().filter(|_| ours);
+        match menus::mirror(prefs::mirroring_fps(), origin) {
             Ok(menu) => menus::show(&menu, mirror.hwnd(), None),
             Err(error) => warn!("Can't make the mirror's menu ({error})"),
         }
@@ -668,6 +675,23 @@ impl App {
         prefs::set_mirroring_fps(fps);
         for mirror in &self.mirrors {
             mirror.set_fps(fps);
+        }
+    }
+
+    /// Where the mirrors of our own driver's displays take their pictures
+    /// from, saved, and heard by the open ones at once.
+    fn set_mirrors_directly(&self, directly: bool) {
+        info!(
+            "Mirrors take their pictures {}",
+            if directly {
+                "from the driver where they may"
+            } else {
+                "by desktop duplication"
+            }
+        );
+        prefs::set_mirrors_directly(directly);
+        for mirror in &self.mirrors {
+            mirror.set_directly(directly);
         }
     }
 

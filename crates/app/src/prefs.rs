@@ -167,6 +167,16 @@ pub fn set_mirroring_fps(fps: Option<u32>) {
     }
 }
 
+/// Whether mirrors take their pictures straight from our own driver where
+/// they may, and not by desktop duplication: unless set otherwise.
+pub fn mirrors_directly() -> bool {
+    get_u32(KEY, "MirrorDirectFrames").is_none_or(|value| value != 0)
+}
+
+pub fn set_mirrors_directly(directly: bool) {
+    set_u32(KEY, "MirrorDirectFrames", directly.into());
+}
+
 /// The keys that bring the pointer back to its mirror, such as `Ctrl+Alt+Z`,
 /// for someone who needs those for something else.
 pub fn mirror_hotkey() -> Keys {

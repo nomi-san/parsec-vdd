@@ -1,6 +1,7 @@
 //! The native menus the window opens: a tile's, as v1's, and the add
 //! button's, with every installed driver; and a mirror's.
 
+use parsec_idd::frames::NoFrames;
 use parsec_idd::{GpuName, GpuSetting};
 use tray_icon::menu::{
     CheckMenuItem, ContextMenu, Icon, IconMenuItem, IsMenuItem, Menu, MenuId, MenuItem,
@@ -12,6 +13,7 @@ use vdd_core::{DriverKind, VirtualDisplay};
 
 use crate::drivers::Adding;
 use crate::i18n::{t, t1};
+use crate::mirror::Origin;
 
 /// A display, by its driver and index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +37,9 @@ pub enum Pick {
     Mirror(Target),
     /// The most pictures a second the mirrors draw; none follows the display.
     MirrorFps(Option<u32>),
+    /// Have mirrors take their pictures from our driver where it can be, or
+    /// never.
+    MirrorDirectly(bool),
     Remove(Target),
     Add(DriverKind),
     /// Install our own driver.
@@ -59,6 +64,8 @@ impl Pick {
             ["mirror", "fps", fps] => Some(Self::MirrorFps(
                 Some(fps.parse().ok()?).filter(|fps| *fps > 0),
             )),
+            ["mirror", "from", "driver"] => Some(Self::MirrorDirectly(true)),
+            ["mirror", "from", "duplication"] => Some(Self::MirrorDirectly(false)),
             ["page", "parent", "auto"] => Some(Self::Parent(None)),
             ["page", "parent", vendor] => {
                 Some(Self::Parent(Some(u32::from_str_radix(vendor, 16).ok()?)))
@@ -295,8 +302,9 @@ pub fn tile(display: &VirtualDisplay) -> Result<Menu, String> {
 }
 
 /// A mirror's menu: how many pictures a second the mirrors draw, `fps` as
-/// now, none following the display.
-pub fn mirror(fps: Option<u32>) -> Result<Menu, String> {
+/// now, none following the display; and with `origin`, one of our own
+/// driver's, where its pictures come from.
+pub fn mirror(fps: Option<u32>, origin: Option<&Origin>) -> Result<Menu, String> {
     let failed = |error: tray_icon::menu::Error| error.to_string();
     let menu = Menu::new();
     let rate = Submenu::new(t("t_frame_rate"), true);
@@ -320,7 +328,38 @@ pub fn mirror(fps: Option<u32>) -> Result<Menu, String> {
         .map_err(failed)?;
     }
     menu.append(&rate).map_err(failed)?;
+    if let Some(origin) = origin {
+        let from = Submenu::new(t("t_picture_source"), true);
+        let driver = match origin.refused.as_ref().map(refusal) {
+            Some(why) => format!("{} ({})", t("t_direct_frames"), t(why)),
+            None => t("t_direct_frames"),
+        };
+        for (choice, words, enabled, checked) in [
+            ("driver", driver, origin.refused.is_none(), origin.direct),
+            (
+                "duplication",
+                t("t_desktop_duplication"),
+                true,
+                !origin.direct,
+            ),
+        ] {
+            let id = format!("mirror/from/{choice}");
+            from.append(&CheckMenuItem::with_id(id, words, enabled, checked, None))
+                .map_err(failed)?;
+        }
+        menu.append(&from).map_err(failed)?;
+    }
     Ok(menu)
+}
+
+/// Why a display's pictures can't come from the driver, in a word or two.
+fn refusal(why: &NoFrames) -> &'static str {
+    match why {
+        NoFrames::Denied => "t_needs_administrator",
+        NoFrames::Older => "t_needs_newer_driver",
+        NoFrames::NotShared | NoFrames::OtherGpu => "t_not_on_this_gpu",
+        NoFrames::Protected | NoFrames::Failed(_) | NoFrames::Gone => "t_not_available_now",
+    }
 }
 
 /// The add button's menu: add a display on each installed driver, greyed out
@@ -510,6 +549,15 @@ mod tests {
             Some(Pick::MirrorFps(None))
         );
         assert_eq!(Pick::from_id(&id("mirror/fps/many")), None);
+        assert_eq!(
+            ["driver", "duplication", "elsewhere"]
+                .map(|from| Pick::from_id(&id(&format!("mirror/from/{from}")))),
+            [
+                Some(Pick::MirrorDirectly(true)),
+                Some(Pick::MirrorDirectly(false)),
+                None
+            ]
+        );
         assert_eq!(
             Pick::from_id(&id("add/parsec")),
             Some(Pick::Add(DriverKind::Parsec))

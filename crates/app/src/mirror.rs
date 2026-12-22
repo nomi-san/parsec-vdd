@@ -5,7 +5,8 @@
 //!
 //! It takes no input for the display: a double click takes the pointer there,
 //! and a hotkey brings it back (`pointer`). A right click opens its menu:
-//! how many pictures a second to draw.
+//! how many pictures a second to draw, and for our own driver's displays,
+//! where they come from.
 
 use std::path::PathBuf;
 use std::ptr::null_mut;
@@ -14,7 +15,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use log::{debug, info};
-use vdd_core::VirtualDisplay;
+use parsec_idd::frames::NoFrames;
+use vdd_core::{DriverKind, VirtualDisplay};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
@@ -69,6 +71,10 @@ enum Ask {
     Shot(PathBuf),
     /// The least time from one picture to the next, from now on.
     Gap(Duration),
+    /// Take the pictures from the driver where it can be, or never.
+    Directly(bool),
+    /// The displays changed.
+    Look,
     Stop,
 }
 
@@ -79,8 +85,19 @@ pub enum News {
     Drawn,
     /// The display came back under this name.
     Named(String),
+    /// Where the pictures come from now.
+    From(Origin),
     /// The thread is done with the window; why, when it never had a picture.
     Ended(Option<String>),
+}
+
+/// Where a mirror's pictures come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin {
+    /// Straight from the driver, else desktop duplication.
+    pub direct: bool,
+    /// Why the driver's can't be had, once they couldn't.
+    pub refused: Option<NoFrames>,
 }
 
 /// What a window event asks of the app.
@@ -97,6 +114,8 @@ pub struct Mirror {
     pub target: Target,
     /// The display's name, `\\.\DISPLAYn`.
     name: String,
+    /// Where its pictures come from, once it's watched.
+    pub origin: Option<Origin>,
     window: Window,
     asks: Sender<Ask>,
     thread: JoinHandle<()>,
@@ -132,8 +151,11 @@ impl Mirror {
                     .with_window_icon(Icon::from_resource(1, None).ok()),
             )
             .map_err(|error| error.to_string())?;
-        // SAFETY: a live window of this thread; the hook has no data.
-        unsafe { SetWindowSubclass(view::hwnd(&window), Some(on_message), HOOK_ID, 0) };
+        let (asks, heard) = mpsc::channel();
+        // The hook's own way to the thread, which it lets go of at its end.
+        let hook = Box::into_raw(Box::new(asks.clone())) as usize;
+        // SAFETY: a live window of this thread; the hook's data as it takes it.
+        unsafe { SetWindowSubclass(view::hwnd(&window), Some(on_message), HOOK_ID, hook) };
         let outer = window.outer_size();
         let step = ((others % 8) as f32 * STEP * screen.scale) as i32;
         window.set_outer_position(PhysicalPosition::new(
@@ -141,7 +163,6 @@ impl Mirror {
             work.top + (room.1 - outer.height as i32) / 2 + step,
         ));
 
-        let (asks, heard) = mpsc::channel();
         let name = display.device_name.clone();
         let (id, hwnd) = (window.id(), view::hwnd(&window) as usize);
         let size = window.inner_size();
@@ -159,6 +180,8 @@ impl Mirror {
                     size: (size.width, size.height),
                     sized_at: now,
                     gap: gap(prefs::mirroring_fps()),
+                    directly: prefs::mirrors_directly(),
+                    origin: None,
                     live: None,
                     stale: false,
                     shown: false,
@@ -175,6 +198,7 @@ impl Mirror {
         Ok(Self {
             target,
             name: display.device_name.clone(),
+            origin: None,
             window,
             asks,
             thread,
@@ -198,6 +222,11 @@ impl Mirror {
     /// display has with none.
     pub fn set_fps(&self, fps: Option<u32>) {
         let _ = self.asks.send(Ask::Gap(gap(fps)));
+    }
+
+    /// Take the pictures from the driver where it can be, or never.
+    pub fn set_directly(&self, directly: bool) {
+        let _ = self.asks.send(Ask::Directly(directly));
     }
 
     /// Still shows the display, and isn't on its way out.
@@ -368,28 +397,37 @@ impl Mirror {
     }
 }
 
-/// Windows 10 loses where the picture goes in a window whenever displays
-/// change, and draws it from the frame's corner, cut off. Moving the window
-/// puts it right, and a pixel over and back at once goes unseen.
+/// The mirror's thread hears here that displays changed, `data` being the
+/// [`Sender`] it's told by.
+///
+/// Windows 10 loses where the picture goes in a window whenever they do, and
+/// draws it from the frame's corner, cut off. Moving the window puts it right,
+/// and a pixel over and back at once goes unseen.
 unsafe extern "system" fn on_message(
     hwnd: HWND,
     message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
     _: usize,
-    _: usize,
+    data: usize,
 ) -> LRESULT {
+    let asks = data as *mut Sender<Ask>;
     let mut at = RECT::default();
-    // SAFETY: the window this message is for; `at` takes its place.
+    // SAFETY: the window this message is for; `at` takes its place; `asks` is
+    // `Mirror::open`'s, alive until the window's last message.
     unsafe {
-        if message == WM_DISPLAYCHANGE && GetWindowRect(hwnd, &mut at) != 0 {
-            let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
-            for left in [at.left + 1, at.left] {
-                SetWindowPos(hwnd, null_mut(), left, at.top, 0, 0, flags);
+        if message == WM_DISPLAYCHANGE {
+            let _ = (*asks).send(Ask::Look);
+            if GetWindowRect(hwnd, &mut at) != 0 {
+                let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+                for left in [at.left + 1, at.left] {
+                    SetWindowPos(hwnd, null_mut(), left, at.top, 0, 0, flags);
+                }
             }
         }
         if message == WM_NCDESTROY {
             RemoveWindowSubclass(hwnd, Some(on_message), HOOK_ID);
+            drop(Box::from_raw(asks));
         }
     }
     // SAFETY: passing the message on, as a subclass must.
@@ -448,6 +486,10 @@ struct Worker {
     sized_at: Instant,
     /// The least time from one picture to the next.
     gap: Duration,
+    /// Take the pictures from the driver where it can be.
+    directly: bool,
+    /// Where they come from, as last told.
+    origin: Option<Origin>,
     live: Option<Live>,
     /// The window doesn't show what's known of the display.
     stale: bool,
@@ -541,6 +583,20 @@ impl Worker {
                     self.gap = gap;
                     continue;
                 }
+                Ok(Ask::Directly(directly)) => {
+                    self.directly = directly;
+                    // Watched anew, the driver asked again where it refused.
+                    if let Some(live) = &mut self.live {
+                        live.screen.refused = None;
+                        live.screen.disconnect();
+                    }
+                    self.look_at = Instant::now();
+                    continue;
+                }
+                Ok(Ask::Look) => {
+                    self.look_again();
+                    continue;
+                }
                 Err(RecvTimeoutError::Timeout) => {}
             }
             if !self.shown && opened.elapsed() > OPENING {
@@ -602,20 +658,17 @@ impl Worker {
             return;
         }
         self.look_at = now + AGAIN;
-        // By its driver and index: it can come back under another name.
-        let found = app::find(self.target).and_then(|display| {
-            let output = Output::find(&display.device_name)?;
-            Some((display.device_name, output))
-        });
-        let Some((name, output)) = found else {
+        let Some((name, output)) = self.find() else {
             self.trouble = "the display is not on the desktop".into();
             self.look_at = now + GONE;
-            // Black until it's back.
-            if let Some(live) = &mut self.live
-                && live.screen.picture.take().is_some()
-            {
-                info!("{} is gone", self.name);
-                self.stale = true;
+            if let Some(live) = &mut self.live {
+                // The driver may be another by the time it's back.
+                live.screen.refused = None;
+                // Black until then.
+                if live.screen.picture.take().is_some() {
+                    info!("{} is gone", self.name);
+                    self.stale = true;
+                }
             }
             return;
         };
@@ -626,9 +679,45 @@ impl Worker {
             self.trouble = why;
             return;
         }
+        self.rename(name);
+    }
+
+    /// The display's name and output while it's on the desktop, by its driver
+    /// and index: it can come back under another name.
+    fn find(&self) -> Option<(String, Output)> {
+        let display = app::find(self.target)?;
+        let output = Output::find(&display.device_name)?;
+        Some((display.device_name, output))
+    }
+
+    fn rename(&mut self, name: String) {
         if self.name != name {
             self.tell(News::Named(name.clone()));
             self.name = name;
+        }
+    }
+
+    /// The displays changed. Duplication ends where this one did, and it's
+    /// then looked for anew; the driver's pictures go on through that, so it
+    /// is here.
+    fn look_again(&mut self) {
+        if !self.watched().is_some_and(|live| live.screen.is_direct()) {
+            return;
+        }
+        let found = self.find();
+        let Some(live) = &mut self.live else {
+            return;
+        };
+        match found {
+            Some((name, output)) if output.gpu == live.screen.gpu => {
+                self.stale |= live.screen.watch_as(output);
+                self.rename(name);
+            }
+            // Off the desktop, or on another GPU.
+            _ => {
+                live.screen.disconnect();
+                self.look_at = Instant::now();
+            }
         }
     }
 
@@ -645,9 +734,40 @@ impl Worker {
                 none.insert(Live::new(output, self.hwnd, old)?)
             }
         };
-        live.screen
-            .connect(output)
-            .map_err(|error| capture::why(&error))
+        if self.directly && self.target.driver == DriverKind::Idd && live.screen.refused.is_none() {
+            let connected = live.screen.connect_driver(output, self.target.index);
+            if connected == Err(NoFrames::Gone) {
+                return Err("the display is changing".into());
+            }
+        }
+        if !live.screen.is_connected() {
+            live.screen
+                .connect(output)
+                .map_err(|error| capture::why(&error))?;
+        }
+        let origin = Origin {
+            direct: live.screen.is_direct(),
+            refused: live.screen.refused.clone(),
+        };
+        if self.origin.as_ref() != Some(&origin) {
+            info!(
+                "The pictures of {} come {}{}",
+                self.name,
+                if origin.direct {
+                    "from the driver"
+                } else {
+                    "by desktop duplication"
+                },
+                origin
+                    .refused
+                    .as_ref()
+                    .map(|why| format!(", the driver's not to be had ({why:?})"))
+                    .unwrap_or_default()
+            );
+            self.tell(News::From(origin.clone()));
+            self.origin = Some(origin);
+        }
+        Ok(())
     }
 
     /// Take in what changed on the display, waiting a moment for it.

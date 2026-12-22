@@ -1,6 +1,10 @@
 //! A display's picture as Windows hands it over, by desktop duplication: each
 //! change as a texture on the GPU the display is on, and the pointer, which
 //! Windows draws over the picture and not into it, beside it.
+//!
+//! Of our own driver's displays the same can come straight from the driver,
+//! where this program may read it (`parsec_idd::frames`): no other program's
+//! capturing stands in the way then, nor this one in another's.
 
 use std::time::{Duration, Instant};
 
@@ -15,8 +19,9 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM,
-    DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_SAMPLE_DESC,
+    DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020,
+    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
+    DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_NOT_CURRENTLY_AVAILABLE,
@@ -27,6 +32,8 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::core::{Interface, Result};
 
+use parsec_idd::frames::{Frames, NoFrames, Taken, Waited};
+
 use crate::wide::wide;
 
 /// How long a display has to hand over its first picture: it comes within
@@ -35,6 +42,15 @@ const FIRST_PICTURE: Duration = Duration::from_secs(2);
 /// How often a display with HDR on is asked again how it lights its picture:
 /// Settings' SDR brightness moves it, and nothing says so.
 const LIGHT_CHECK: Duration = Duration::from_secs(2);
+/// How often the driver's latest picture is taken where the one before was
+/// drawn over as it was copied, till the next look.
+const TRIES: usize = 3;
+/// How long Windows may draw nothing for the driver, as through a change of
+/// mode, till the display is looked for anew: it may be off the desktop.
+const DARK: Duration = Duration::from_millis(500);
+/// How many times in a row the driver's pictures may fail, as when the GPU is
+/// too busy, till they're asked for no more.
+const FAILURES: u32 = 3;
 
 /// A display's output and the GPU Windows lists it under, the only one that
 /// can duplicate it.
@@ -98,6 +114,12 @@ impl Output {
         };
         Light { white, peak }
     }
+
+    /// The display's quarter turns, clockwise.
+    fn turn(&self) -> i32 {
+        vdd_core::display::current(&self.device_name)
+            .map_or(0, |(_, orientation, _)| orientation as i32)
+    }
 }
 
 /// How a display lights a picture composed for HDR or wide colour, in
@@ -124,6 +146,15 @@ pub struct Picture {
     pub light: Option<Light>,
 }
 
+/// A panel's size as the display stands, and the other way round.
+fn upright((width, height): (u32, u32), turn: i32) -> (u32, u32) {
+    if turn % 2 == 1 {
+        (height, width)
+    } else {
+        (width, height)
+    }
+}
+
 impl Picture {
     fn new(
         device: &ID3D11Device,
@@ -132,11 +163,7 @@ impl Picture {
         turn: i32,
     ) -> Result<Self> {
         let texture = texture(device, panel, format, None)?;
-        let (width, height) = if turn % 2 == 1 {
-            (panel.1, panel.0)
-        } else {
-            panel
-        };
+        let (width, height) = upright(panel, turn);
         Ok(Self {
             view: view(device, &texture)?,
             texture,
@@ -146,6 +173,11 @@ impl Picture {
             format,
             light: None,
         })
+    }
+
+    /// The panel's size, as its texture has it.
+    fn panel(&self) -> (u32, u32) {
+        upright((self.width, self.height), self.turn)
     }
 
     /// One with these pixels, for tests.
@@ -264,22 +296,42 @@ impl Pixels {
     }
 }
 
+/// Where a display's pictures come from.
+enum Source {
+    /// Desktop duplication.
+    Duplication(IDXGIOutputDuplication),
+    /// The driver, which shares the buffers Windows drew them in.
+    Driver(Box<Frames>),
+}
+
 /// A display as it's being watched, on its own GPU's device.
 pub struct Screen {
     pub device: ID3D11Device,
     pub context: ID3D11DeviceContext,
     /// The GPU, by its LUID.
     pub gpu: i64,
-    duplication: Option<IDXGIOutputDuplication>,
+    source: Option<Source>,
+    /// Why the driver's pictures can't be had on this GPU, once they couldn't.
+    pub refused: Option<NoFrames>,
     /// Kept while the display can't be watched, as behind an elevation prompt.
     pub picture: Option<Picture>,
+    /// Where the driver's next picture is copied, till it's known to be whole.
+    spare: Option<Picture>,
     pub pointer: Pointer,
-    /// This duplication handed over a picture.
+    /// This source handed over a picture.
     fresh: bool,
     /// Where a pointer's shape is read into.
     bytes: Vec<u8>,
     /// The output watched, and how it lit a picture in scRGB when last asked.
     watched: Option<(Output, Light, Instant)>,
+    /// The display's quarter turns, which the driver isn't told.
+    turn: i32,
+    /// The driver's number for the pointer's shape taken last.
+    shaped: Option<u32>,
+    /// Since when Windows draws nothing for the driver.
+    dark_since: Option<Instant>,
+    /// How often the driver's pictures failed since the last one kept.
+    failures: u32,
 }
 
 impl Screen {
@@ -308,16 +360,57 @@ impl Screen {
             device: some(device)?,
             context: some(context)?,
             gpu: output.gpu,
-            duplication: None,
+            source: None,
+            refused: None,
             picture: None,
+            spare: None,
             pointer: Pointer::default(),
             fresh: false,
             bytes: Vec::new(),
             watched: None,
+            turn: 0,
+            shaped: None,
+            dark_since: None,
+            failures: 0,
         })
     }
 
-    /// Start watching. A process may watch a display once at a time.
+    /// Start watching, the pictures straight from the driver, which has the
+    /// display at `index`.
+    pub fn connect_driver(
+        &mut self,
+        output: &Output,
+        index: u32,
+    ) -> std::result::Result<(), NoFrames> {
+        let frames = Frames::open(index, &self.device).inspect_err(|why| self.refuse(why))?;
+        self.begin(Source::Driver(Box::new(frames)), output);
+        self.turn = output.turn();
+        self.shaped = None;
+        self.dark_since = None;
+        Ok(())
+    }
+
+    /// Keep why the driver's pictures can't be had, unless it may pass.
+    fn refuse(&mut self, why: &NoFrames) {
+        match why {
+            // The display went, as it does for a moment when it's plugged
+            // again.
+            NoFrames::Gone => {}
+            NoFrames::Failed(_) if self.failures < FAILURES => self.failures += 1,
+            why => self.refused = Some(why.clone()),
+        }
+    }
+
+    fn begin(&mut self, source: Source, output: &Output) {
+        self.source = Some(source);
+        self.watched = Some((output.clone(), output.light(), Instant::now()));
+        self.fresh = false;
+        // Its first frame says where the pointer is, if it's there.
+        self.pointer.shown = false;
+    }
+
+    /// Start watching by desktop duplication. A process may so watch a display
+    /// once at a time.
     pub fn connect(&mut self, output: &Output) -> Result<()> {
         // A display with HDR or wide colour on in scRGB, 16-bit float, which
         // the painter tone-maps; any other in eight-bit BGRA. The older call
@@ -335,21 +428,40 @@ impl Screen {
                 Err(_) => output.output.DuplicateOutput(&self.device),
             }
         }?;
-        self.duplication = Some(duplication);
-        self.watched = Some((output.clone(), output.light(), Instant::now()));
-        self.fresh = false;
-        // Its first frame says where the pointer is, if it's there.
-        self.pointer.shown = false;
+        self.begin(Source::Duplication(duplication), output);
         Ok(())
     }
 
     pub fn is_connected(&self) -> bool {
-        self.duplication.is_some()
+        self.source.is_some()
+    }
+
+    /// The pictures come straight from the driver.
+    pub fn is_direct(&self) -> bool {
+        matches!(self.source, Some(Source::Driver(_)))
     }
 
     /// Stop watching; the last picture stays.
     pub fn disconnect(&mut self) {
-        self.duplication = None;
+        self.source = None;
+    }
+
+    /// The display watched has this output now: another name, another turn or
+    /// another way to light a picture. The driver's pictures go on through
+    /// all of them, and the last may have come before this: whether what a
+    /// viewer sees of it changed.
+    pub fn watch_as(&mut self, output: Output) -> bool {
+        let turn = output.turn();
+        self.watched = Some((output.clone(), output.light(), Instant::now()));
+        if turn == self.turn {
+            return false;
+        }
+        self.turn = turn;
+        if let Some(picture) = &mut self.picture {
+            (picture.width, picture.height) = upright(picture.panel(), turn);
+            picture.turn = turn;
+        }
+        true
     }
 
     /// The GPU is gone, to a driver update or a reset, and the device with it.
@@ -361,9 +473,138 @@ impl Screen {
     /// Wait up to `timeout` milliseconds for a change, and take it in:
     /// whether anything a viewer sees changed. An error ends the watch.
     pub fn next(&mut self, timeout: u32) -> Result<bool> {
-        let Some(duplication) = self.duplication.clone() else {
-            return Ok(false);
+        match self.source.take() {
+            None => Ok(false),
+            Some(Source::Duplication(duplication)) => {
+                self.source = Some(Source::Duplication(duplication.clone()));
+                self.next_duplicated(&duplication, timeout)
+            }
+            Some(Source::Driver(mut frames)) => {
+                let changed = self.next_shared(&mut frames, timeout);
+                self.source = Some(Source::Driver(frames));
+                changed.map_err(|why| {
+                    self.refuse(&why);
+                    DXGI_ERROR_ACCESS_LOST.into()
+                })
+            }
+        }
+    }
+
+    /// [`Screen::next`] from the driver.
+    fn next_shared(
+        &mut self,
+        frames: &mut Frames,
+        timeout: u32,
+    ) -> std::result::Result<bool, NoFrames> {
+        match frames.wait(Duration::from_millis(timeout.into())) {
+            Waited::Published => {}
+            Waited::Nothing => {
+                self.dark_since = None;
+                return Ok(false);
+            }
+            Waited::Dark => {
+                let since = *self.dark_since.get_or_insert_with(Instant::now);
+                return if since.elapsed() > DARK {
+                    Err(NoFrames::Gone)
+                } else {
+                    Ok(false)
+                };
+            }
+            Waited::Gone => return Err(NoFrames::Gone),
+        }
+        let pointer = self.follow_shared_pointer(frames);
+        for _ in 0..TRIES {
+            match frames.take()? {
+                None => break,
+                Some(taken) if self.keep_shared(frames, &taken)? => return Ok(true),
+                Some(_) => {}
+            }
+        }
+        Ok(pointer)
+    }
+
+    /// Copy the driver's picture: whether it was whole, and is the one now.
+    fn keep_shared(
+        &mut self,
+        frames: &mut Frames,
+        taken: &Taken,
+    ) -> std::result::Result<bool, NoFrames> {
+        let told = &taken.picture;
+        let format = DXGI_FORMAT(told.format.cast_signed());
+        let scrgb = format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+        // In sRGB or in scRGB, as duplication is asked for: the painter knows
+        // no other.
+        if !scrgb && told.colour_space != DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709.0.cast_unsigned()
+        {
+            return Err(NoFrames::NotShared);
+        }
+        // HDR was switched: an output from before says how it was lit then.
+        if self
+            .picture
+            .as_ref()
+            .is_some_and(|now| now.format != format)
+            && let Some((output, ..)) = &self.watched
+            && let Some(output) = Output::find(&output.device_name)
+        {
+            self.watch_as(output);
+        }
+        let panel = (told.width, told.height);
+        let mut picture = match self.spare.take() {
+            Some(spare) if spare.is(panel, self.turn, format) => spare,
+            _ => Picture::new(&self.device, panel, format, self.turn)?,
         };
+        if !frames.copy(taken, &picture.texture)? {
+            self.spare = Some(picture);
+            return Ok(false);
+        }
+        picture.light = scrgb.then(|| Light {
+            white: told.sdr_white as f32 / 80.0,
+            ..self.light()
+        });
+        self.spare = self.picture.replace(picture);
+        self.fresh = true;
+        self.dark_since = None;
+        self.failures = 0;
+        Ok(true)
+    }
+
+    /// Take in what the driver says of the pointer; whether it shows.
+    fn follow_shared_pointer(&mut self, frames: &mut Frames) -> bool {
+        let Some(told) = frames.pointer() else {
+            return false;
+        };
+        let shown = self.pointer.shown;
+        self.pointer.shown = told.hardware && told.visible;
+        if let Some(corner) = told.place {
+            self.pointer.corner = corner;
+        }
+        if let Some(kind) = told.kind.filter(|_| self.shaped != Some(told.shape))
+            && let Some(bytes) = frames.shape(&told)
+        {
+            let info = DXGI_OUTDUPL_POINTER_SHAPE_INFO {
+                Type: kind as u32,
+                Width: told.width,
+                Height: told.height,
+                Pitch: told.pitch,
+                ..Default::default()
+            };
+            self.shaped = Some(told.shape);
+            // One that can't be read leaves the one before.
+            if let Some(pixels) = Pixels::read(&info, &bytes)
+                && let Ok(shape) = Shape::new(&self.device, &pixels)
+            {
+                self.pointer.shape = Some(shape);
+            }
+        }
+        shown || self.pointer.shown
+    }
+
+    /// [`Screen::next`] by desktop duplication.
+    fn next_duplicated(
+        &mut self,
+        duplication: &IDXGIOutputDuplication,
+        timeout: u32,
+    ) -> Result<bool> {
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource = None;
         // SAFETY: a live duplication with no frame held.
@@ -371,12 +612,12 @@ impl Screen {
             Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(false),
             other => other?,
         }
-        let pointer = self.follow_pointer(&duplication, &info);
+        let pointer = self.follow_pointer(duplication, &info);
         // A frame with no time is about the pointer alone, and its texture
         // isn't the picture.
         let picture = match resource {
             Some(resource) if info.LastPresentTime != 0 => {
-                self.keep(&duplication, &resource).map(|()| true)
+                self.keep(duplication, &resource).map(|()| true)
             }
             _ => Ok(false),
         };
@@ -490,12 +731,7 @@ impl Screen {
 
 impl Picture {
     fn is(&self, panel: (u32, u32), turn: i32, format: DXGI_FORMAT) -> bool {
-        let size = if turn % 2 == 1 {
-            (self.height, self.width)
-        } else {
-            (self.width, self.height)
-        };
-        size == panel && self.turn == turn && self.format == format
+        self.panel() == panel && self.turn == turn && self.format == format
     }
 }
 

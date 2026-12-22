@@ -98,7 +98,7 @@ mod tests {
         // the settings page's, the mirrors' and their menu's, the drivers',
         // the service's install, the word before Windows' driver prompt, the
         // one on a copy with parts missing and the two while installing.
-        assert_eq!(table.len(), 73);
+        assert_eq!(table.len(), 80);
         assert_eq!(table["t_add_display"], "Add display");
         assert!(table["t_msg_update_available"].contains('\n'));
         assert_eq!(
