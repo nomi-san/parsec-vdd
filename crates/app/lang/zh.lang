@@ -68,3 +68,4 @@ t_install_service = 安装服务
 t_msg_service_install_failed = 无法安装服务：{0}
 t_msg_service_install_declined = 无法安装服务，访问被拒绝！
 t_msg_driver_prompt_ahead = Windows 将询问是否安装来自“SignPath Foundation”的 Open Parsec Display 驱动程序，该驱动由它签名。请先取消勾选“始终信任”（Always trust），再选择“安装”（Install）。若保持勾选，Windows 将不经询问安装 SignPath Foundation 签名的任何驱动程序。\n\n是否继续？
+t_msg_copy_incomplete = 此 ParsecDisplay 副本不完整：旁边没有“{0}”。如果你是在 zip 文件中直接打开它的，请先解压整个 zip 文件，再从解压后的文件夹启动 ParsecDisplay。

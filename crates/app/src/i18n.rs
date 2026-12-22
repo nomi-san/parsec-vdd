@@ -96,8 +96,9 @@ mod tests {
         let table = parse(FILES[0].1);
         // v1's but its question on exit, which went with the app's keeping;
         // the settings page's, the mirrors' and their menu's, the drivers',
-        // the service's install and the word before Windows' driver prompt.
-        assert_eq!(table.len(), 70);
+        // the service's install, the word before Windows' driver prompt and the
+        // one on a copy with parts missing.
+        assert_eq!(table.len(), 71);
         assert_eq!(table["t_add_display"], "Add display");
         assert!(table["t_msg_update_available"].contains('\n'));
         assert_eq!(

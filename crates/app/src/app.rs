@@ -453,8 +453,13 @@ impl App {
             self.page = None;
             return;
         };
+        if !self.complete(&[elevate::VDD]) {
+            return;
+        }
         info!("Saving Parsec VDD's settings: vdd {}", words.join(" "));
-        page.busy = true;
+        if let Some(page) = &mut self.page {
+            page.busy = true;
+        }
         let proxy = self.proxy.clone();
         let owner = owner.map_or(0, |hwnd| hwnd as usize);
         thread::spawn(move || {
@@ -851,10 +856,21 @@ impl App {
         self.request_redraw();
     }
 
+    /// Whether `parts` are beside the app, for `vdd` to do its work; where one
+    /// isn't, says what to do about it.
+    fn complete(&self, parts: &[&'static str]) -> bool {
+        let Some(missing) = elevate::missing(parts) else {
+            return true;
+        };
+        warn!("No {missing} beside the app");
+        dialog::warn(self.owner(), &t1("t_msg_copy_incomplete", missing));
+        false
+    }
+
     /// Install our own driver: `vdd driver install` as administrator, which
     /// answers later.
     fn install_driver(&mut self) {
-        if self.installing {
+        if self.installing || !self.complete(&[elevate::VDD, elevate::DRIVER]) {
             return;
         }
         // Windows asks before a driver it doesn't know the publisher of: say
@@ -900,7 +916,7 @@ impl App {
 
     /// Parsec VDD has no service: install it, as administrator.
     fn install_service(&mut self) {
-        if self.installing {
+        if self.installing || !self.complete(&[elevate::VDD]) {
             return;
         }
         self.installing = true;

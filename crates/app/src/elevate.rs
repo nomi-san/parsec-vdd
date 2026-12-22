@@ -2,6 +2,8 @@
 //! person answers Windows' prompt, the console stays hidden, and the caller
 //! waits for the exit code. Call it off the window's thread.
 
+use std::path::Path;
+
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, GetLastError, HWND};
 use windows_sys::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
@@ -25,13 +27,31 @@ pub enum Elevated {
     Failed(String),
 }
 
+/// What installing needs beside this exe: `vdd` itself, and the folder it takes
+/// our own driver from.
+pub const VDD: &str = "vdd.exe";
+pub const DRIVER: &str = "driver";
+
+/// The first of `parts` that isn't beside this exe. A program opened inside its
+/// zip has none of them: Windows runs it alone, from a temporary folder.
+pub fn missing(parts: &[&'static str]) -> Option<&'static str> {
+    missing_beside(&std::env::current_exe().ok()?, parts)
+}
+
+fn missing_beside(exe: &Path, parts: &[&'static str]) -> Option<&'static str> {
+    parts
+        .iter()
+        .copied()
+        .find(|part| !exe.with_file_name(part).exists())
+}
+
 /// Run `vdd.exe`, beside this exe, with `args` as administrator, and wait for
 /// it. `owner` is the window Windows' prompt belongs to, as a number so the
 /// call can cross threads.
 pub fn run_vdd(args: &[String], owner: usize) -> Elevated {
     let Some(vdd) = std::env::current_exe()
         .ok()
-        .map(|exe| exe.with_file_name("vdd.exe"))
+        .map(|exe| exe.with_file_name(VDD))
     else {
         return Elevated::Failed("Can't find vdd.exe".into());
     };
@@ -85,4 +105,24 @@ pub fn run_vdd(args: &[String], owner: usize) -> Elevated {
         unsafe { CoUninitialize() };
     }
     ended
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DRIVER, VDD, missing_beside};
+
+    #[test]
+    fn says_what_a_copy_lacks() {
+        let folder = std::env::temp_dir().join(format!("pd-copy-{}", std::process::id()));
+        let exe = folder.join("ParsecDisplay.exe");
+        std::fs::create_dir_all(&folder).unwrap();
+        // The app alone, as Windows runs it from inside a zip.
+        assert_eq!(missing_beside(&exe, &[VDD, DRIVER]), Some(VDD));
+        std::fs::write(folder.join(VDD), []).unwrap();
+        assert_eq!(missing_beside(&exe, &[VDD, DRIVER]), Some(DRIVER));
+        assert_eq!(missing_beside(&exe, &[VDD]), None);
+        std::fs::create_dir(folder.join(DRIVER)).unwrap();
+        assert_eq!(missing_beside(&exe, &[VDD, DRIVER]), None);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 }
