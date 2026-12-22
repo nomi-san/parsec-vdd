@@ -92,6 +92,9 @@ pub(crate) struct Stats {
     pub(crate) render_luid: AtomicU64,
     /// A swapchain is assigned and its device set.
     pub(crate) assigned: AtomicBool,
+    /// Any program could open the buffers Windows draws in
+    /// ([`Entry::EXPOSED`]).
+    pub(crate) exposed: AtomicBool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -887,7 +890,8 @@ pub(crate) fn list(asker: Handle<WDFFILEOBJECT__>) -> List {
                 Entry::SWAPCHAIN,
             )
             | flag(slot.kept, Entry::KEPT)
-            | flag(slot.restore, Entry::RESTORE);
+            | flag(slot.restore, Entry::RESTORE)
+            | flag(slot.stats.exposed.load(Ordering::Relaxed), Entry::EXPOSED);
         entry.width = mode.width;
         entry.height = mode.height;
         entry.refresh_hz = mode.refresh_hz;
@@ -974,12 +978,16 @@ pub(crate) fn modes_for_monitor(monitor: Handle<IDDCX_MONITOR__>) -> Option<Mode
     state.slots.get(index)?.modes
 }
 
-/// The mode the system committed this monitor to.
+/// The mode the system committed this monitor to. **For another than it had
+/// Windows makes other buffers**, its rate alone being another (measured), and
+/// not for the same again, as when another display's mode is set.
 pub(crate) fn committed(monitor: Handle<IDDCX_MONITOR__>, mode: Mode, hdr: bool) {
     let mut state = lock();
     if let Some(index) = find(&state, monitor) {
-        if let Some(slot) = state.slots.get_mut(index) {
-            slot.committed = Some(mode);
+        if let Some(slot) = state.slots.get_mut(index)
+            && slot.committed.replace(mode) != Some(mode)
+        {
+            slot.stats.exposed.store(false, Ordering::Relaxed);
         }
         let hdr = if hdr { ", HDR" } else { "" };
         info!("mode committed, slot={index} mode={mode}{hdr}");

@@ -15,8 +15,10 @@
 //! driver runs as is not on it, as many of Windows' services run as that one.
 //!
 //! **A buffer once opened can't be taken back**: a program that has it sees
-//! all Windows draws there. So where those that were let in may read no more,
-//! the swapchain itself is given up, and Windows draws in another's buffers.
+//! all Windows draws there, till Windows makes others. It makes none for
+//! another swapchain, but does for another mode, which is a controller's to
+//! set: so it's told of the monitors any program was let see
+//! ([`Sharing::open_to_all`]).
 //!
 //! A slot's section is made when its frames are first asked for and kept from
 //! then on, so a program reads on through a change of mode. Where others may
@@ -481,9 +483,6 @@ pub(crate) struct Sharing {
     device: Result<(ID3D11Device5, ID3D11DeviceContext4)>,
     /// Who may read, as of the asking.
     may: Box<dyn Fn() -> Readers>,
-    /// A buffer of this swapchain's was open to any program, which may have it
-    /// still, whatever it told the driver since.
-    exposed: bool,
     /// The slot's section that what's below is in, while somebody wants it.
     section: Option<Arc<Section>>,
     live: Option<Live>,
@@ -518,7 +517,6 @@ impl Sharing {
             source,
             device: context.and_then(|context| Ok((device.cast()?, context.cast()?))),
             may: Box::new(may),
-            exposed: false,
             section: None,
             live: None,
             said: None,
@@ -583,13 +581,10 @@ impl Sharing {
     }
 
     fn share(&mut self, section: &Arc<Section>, surface: &IUnknown, meta: &Meta) -> Result<()> {
-        if self.live.is_none() {
-            if section.readers != (self.may)() {
-                // Asked for before the switch was turned.
-                self.end(section);
-                return Ok(());
-            }
-            self.exposed |= section.readers == Readers::Users;
+        if self.live.is_none() && section.readers != (self.may)() {
+            // Asked for before the switch was turned.
+            self.end(section);
+            return Ok(());
         }
         let (device, context) = self.device.as_ref().map_err(Clone::clone)?;
         let live = match &mut self.live {
@@ -663,37 +658,34 @@ impl Sharing {
         self.said = Some(*pointer);
     }
 
+    /// Whether the buffers Windows draws in are open to any program now.
+    pub(crate) fn open_to_all(&self) -> bool {
+        let live = self.live.as_ref();
+        live.is_some_and(|live| live.section.readers == Readers::Users)
+    }
+
     /// Between two pictures. A program that asks while the desktop is still
     /// is given the one Windows handed over last, `held`, as no other comes;
-    /// and the sharing ends where nobody reads any more.
-    ///
-    /// True where **the swapchain is to be given up**: programs that may read
-    /// no more can have its buffers.
-    #[must_use]
-    pub(crate) fn rest(&mut self, held: Option<&(IUnknown, Meta)>) -> bool {
-        let looks = self.looked.elapsed() >= LOOK;
-        if looks {
-            self.looked = Instant::now();
-            if self.exposed && (self.may)() == Readers::Administrators {
-                if let Some(mine) = self.section.clone() {
-                    self.end(&mine);
-                }
-                return true;
-            }
-        }
+    /// and the sharing ends where nobody reads any more, or others may.
+    pub(crate) fn rest(&mut self, held: Option<&(IUnknown, Meta)>) {
         let Some(section) = self.wanted() else {
-            return false;
+            return;
         };
         if self.live.is_none()
             && let Some((surface, meta)) = held
         {
             self.picture(surface, meta);
         }
-        if looks && section.read_by_nobody() {
+        if self.looked.elapsed() < LOOK {
+            return;
+        }
+        self.looked = Instant::now();
+        if section.readers != (self.may)() {
+            self.end(&section);
+        } else if section.read_by_nobody() {
             // Left at the next picture or rest.
             section.unwanted();
         }
-        false
     }
 }
 

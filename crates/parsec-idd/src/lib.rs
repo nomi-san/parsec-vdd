@@ -201,6 +201,25 @@ pub fn set_restore(restore: bool) -> Result<usize, Error> {
     Ok(changed)
 }
 
+/// Once any program may no longer read the displays' frames
+/// ([`frames::set_for_all`]): have those that did lose sight of them, each
+/// display put at another rate for a moment. The indexes of the displays they
+/// may see still, where that couldn't be, as from another session than the
+/// desktop's.
+pub fn renew_exposed() -> Vec<u32> {
+    let Ok(mut controller) = open() else {
+        // No driver, no displays.
+        return Vec::new();
+    };
+    let displays = controller.list().unwrap_or_default();
+    displays
+        .iter()
+        .filter(|display| display.exposed)
+        .filter(|display| controller.renew(display.slot).is_err())
+        .map(|display| u32::from(display.slot))
+        .collect()
+}
+
 /// Whether the driver installed is older than this program, which then
 /// can't speak to it: it needs updating. False where it isn't installed or
 /// started, or speaks this program's protocol.

@@ -367,7 +367,7 @@ impl Replug {
 pub struct Entry {
     pub slot: u32,
     /// [`Entry::IN_USE`], [`Entry::OWNED`], [`Entry::SWAPCHAIN`],
-    /// [`Entry::KEPT`], [`Entry::RESTORE`].
+    /// [`Entry::KEPT`], [`Entry::RESTORE`], [`Entry::EXPOSED`].
     pub flags: u32,
     /// The mode the system committed, or the plug's before it has.
     pub width: u32,
@@ -396,6 +396,10 @@ impl Entry {
     pub const KEPT: u32 = 8;
     /// Plugged again when the driver starts.
     pub const RESTORE: u32 = 16;
+    /// Any program could open the buffers Windows draws the monitor in, and
+    /// one that did sees all that's drawn there till Windows makes others, as
+    /// it does for another mode.
+    pub const EXPOSED: u32 = 32;
     pub const LEN: usize = 64;
 
     fn encode(&self, out: &mut [u8]) -> Option<()> {

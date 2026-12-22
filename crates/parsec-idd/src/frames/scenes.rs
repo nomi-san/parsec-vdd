@@ -369,11 +369,11 @@ pub(super) fn a_still_desktops_picture_is_given_to_who_asks_later<R: Reader>() {
     let mut windows = Swapchain::new(&theirs, DXGI_FORMAT_B8G8R8A8_UNORM);
     let held = windows.draw(GREEN);
     sharing.picture(&held.0, &held.1);
-    assert!(!sharing.rest(Some(&held)));
+    sharing.rest(Some(&held));
     let channel = driver::ask(slot, &monitor(number), Readers::Users).unwrap();
     let mut frames = R::open(&channel, &warp()).unwrap();
     assert!(frames.take().unwrap().is_none(), "nobody had asked");
-    assert!(!sharing.rest(Some(&held)));
+    sharing.rest(Some(&held));
     let taken = frames.take().unwrap().unwrap();
     let picture = R::picture(&taken);
     assert_eq!(picture.taken, held.1.taken, "timed when it came");
@@ -643,77 +643,69 @@ pub(super) fn who_may_read_is_the_drivers_to_say<R: Reader>() {
     };
     sharing.pointer(&pointer, &[]);
     assert!(frames.pointer().is_some());
+    assert!(sharing.open_to_all(), "as the controller is told");
     let look = || std::thread::sleep(Duration::from_millis(15));
     look();
-    assert!(!sharing.rest(None), "they still may");
+    sharing.rest(None);
+    assert_ne!(
+        frames.wait(Duration::ZERO),
+        Waited::Gone,
+        "it still may read"
+    );
     // Turned back: it's told that the frames are gone, and is refused when it
-    // asks for them anew. It has the buffers Windows draws in, so those are
-    // given up with the swapchain.
+    // asks for them anew.
     for_all.store(false, Ordering::Relaxed);
     look();
-    assert!(sharing.rest(None), "the swapchain is given up");
+    sharing.rest(None);
+    assert!(!sharing.open_to_all());
     assert_eq!(frames.wait(Duration::ZERO), Waited::Gone);
     assert_eq!(frames.take().err(), Some(NoFrames::Gone));
     let closed = R::open(&ask(), &ours).err();
     assert_eq!(closed, (!is_admin()).then_some(NoFrames::Denied));
-    drop(sharing);
     // Turned on again, all there is to know is told anew.
     for_all.store(true, Ordering::Relaxed);
-    let mut sharing = share();
     let mut frames = R::open(&ask(), &ours).unwrap();
     sharing.pointer(&pointer, &[]);
     assert!(frames.pointer().is_some_and(|pointer| pointer.hardware));
     let held = windows.draw(RED);
-    assert!(!sharing.rest(Some(&held)));
+    sharing.rest(Some(&held));
     assert!(frames.take().unwrap().is_some());
 }
 
-/// The switch turned back while nothing was drawn yet, or by the time a
-/// program that read has let go of all it showed the driver.
-pub(super) fn what_was_opened_is_not_forgotten<R: Reader>() {
+/// The switch turned back before anything was drawn: nothing is shared after.
+/// And where all that read are gone the sharing ends, till one asks anew.
+pub(super) fn the_sharing_ends_when_it_should<R: Reader>() {
     let (theirs, ours, slot) = (warp(), warp(), 14);
     let for_all = Arc::new(AtomicBool::new(true));
-    let mut frames = {
-        let channel = driver::ask(slot, &monitor(16), Readers::Users).unwrap();
-        R::open(&channel, &ours).unwrap()
-    };
-    let share = || {
+    let ask = || driver::ask(slot, &monitor(16), Readers::Users).unwrap();
+    let mut frames = R::open(&ask(), &ours).unwrap();
+    let mut sharing = {
         let for_all = Arc::clone(&for_all);
         Sharing::new(source(slot, 16, &theirs), &theirs, move || who(&for_all))
     };
     let mut windows = Swapchain::new(&theirs, DXGI_FORMAT_B8G8R8A8_UNORM);
-    // Asked for, and turned back before the first picture: none is shown it.
     for_all.store(false, Ordering::Relaxed);
-    let mut sharing = share();
     windows.show(&mut sharing, RED);
     assert_eq!(frames.take().err(), Some(NoFrames::Gone));
-    std::thread::sleep(Duration::from_millis(15));
-    assert!(!sharing.rest(None), "nobody has a buffer of this swapchain");
-    // Read, let go of, the sharing ended: the program can have kept a buffer.
+    assert!(!sharing.open_to_all(), "nobody was shown a buffer");
     for_all.store(true, Ordering::Relaxed);
-    let channel = driver::ask(slot, &monitor(16), Readers::Users).unwrap();
+    let channel = ask();
     let mut frames = R::open(&channel, &ours).unwrap();
     windows.show(&mut sharing, GREEN);
     assert!(frames.take().unwrap().is_some());
     drop(frames);
     let until = Instant::now() + Duration::from_secs(3);
-    let mut late = R::open(&channel, &ours).unwrap();
-    while late.wait(Duration::from_millis(20)) != Waited::Dark {
-        drop(late);
+    while sharing.open_to_all() {
         assert!(
             Instant::now() < until,
             "nobody reads, and it's still shared"
         );
-        assert!(!sharing.rest(None));
         std::thread::sleep(Duration::from_millis(15));
-        late = R::open(&channel, &ours).unwrap();
-        // The count is of the last look: only what's published wakes it.
-        let _ = late.take();
+        sharing.rest(None);
     }
-    drop(late);
-    for_all.store(false, Ordering::Relaxed);
-    std::thread::sleep(Duration::from_millis(15));
-    assert!(sharing.rest(None), "given up all the same");
+    let mut frames = R::open(&ask(), &ours).unwrap();
+    windows.show(&mut sharing, GREEN);
+    assert!(frames.take().unwrap().is_some(), "for the next that asks");
 }
 
 /// Who may read, as the switch has it.

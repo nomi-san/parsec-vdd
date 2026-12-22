@@ -117,6 +117,8 @@ pub struct Monitor {
     pub monitor_name: Option<Name>,
     pub os_target_id: u32,
     pub os_adapter_luid: u64,
+    /// Any program could open the buffers Windows draws it in now.
+    pub exposed: bool,
     /// The GPU the system renders it on, from its last swapchain.
     pub render_luid: u64,
     /// Pictures the system handed over.
@@ -500,6 +502,25 @@ impl Controller {
         self.monitor(slot)
     }
 
+    /// Have Windows draw the monitor at `slot` in buffers no program has
+    /// opened: it makes others for another mode, so the monitor is put at one
+    /// and back, whoever plugged it, its size the same where it can be. Where
+    /// it isn't shown, or stays exposed for any other cause, it's told.
+    pub fn renew(&mut self, slot: u8) -> Result<(), Error> {
+        let deadline = Instant::now() + BOUND;
+        let monitor = self.monitor(slot)?;
+        let mode = monitor.mode;
+        let other = display::another(&monitor.name, mode).ok_or(Error::NotReady(slot))?;
+        let (adapter, target) = (monitor.os_adapter_luid, monitor.os_target_id);
+        for mode in [other, mode] {
+            self.show(slot, adapter, target, Some(mode), false, None, deadline)?;
+        }
+        if self.monitor(slot)?.exposed {
+            return Err(Error::NotReady(slot));
+        }
+        Ok(())
+    }
+
     /// Where the pictures of the monitor at `slot` are published.
     pub fn frames(&self, slot: u8) -> Result<Channel, Error> {
         let entry = self.entry(slot)?;
@@ -542,6 +563,7 @@ impl Controller {
                 .or_else(|| file.and_then(|file| file.edid).unwrap_or_default().name()),
             os_target_id: entry.os_target_id,
             os_adapter_luid: entry.os_adapter_luid,
+            exposed: entry.flags & Entry::EXPOSED != 0,
             render_luid: entry.render_luid,
             frames: entry.frames,
         })

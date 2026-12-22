@@ -309,7 +309,18 @@ vdd [--driver parsec|idd] command [args...]
                  from the driver."
             }
         );
-        Ok(0)
+        if for_all {
+            return Ok(0);
+        }
+        // What a program had opened it would see for as long as it's drawn in.
+        let left = parsec_idd::renew_exposed();
+        for index in &left {
+            println!(
+                "Warning: programs that read display {index} before may still see it. Set another \
+                 mode for it, or remove it."
+            );
+        }
+        Ok(i32::from(!left.is_empty()))
     }
 
     fn remove(flag: Option<DriverKind>, args: &[String]) -> Result<i32, String> {

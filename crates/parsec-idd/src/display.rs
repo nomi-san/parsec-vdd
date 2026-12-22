@@ -443,6 +443,40 @@ pub(crate) fn offers(name: &str, mode: Mode) -> bool {
     false
 }
 
+/// Another mode the display named `name` offers, as near to `mode` as can be:
+/// of its size at another rate, else of the size next above, else any.
+pub(crate) fn another(name: &str, mode: Mode) -> Option<Mode> {
+    let name = wide(name);
+    let turned = orientation(&name);
+    // SAFETY: plain data, for which zero is a value.
+    let mut dm: DEVMODEW = unsafe { core::mem::zeroed() };
+    dm.dmSize = u16::try_from(size_of::<DEVMODEW>()).unwrap_or(0);
+    let offered = (0..u32::from(u16::MAX)).map_while(|index| {
+        // SAFETY: a terminated name and a structure of the size it says.
+        let ok = unsafe { EnumDisplaySettingsW(name.as_ptr(), index, &raw mut dm) };
+        // Turned back: a quarter's turn swaps them both ways.
+        let sides = Mode::new(dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency);
+        let (width, height) = desktop_sides(sides, turned);
+        (ok != 0).then(|| Mode::new(width, height, dm.dmDisplayFrequency))
+    });
+    nearest(offered, mode)
+}
+
+fn nearest(offered: impl Iterator<Item = Mode>, mode: Mode) -> Option<Mode> {
+    let area = |mode: Mode| u64::from(mode.width) * u64::from(mode.height);
+    offered.filter(|other| *other != mode).min_by_key(|other| {
+        let same = (other.width, other.height) == (mode.width, mode.height);
+        let smaller = area(*other) < area(mode);
+        let far = area(*other).abs_diff(area(mode));
+        (
+            !same,
+            smaller,
+            far,
+            other.refresh_hz.abs_diff(mode.refresh_hz),
+        )
+    })
+}
+
 /// Put the display named `name` at `mode`, keeping its turn, saved to the
 /// system's store only when asked.
 pub(crate) fn set_mode(name: &str, mode: Mode, save: bool) -> Result<(), i32> {
@@ -514,6 +548,27 @@ mod tests {
             real_beside(path(4, DP, None), OURS),
             "the kernel silent, a panel's technology"
         );
+    }
+
+    #[test]
+    fn another_mode_is_the_nearest() {
+        let offered = [
+            Mode::new(1920, 1080, 60),
+            Mode::new(1280, 720, 60),
+            Mode::new(1920, 1080, 144),
+            Mode::new(1920, 1080, 30),
+            Mode::new(2560, 1440, 60),
+            Mode::new(3840, 2160, 60),
+        ];
+        let near = |mode| nearest(offered.into_iter(), mode);
+        // Its size at another rate, so that no window moves.
+        assert_eq!(near(offered[0]), Some(offered[3]));
+        assert_eq!(near(offered[2]), Some(offered[0]));
+        // Of one rate alone, the size above, which moves none either.
+        assert_eq!(near(offered[1]), Some(offered[0]));
+        assert_eq!(near(offered[4]), Some(offered[5]));
+        assert_eq!(near(offered[5]), Some(offered[4]), "none above");
+        assert_eq!(nearest([offered[1]].into_iter(), offered[1]), None);
     }
 
     /// **The desktop's own interface speaks of a turned display's modes at

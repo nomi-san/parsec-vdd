@@ -343,6 +343,14 @@ impl Run {
         let mut held: Option<(IUnknown, Meta)> = None;
         // The HDR10 metadata now in force, which a picture may leave as it is.
         let mut hdr10 = None;
+        // Once for the swapchain: a mode that's set as it ends clears it.
+        let mut exposed = false;
+        let mut expose = |sharing: &Sharing| {
+            if !exposed && sharing.open_to_all() {
+                exposed = true;
+                self.stats.exposed.store(true, Ordering::Relaxed);
+            }
+        };
         // The format and colours the log last told: for the swapchain's first
         // picture and again on a change.
         let mut told = None;
@@ -379,11 +387,8 @@ impl Run {
                     // None set up: Windows draws it into the pictures.
                     None => sharing.pointer(&Pointer::default(), &[]),
                 }
-                if sharing.rest(held.as_ref()) {
-                    // Windows assigns another once this one is deleted.
-                    info!("swapchain given up, slot={slot}: fewer may read its frames now");
-                    return;
-                }
+                sharing.rest(held.as_ref());
+                expose(&sharing);
                 continue;
             }
             if hr == DXGI_ERROR_ACCESS_LOST {
@@ -408,6 +413,7 @@ impl Run {
                     told = Some(now);
                 }
                 sharing.picture(picture, &meta);
+                expose(&sharing);
             }
             held = surface.map(|picture| (picture, meta));
             // SAFETY: the swapchain this worker took.
