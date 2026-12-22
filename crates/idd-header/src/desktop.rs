@@ -710,6 +710,18 @@ fn driver(arrives: Arrives) -> Driver {
     Driver::new(Box::new(answers))
 }
 
+/// One in a world whose monitors are numbered from after `targets` on.
+pub(super) fn numbering(targets: u32) -> Driver {
+    let driver = driver(Arrives::Lit(None));
+    world(|world| world.targets = targets);
+    driver
+}
+
+/// Another program's, of the world this thread is in.
+pub(super) fn another() -> Driver {
+    Driver::new(Box::new(answers))
+}
+
 fn done() -> Vec<String> {
     world(|world| std::mem::take(&mut world.done))
 }

@@ -13,6 +13,7 @@ mod driver;
 #[path = "../../parsec-idd/src/frames/scenes.rs"]
 mod scenes;
 
+mod awake;
 mod d3d12;
 mod desktop;
 mod header;

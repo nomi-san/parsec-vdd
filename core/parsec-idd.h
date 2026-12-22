@@ -131,6 +131,11 @@ typedef struct pidd_plan {
     int index;
 } pidd_plan;
 
+// Windows lets a virtual display's refresh signal fall asleep while no program
+// waits for it, and then the whole desktop can stand still for up to a second.
+// So a thread waits for the refresh of each display you add, until it goes, and
+// of each whose frames you read, for as long as you do.
+
 // Open the driver. **An open driver holds up its own update**, so this one
 // closes itself when Windows asks for the device back: your displays go, and
 // every call after says PIDD_GONE.
@@ -506,7 +511,11 @@ struct pidd_driver {
     SRWLOCK lock;
     HANDLE device;
     HCMNOTIFICATION notification;
+    // What keeps each display added through this handle awake, by its index.
+    struct pidd__awake *awake[PIDD_MAX_DISPLAYS];
 };
+
+static void pidd__let_sleep(struct pidd__awake *awake);
 
 static pidd_result pidd__failed(DWORD error)
 {
@@ -654,12 +663,16 @@ PIDD_API pidd_result pidd_open(pidd_driver **opened)
 
 PIDD_API void pidd_close(pidd_driver *driver)
 {
+    int at;
     if (driver) {
         // Waits for a notification on its way, which uses the driver.
         if (driver->notification) {
             CM_Unregister_Notification(driver->notification);
         }
         pidd__let_go(driver);
+        for (at = 0; at < PIDD_MAX_DISPLAYS; at++) {
+            pidd__let_sleep(driver->awake[at]);
+        }
         free(driver);
     }
 }
@@ -1019,6 +1032,146 @@ static pidd_result pidd__show(LUID adapter, UINT32 target, const pidd__config *b
     return PIDD_OK;
 }
 
+// ---- Keeping a display awake ----
+
+// How long until a display that can't be waited for is tried again, as while
+// it's off or its mode changes, in ms.
+#define PIDD__AGAIN 250
+// So many waits in a row, each over sooner than any display refreshes, in ms,
+// wait for nothing: the display is tried again later.
+#define PIDD__EARLY 16
+#define PIDD__SOON 0.5
+
+struct pidd__awake {
+    HANDLE thread, stop;
+    LUID adapter;
+    UINT32 target;
+};
+
+// The kernel's calls, by types of our own: a program may have its header too.
+typedef struct pidd__opened {
+    LUID luid;
+    UINT adapter;
+} pidd__opened;
+
+typedef struct pidd__refresh {
+    UINT adapter, device, source;
+} pidd__refresh;
+
+typedef void (*pidd__call)(void);
+typedef LONG(WINAPI *pidd__open_call)(pidd__opened *opened);
+typedef LONG(WINAPI *pidd__wait_call)(const pidd__refresh *refresh);
+typedef LONG(WINAPI *pidd__close_call)(const UINT *adapter);
+
+#ifndef PIDD__KERNEL_CALL
+// user32 has gdi32 loaded.
+#define PIDD__KERNEL_CALL(name) \
+    ((pidd__call)GetProcAddress(GetModuleHandleW(L"gdi32.dll"), name))
+#endif
+
+#ifndef PIDD__SOURCE_OF
+#define PIDD__SOURCE_OF pidd__source_of
+// Which of its adapter's pictures a monitor shows; 0 while it's off the
+// desktop.
+static int pidd__source_of(LUID adapter, UINT32 target, UINT *source)
+{
+    pidd__config config;
+    UINT32 at;
+    int found = 0;
+    if (pidd__query(QDC_ONLY_ACTIVE_PATHS, &config)) {
+        for (at = 0; at < config.path_count && !found; at++) {
+            if (pidd__to(&config.paths[at], adapter, target)) {
+                *source = config.paths[at].sourceInfo.id;
+                found = 1;
+            }
+        }
+    }
+    pidd__forget(&config);
+    return found;
+}
+#endif
+
+// Wait for the display's every refresh, for nothing but to have waited.
+static DWORD WINAPI pidd__stay_awake(LPVOID argument)
+{
+    const struct pidd__awake *awake = (const struct pidd__awake *)argument;
+    pidd__open_call open = (pidd__open_call)PIDD__KERNEL_CALL("D3DKMTOpenAdapterFromLuid");
+    pidd__wait_call wait =
+        (pidd__wait_call)PIDD__KERNEL_CALL("D3DKMTWaitForVerticalBlankEvent");
+    pidd__close_call close = (pidd__close_call)PIDD__KERNEL_CALL("D3DKMTCloseAdapter");
+    if (!open || !wait || !close) {
+        return 0;
+    }
+    do {
+        pidd__opened opened;
+        pidd__refresh refresh;
+        memset(&opened, 0, sizeof opened);
+        memset(&refresh, 0, sizeof refresh);
+        opened.luid = awake->adapter;
+        if (PIDD__SOURCE_OF(awake->adapter, awake->target, &refresh.source) &&
+            open(&opened) >= 0) {
+            int early = 0;
+            refresh.adapter = opened.adapter;
+            while (early < PIDD__EARLY &&
+                   WaitForSingleObject(awake->stop, 0) == WAIT_TIMEOUT) {
+                double asked = pidd__now();
+                if (wait(&refresh) < 0) {
+                    break;
+                }
+                early = pidd__now() - asked < PIDD__SOON ? early + 1 : 0;
+            }
+            close(&opened.adapter);
+        }
+    } while (WaitForSingleObject(awake->stop, PIDD__AGAIN) == WAIT_TIMEOUT);
+    return 0;
+}
+
+// Keep a display awake till it's let sleep. NULL where there's no thread to be
+// had, which is no reason to refuse the display.
+static struct pidd__awake *pidd__keep_awake(LUID adapter, UINT32 target)
+{
+    struct pidd__awake *awake = (struct pidd__awake *)calloc(1, sizeof *awake);
+    if (awake) {
+        awake->adapter = adapter;
+        awake->target = target;
+        awake->stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+        if (awake->stop) {
+            awake->thread = CreateThread(NULL, 0, pidd__stay_awake, awake, 0, NULL);
+        }
+        if (!awake->thread) {
+            if (awake->stop) {
+                CloseHandle(awake->stop);
+            }
+            free(awake);
+            awake = NULL;
+        }
+    }
+    return awake;
+}
+
+static void pidd__let_sleep(struct pidd__awake *awake)
+{
+    if (awake) {
+        SetEvent(awake->stop);
+        // Its last wait is over with the next refresh, or with the display.
+        WaitForSingleObject(awake->thread, INFINITE);
+        CloseHandle(awake->thread);
+        CloseHandle(awake->stop);
+        free(awake);
+    }
+}
+
+// Have `awake` keep the driver's display at `index` awake, in place of what did.
+static void pidd__awake_at(pidd_driver *driver, int index, struct pidd__awake *awake)
+{
+    struct pidd__awake *before;
+    AcquireSRWLockExclusive(&driver->lock);
+    before = driver->awake[index];
+    driver->awake[index] = awake;
+    ReleaseSRWLockExclusive(&driver->lock);
+    pidd__let_sleep(before);
+}
+
 // ---- Displays ----
 
 static int pidd__allowed(unsigned width, unsigned height, unsigned hz)
@@ -1179,6 +1332,9 @@ PIDD_API pidd_result pidd_add(pidd_driver *driver, const pidd_plan *plan,
         }
         if (result != PIDD_OK) {
             pidd__unplug_at(driver, plugged.slot);
+        } else {
+            pidd__awake_at(driver, (int)plugged.slot,
+                           pidd__keep_awake(plugged.adapter, plugged.target));
         }
     }
     pidd__forget(&before);
@@ -1219,6 +1375,10 @@ PIDD_API pidd_result pidd_set_mode(pidd_driver *driver, int index, unsigned widt
         if (result == PIDD_OK) {
             entry.adapter = plugged.adapter;
             entry.target = plugged.target;
+            if (driver->awake[index]) {
+                // It arrives as another monitor of the adapter's.
+                pidd__awake_at(driver, index, pidd__keep_awake(entry.adapter, entry.target));
+            }
         }
     }
     if (result == PIDD_OK) {
@@ -1279,6 +1439,9 @@ PIDD_API pidd_result pidd_remove(pidd_driver *driver, int index)
     unplug.length = sizeof unplug;
     unplug.slot = (DWORD)index;
     result = pidd__ask(driver, PIDD__IOCTL_UNPLUG, &unplug, sizeof unplug, NULL, 0);
+    if (result == PIDD_OK) {
+        pidd__awake_at(driver, index, NULL);
+    }
     while (result == PIDD_OK && pidd__shown(entry.adapter, entry.target, &display)) {
         if (pidd__now() >= until) {
             return PIDD_NOT_SHOWN;
@@ -1324,6 +1487,8 @@ struct pidd_frames {
     ID3D11Fence *done;
     unsigned long long asked;
     HANDLE done_event;
+    // What keeps the display awake.
+    struct pidd__awake *awake;
 };
 
 // A load that what's after it in the program stays after.
@@ -1529,6 +1694,7 @@ PIDD_API pidd_result pidd_frames_open(pidd_driver *driver, int index, ID3D11Devi
         SetLastError(error);
         return result;
     }
+    frames->awake = pidd__keep_awake(entry.adapter, entry.target);
     *opened = frames;
     return PIDD_OK;
 }
@@ -1539,6 +1705,7 @@ PIDD_API void pidd_frames_close(pidd_frames *frames)
     if (!frames) {
         return;
     }
+    pidd__let_sleep(frames->awake);
     for (at = 0; at < PIDD__MAX_BUFFERS; at++) {
         if (frames->buffers[at].texture) {
             PIDD__RELEASE(frames->buffers[at].texture);

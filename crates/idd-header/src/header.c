@@ -23,6 +23,8 @@ TEST LONG WINAPI test_set(DISPLAYCONFIG_DEVICE_INFO_HEADER *change);
 TEST BOOL WINAPI test_modes(const wchar_t *device, DWORD at, DEVMODEW *mode);
 TEST LONG WINAPI test_put(const wchar_t *device, DEVMODEW *mode, HWND window, DWORD flags,
                           void *more);
+TEST int test_source_of(LUID adapter, UINT32 target, UINT *source);
+TEST void (*test_kernel_call(const char *name))(void);
 
 #define DeviceIoControl test_ask
 #define GetDisplayConfigBufferSizes test_sizes_of
@@ -37,6 +39,8 @@ TEST LONG WINAPI test_put(const wchar_t *device, DEVMODEW *mode, HWND window, DW
 // The tests' names are their session's.
 #define PIDD__GLOBAL L""
 #define PIDD__FOLDER test_folder()
+#define PIDD__SOURCE_OF test_source_of
+#define PIDD__KERNEL_CALL test_kernel_call
 
 #define PARSEC_IDD_IMPLEMENTATION
 #include "parsec-idd.h"

@@ -289,6 +289,11 @@ impl Driver {
 
     /// One whose display at `index` has the frames `channel` says.
     pub fn with_frames(channel: &Channel, index: u32) -> Self {
+        Self::with_frames_of(channel, index, 256)
+    }
+
+    /// The same, of the monitor at `target`.
+    pub fn with_frames_of(channel: &Channel, index: u32, target: u32) -> Self {
         let channel = *channel;
         Self::new(Box::new(move |code, input, output| {
             let refused = |refused: Refused| match refused {
@@ -304,7 +309,7 @@ impl Driver {
                     list.entries[index as usize] = Entry {
                         slot: index,
                         flags: Entry::IN_USE | Entry::SWAPCHAIN,
-                        os_target_id: 256,
+                        os_target_id: target,
                         os_adapter_luid: 9,
                         ..Default::default()
                     };
@@ -312,7 +317,7 @@ impl Driver {
                 }
                 IOCTL_FRAMES => {
                     let ask = AskFrames::decode(input).map_err(refused)?;
-                    assert_eq!((ask.os_target_id, ask.os_adapter_luid), (256, 9));
+                    assert_eq!((ask.os_target_id, ask.os_adapter_luid), (target, 9));
                     channel.encode(output).map_err(refused)
                 }
                 _ => Err(ERROR_INVALID_FUNCTION),
