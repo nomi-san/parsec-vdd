@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use log::{info, warn};
 use tray_icon::menu::MenuId;
 use tray_icon::{MouseButton, TrayIconEvent};
+use vdd_core::awake::Awake;
 use vdd_core::settings::{self, Settings};
 use vdd_core::{DeviceState, DriverKind, keeper, logfile, topology};
 use winit::application::ApplicationHandler;
@@ -34,7 +35,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// How often the app looks at how the drivers stand: whether the service
 /// keeps Parsec VDD's displays, so starting it lets a person add one with no
-/// restart of the app, and whether the fallback display is due.
+/// restart of the app, whether the fallback display is due, and which virtual
+/// displays there are to keep awake.
 const SERVICE_CHECK: Duration = Duration::from_secs(5);
 /// `vdd driver install` done, and Windows must restart to finish: the code
 /// Windows' own installers answer with.
@@ -142,6 +144,9 @@ struct App {
     jump: Option<Jump>,
     /// parsec-idd's fallback display, run by the app.
     fallback: Fallback,
+    /// Without it the whole desktop can stand still for a moment, now and
+    /// then, while there's a virtual display.
+    awake: Awake,
     /// How the drivers stood at the last look.
     standing: Standing,
     service_at: Instant,
@@ -170,6 +175,7 @@ impl App {
             hotkey: None,
             jump: None,
             fallback: Fallback::default(),
+            awake: Awake::default(),
             standing: Standing::default(),
             service_at: Instant::now(),
             model: Model::default(),
@@ -1165,6 +1171,7 @@ impl ApplicationHandler<UserEvent> for App {
             info!("Parsec VDD has no service to keep its displays: none can be added on it");
         }
         self.check_fallback();
+        self.awake.look();
         self.service_at = Instant::now() + SERVICE_CHECK;
         if self.open_at_start {
             self.show(event_loop);
@@ -1239,6 +1246,7 @@ impl ApplicationHandler<UserEvent> for App {
         if now >= self.service_at {
             self.look_at_drivers();
             self.check_fallback();
+            self.awake.look();
             self.service_at = now + SERVICE_CHECK;
         }
         let mut wake = self.service_at;

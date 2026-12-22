@@ -8,6 +8,8 @@ pub mod mode;
 pub mod settings;
 
 #[cfg(windows)]
+pub mod awake;
+#[cfg(windows)]
 pub mod display;
 #[cfg(windows)]
 mod hdr;

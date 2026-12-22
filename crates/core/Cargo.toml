@@ -12,6 +12,7 @@ publish.workspace = true
 parsec-vdd.workspace = true
 log.workspace = true
 windows-sys = { workspace = true, features = [
+    "Wdk_Graphics_Direct3D",
     "Win32_Foundation",
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Display",
