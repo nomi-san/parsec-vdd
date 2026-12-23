@@ -141,6 +141,9 @@ struct App {
     /// Which desktop this is, once that's known.
     about: Option<About>,
     model: Model,
+    /// The tray has the app's icon, which is the way back to a window that
+    /// was closed.
+    in_tray: bool,
     /// What the tray's menu last showed.
     standing: Option<Standing>,
     /// Adding a display, or removing one from the tray: the first one takes a
@@ -173,6 +176,7 @@ impl App {
             open_at_start,
             about: None,
             model: Model::default(),
+            in_tray: false,
             standing: None,
             busy: false,
             view: None,
@@ -196,11 +200,16 @@ impl App {
         }
     }
 
+    /// Close the window. Where there is no tray, as on GNOME by itself, the app
+    /// ends with it; the displays stay.
     fn close(&mut self) {
         self.view = None;
         self.popup = None;
         self.asking = None;
         self.notice = None;
+        if !self.in_tray {
+            let _ = self.proxy.send_event(UserEvent::News(News::Gone));
+        }
     }
 
     /// Tell the person: in the window, or by the desktop where there is none.
@@ -641,6 +650,7 @@ impl ApplicationHandler<UserEvent> for App {
         match event {
             UserEvent::News(News::Show { token }) => self.show(event_loop, token),
             UserEvent::News(News::Tray(pick)) => self.on_tray(event_loop, pick),
+            UserEvent::News(News::InTray(there)) => self.in_tray = there,
             UserEvent::News(News::Changed) => self.refresh(),
             UserEvent::News(News::Gone) => event_loop.exit(),
             UserEvent::Done(what, ended) => self.done(what, ended),

@@ -48,6 +48,8 @@ pub enum News {
         token: Option<String>,
     },
     Tray(TrayPick),
+    /// Whether the app's icon is in a tray now.
+    InTray(bool),
     /// Displays came, went or changed, or the desktop itself did.
     Changed,
     /// The session is over.
@@ -139,9 +141,11 @@ struct Worker<T> {
 
 impl<T: Fn(News)> Worker<T> {
     fn run(&mut self) -> Result<(), Fault> {
-        if !self.tray.register(&mut self.bus)? {
+        let placed = self.tray.register(&mut self.bus)?;
+        if !placed {
             info!("This desktop has no tray now");
         }
+        (self.tell)(News::InTray(placed));
         loop {
             // Before the wait: what came with an answer, no wait tells of.
             while let Ok(order) = self.orders.try_recv() {
@@ -201,6 +205,10 @@ impl<T: Fn(News)> Worker<T> {
     fn hear(&mut self, message: &Message) -> Result<(), Fault> {
         match self.tray.take(&mut self.bus, message)? {
             Heard::Answered => return Ok(()),
+            Heard::Placed(placed) => {
+                (self.tell)(News::InTray(placed));
+                return Ok(());
+            }
             Heard::Opened { token } => {
                 (self.tell)(News::Show { token });
                 return Ok(());

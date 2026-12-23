@@ -40,6 +40,8 @@ pub enum Heard<P> {
     Other,
     /// It's answered, and that's all.
     Answered,
+    /// The tray came, and whether the icon is in it now, or it went.
+    Placed(bool),
     /// The icon was clicked. The token lets a window of ours come to the
     /// front.
     Opened { token: Option<String> },
@@ -134,10 +136,11 @@ impl<P: Clone + PartialEq> Tray<P> {
         if !message.is_call() {
             if message.is(DAEMON.interface, "NameOwnerChanged") {
                 let (name, _, owner) = (args.string(), args.string(), args.string());
-                if name == Some(WATCHER.name) && owner.is_some_and(|owner| !owner.is_empty()) {
-                    Self::announce(bus)?;
+                if name != Some(WATCHER.name) {
+                    return Ok(Heard::Answered);
                 }
-                return Ok(Heard::Answered);
+                let there = owner.is_some_and(|owner| !owner.is_empty());
+                return Ok(Heard::Placed(there && Self::announce(bus)?));
             }
             return Ok(Heard::Other);
         }
@@ -655,6 +658,7 @@ mod tests {
                 break message.sender().unwrap().to_string();
             }
         };
+        assert_eq!(heard.recv_timeout(soon), Ok(Heard::Placed(true)));
         let busctl = |args: &[&str]| {
             let output = Command::new("busctl")
                 .args(["--user", "call", "--", &item])
@@ -767,5 +771,7 @@ mod tests {
         let layout = busctl(&[MENU_PATH, MENU, "GetLayout", "iias", "2", "-1", "0"]);
         assert!(layout.starts_with("u(ia{sv}av) 2 2 3 "), "{layout}");
         assert!(layout.contains("\"toggle-state\" i 0"), "{layout}");
+        watcher.give_up(WATCHER.name).unwrap();
+        assert_eq!(heard.recv_timeout(soon), Ok(Heard::Placed(false)));
     }
 }
