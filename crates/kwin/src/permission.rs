@@ -91,6 +91,15 @@ mod tests {
         let app = entry(Path::new("/a/ParsecDisplay"), Grant::Pictures).unwrap();
         assert!(app.contains("\nX-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2\n"));
         assert_ne!(Grant::Displays.file(), Grant::Pictures.file());
+        // A package's: the app's own entry grants it the pictures.
+        let packaged =
+            include_str!("../../../setup/linux/io.github.nomi_san.ParsecDisplay.vdd.desktop");
+        let vdd = entry(Path::new("/usr/bin/vdd"), Grant::Displays).unwrap();
+        assert_eq!(vdd, packaged);
+        let packaged =
+            include_str!("../../../setup/linux/io.github.nomi_san.ParsecDisplay.desktop");
+        let [.., line] = Grant::Pictures.words();
+        assert!(packaged.lines().any(|one| one == line));
         assert_eq!(entry(Path::new("/a$b/vdd"), Grant::Displays), None);
     }
 }

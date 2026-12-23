@@ -264,4 +264,10 @@ mod tests {
         assert!(unit.contains("\nExecStart=\"/a b/vdd\" service run --restore\n"));
         assert!(activation("/usr/bin/vdd").contains("\nSystemdService=parsec-display.service\n"));
     }
+
+    #[test]
+    fn writes_what_a_package_brings() {
+        let packaged = include_str!("../../../../setup/linux/parsec-display.service");
+        assert_eq!(unit("/usr/bin/vdd"), packaged);
+    }
 }

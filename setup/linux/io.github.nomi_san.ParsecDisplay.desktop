@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=ParsecDisplay
+GenericName=Virtual displays
+Comment=Add virtual displays to your desktop
+Exec=/usr/bin/ParsecDisplay
+Icon=io.github.nomi_san.ParsecDisplay
+Categories=Settings;HardwareSettings;
+Keywords=display;monitor;screen;virtual;dummy;headless;streaming;
+SingleMainWindow=true
+X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2

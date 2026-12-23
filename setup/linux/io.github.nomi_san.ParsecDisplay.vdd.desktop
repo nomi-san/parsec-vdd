@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=ParsecDisplay (vdd)
+Comment=Lets vdd add virtual displays on Plasma 6.3 to 6.7
+Exec=/usr/bin/vdd
+NoDisplay=true
+X-KDE-Wayland-Interfaces=zkde_screencast_unstable_v1

@@ -1,2 +1,4 @@
 # Run by bash, which takes no carriage returns.
 *.sh text eol=lf
+# Read by Linux, likewise.
+/setup/linux/* text eol=lf

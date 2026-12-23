@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.nomi_san.ParsecDisplay</id>
+  <name>ParsecDisplay</name>
+  <summary>Add virtual displays to your desktop</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.github.nomi_san">
+    <name>nomi-san</name>
+  </developer>
+  <description>
+    <p>
+      ParsecDisplay adds virtual displays to KDE Plasma and GNOME: monitors that exist only
+      in software, at the resolution and refresh rate you need. Use them to stream to a
+      phone, a tablet or another computer, or to work on a machine without a monitor.
+    </p>
+    <ul>
+      <li>Any resolution up to 7680 x 4320</li>
+      <li>24 to 480 Hz on GNOME and on Plasma 6.6.1 or later, 60 Hz before that</li>
+      <li>Displays come back at the next sign-in</li>
+      <li>A window, a tray icon and the command line, vdd</li>
+    </ul>
+    <p>It needs KDE Plasma 6.3 or GNOME 50, or later, on Wayland.</p>
+  </description>
+  <launchable type="desktop-id">io.github.nomi_san.ParsecDisplay.desktop</launchable>
+  <provides>
+    <binary>ParsecDisplay</binary>
+    <binary>vdd</binary>
+  </provides>
+  <url type="homepage">https://github.com/nomi-san/parsec-vdd</url>
+  <url type="bugtracker">https://github.com/nomi-san/parsec-vdd/issues</url>
+  <url type="vcs-browser">https://github.com/nomi-san/parsec-vdd</url>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@" type="@TYPE@"/>
+  </releases>
+</component>
