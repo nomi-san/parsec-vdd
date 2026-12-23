@@ -189,6 +189,7 @@ pub struct GpuApplied {
 /// Why a driver did not do what it was asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
+    /// On Linux, the desktop is none that has virtual displays.
     NotInstalled,
     NotOk(DeviceState),
     /// The device could not be opened.
@@ -214,7 +215,13 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            #[cfg(windows)]
             Self::NotInstalled => f.write_str("The driver is not found, please install it first"),
+            #[cfg(not(windows))]
+            Self::NotInstalled => f.write_str(
+                "This desktop has no virtual displays for vdd. KDE Plasma 6.3 and GNOME 50 or \
+                 newer have, on Wayland.",
+            ),
             Self::NotOk(state) => write!(f, "The driver is not OK, got status {state}"),
             Self::Open => f.write_str("Failed to obtain the driver device handle"),
             Self::NoKeeper => f.write_str(

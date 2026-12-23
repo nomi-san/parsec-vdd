@@ -169,7 +169,8 @@ impl Desktop {
     }
 
     fn connect(self) -> Result<Box<dyn Compositor>, Error> {
-        connect(Pace::USUAL).map_err(failed)
+        let desktop = connect(Pace::USUAL).map_err(failed)?;
+        desktop.ok_or(Error::NotInstalled)
     }
 }
 
@@ -178,8 +179,8 @@ impl Desktop {
 pub struct Watch(Box<dyn Compositor>);
 
 impl Watch {
-    pub fn open() -> Result<Self, Fault> {
-        connect(Pace::USUAL).map(Self)
+    pub fn open() -> Result<Self, Error> {
+        Desktop.connect().map(Self)
     }
 
     /// Read what came, once [`vdd_session::wait`] says there is something.

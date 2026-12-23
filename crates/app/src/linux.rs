@@ -229,6 +229,7 @@ impl App {
         }
         let hint = match &displays {
             Ok(_) => "t_hint_add_display_first".into(),
+            Err(Error::NotInstalled) => "t_hint_no_desktop".into(),
             Err(error) => error.to_string().into(),
         };
         let model = Model {

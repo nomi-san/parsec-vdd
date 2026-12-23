@@ -112,9 +112,10 @@ fn admitted(pace: Pace) -> Result<Box<dyn Compositor>, Fault> {
         let answer = connect(pace);
         let late = Instant::now() >= deadline;
         match answer {
-            Ok(desktop) if desktop.may_add() || late => return Ok(desktop),
+            Ok(Some(desktop)) if desktop.may_add() || late => return Ok(desktop),
+            Ok(None) if late => return Err(Fault::Refused(Error::NotInstalled.to_string())),
             Err(fault) if late => return Err(fault),
-            Ok(_) if !asked => {
+            Ok(Some(_)) if !asked => {
                 asked = true;
                 match permission::grant(Grant::Displays) {
                     Ok(path) => info!("Wrote {}: KWin wants it to let vdd in", path.display()),
@@ -215,7 +216,7 @@ impl Service {
         while Instant::now() < deadline {
             std::thread::sleep(TRY_EVERY);
             match connect(self.pace) {
-                Ok(desktop) if desktop.may_add() => {
+                Ok(Some(desktop)) if desktop.may_add() => {
                     info!("The desktop is back: adding the displays again");
                     self.keeper.reconnected(desktop);
                     if !self.keeper.is_lost() {
@@ -238,7 +239,7 @@ impl Service {
         }
         // KWin may see only later that a file lets us in.
         if !self.keeper.may_add()
-            && let Ok(desktop) = connect(self.pace)
+            && let Ok(Some(desktop)) = connect(self.pace)
             && desktop.may_add()
         {
             info!("The desktop lets vdd add displays now");

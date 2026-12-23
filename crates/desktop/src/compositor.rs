@@ -87,21 +87,16 @@ pub(crate) trait Compositor: AsFd + Debug + Send {
     fn take_events(&mut self) -> Vec<Event>;
 }
 
-/// Connect to the compositor of this session.
-pub(crate) fn connect(pace: Pace) -> Result<Box<dyn Compositor>, Fault> {
-    let kwin = match KWin::connect() {
-        Ok(Some(kwin)) => return Ok(Box::new(Kde::over(kwin, pace.seen))),
-        Ok(None) => None,
-        Err(fault) => Some(fault),
-    };
-    if let Some(mutter) = Mutter::connect()? {
-        return Ok(Box::new(Gnome::over(mutter, folders::state())?));
+/// Connect to the compositor of this session: none where it's no desktop that
+/// has virtual displays for us.
+pub(crate) fn connect(pace: Pace) -> Result<Option<Box<dyn Compositor>>, Fault> {
+    let kwin = KWin::connect();
+    if let Ok(Some(kwin)) = kwin {
+        return Ok(Some(Box::new(Kde::over(kwin, pace.seen))));
     }
-    Err(kwin.unwrap_or_else(|| {
-        Fault::Refused(
-            "This desktop has no virtual displays for vdd: KDE Plasma 6.3 or newer has, and \
-             GNOME 50 or newer, both on Wayland."
-                .into(),
-        )
-    }))
+    if let Some(mutter) = Mutter::connect()? {
+        return Ok(Some(Box::new(Gnome::over(mutter, folders::state())?)));
+    }
+    // That there is no desktop at all is another matter.
+    kwin.map(|_| None)
 }

@@ -83,7 +83,7 @@ pub struct Mutter {
 
 impl Mutter {
     /// Connect to the GNOME of this session. None where the desktop is
-    /// another.
+    /// another, or older than has virtual monitors for us.
     pub fn connect() -> Result<Option<Self>, Fault> {
         Self::over(Bus::open().map_err(|fault| Fault::Lost(fault.to_string()))?)
     }
@@ -107,10 +107,7 @@ impl Mutter {
         };
         let major = version.split('.').next().and_then(|text| text.parse().ok());
         if major.is_none_or(|major: u32| major < OLDEST) {
-            return Err(Fault::Refused(format!(
-                "GNOME {version} makes no virtual displays for vdd: it takes GNOME {OLDEST} or \
-                 newer."
-            )));
+            return Ok(None);
         }
         mutter.version = version;
         let from = |name: &str, member: &str| {
@@ -523,11 +520,8 @@ mod tests {
         assert_eq!(fake.connect().version(), "50.1");
         for (version, works) in [("51.alpha", true), ("49.5", false), ("48.7", false)] {
             fake.state().version = version.into();
-            let answer = fake.try_connect();
-            assert_eq!(answer.is_ok(), works, "{version}");
-            if let Err(fault) = answer {
-                assert!(fault.to_string().contains(version), "{fault}");
-            }
+            let answer = fake.try_connect().unwrap();
+            assert_eq!(answer.is_some(), works, "{version}");
         }
     }
 
