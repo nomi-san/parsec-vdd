@@ -55,8 +55,12 @@ itself to the menu, because GNOME shows a program's name and icon only from ther
 To update, install the newer file in the same way, then sign out and in again. Until
 then, the old `vdd` runs on in the background.
 
-To remove ParsecDisplay, turn off **Run on startup** in the tray's menu. Then have `vdd`
-stop, your displays with it, and remove the package:
+To move from the `.tar.gz` to a package, exit the app, install the package and start
+ParsecDisplay from the app menu. It takes over from the copy in the folder, which you can
+then delete.
+
+To remove ParsecDisplay, turn off **Run on startup** in the tray's menu and pick **Exit**.
+Then have `vdd` stop, your displays with it, and remove the package:
 
 ```sh
 vdd service remove
