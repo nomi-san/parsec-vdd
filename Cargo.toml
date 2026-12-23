@@ -10,6 +10,7 @@ default-members = [
     "crates/idd-proto",
     "crates/parsec-idd",
     "crates/parsec-vdd",
+    "crates/session",
     "crates/vdd",
 ]
 
@@ -26,6 +27,7 @@ parsec-vdd = { path = "crates/parsec-vdd" }
 vdd-core = { path = "crates/core" }
 parsec-idd = { path = "crates/parsec-idd" }
 parsec-idd-proto = { path = "crates/idd-proto" }
+vdd-session = { path = "crates/session" }
 log = "0.4"
 egui = "0.38"
 egui-winit = { version = "0.38", default-features = false }
@@ -36,6 +38,7 @@ embed-resource = "3"
 png = "0.18"
 # Raw deflate, for Parsec VDD's installer; png brings it already.
 miniz_oxide = "0.9"
+rustix = { version = "1.1", features = ["event", "process"] }
 windows = "0.62"
 windows-sys = "0.61"
 

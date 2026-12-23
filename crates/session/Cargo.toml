@@ -1,0 +1,15 @@
+[package]
+name = "vdd-session"
+description = "A Linux desktop session as ParsecDisplay needs it: its sockets, its message bus and a person's folders"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix.workspace = true
+
+[lints]
+workspace = true
