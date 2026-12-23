@@ -3,21 +3,24 @@
 use std::fmt::Debug;
 use std::os::fd::AsFd;
 
-use vdd_core::{Mode, Orientation, VirtualDisplay};
+use vdd_core::{DriverKind, Mode, Orientation, VirtualDisplay};
 use vdd_kwin::KWin;
 use vdd_session::{Fault, Picture};
 
+use crate::Offer;
 use crate::kde::Kde;
 use crate::keeper::Pace;
-use crate::{About, Offer};
 
 /// A compositor with its virtual displays. What keeps them has them by their
 /// numbers, what only looks at them by their outputs' names.
 pub(crate) trait Compositor: AsFd + Debug + Send {
-    fn about(&self) -> About;
+    fn driver(&self) -> DriverKind;
 
-    /// The virtual displays there are, by number.
-    fn displays(&mut self) -> Result<Vec<VirtualDisplay>, Fault>;
+    fn version(&self) -> Option<String>;
+
+    /// Our displays, by number: none where only what keeps them can tell which
+    /// are ours.
+    fn displays(&mut self) -> Result<Option<Vec<VirtualDisplay>>, Fault>;
 
     /// The modes to pick from for a display: none where it's gone.
     fn offer(&self, output: &str) -> Option<Offer>;

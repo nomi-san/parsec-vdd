@@ -16,7 +16,9 @@ use vdd_session::{Fault, Picture};
 use crate::compositor::{Compositor, connect};
 use crate::keeper::Pace;
 use crate::modes;
-use crate::service::{self, ADD, EVERY, MAKE_PRIMARY, REMOVE, RENAME, SERVICE, SET_MODE, TURN};
+use crate::service::{
+    self, ADD, EVERY, LIST, MAKE_PRIMARY, REMOVE, RENAME, SERVICE, SET_MODE, TURN,
+};
 
 /// How long a request may take: a first one also waits for the desktop to let
 /// `vdd` in.
@@ -66,12 +68,30 @@ impl Offer {
 impl Desktop {
     /// Which one this is, or why it has no virtual displays for us.
     pub fn about(&self) -> Result<About, Error> {
-        Ok(self.connect()?.about())
+        let desktop = self.connect()?;
+        Ok(About {
+            driver: desktop.driver(),
+            version: desktop.version(),
+        })
     }
 
     /// Its virtual displays, by number.
     pub fn displays(&self) -> Result<Vec<VirtualDisplay>, Error> {
-        self.connect()?.displays().map_err(failed)
+        let mut desktop = self.connect()?;
+        if let Some(displays) = desktop.displays().map_err(failed)? {
+            return Ok(displays);
+        }
+        // One that nobody runs keeps none, and isn't started for that.
+        if !service::runs() {
+            return Ok(Vec::new());
+        }
+        match ask(LIST, &Out::default(), 0, false) {
+            Ok(answer) => service::displays(&answer, desktop.driver())
+                .ok_or_else(|| Error::Failed("vdd answered with something else.".into())),
+            // It ended just then.
+            Err(Error::NotFound(_)) => Ok(Vec::new()),
+            Err(error) => Err(error),
+        }
     }
 
     pub fn offer(&self, display: &VirtualDisplay) -> Result<Offer, Error> {
@@ -87,9 +107,11 @@ impl Desktop {
 
     /// Add a display, showing `name` where one is given: its number.
     pub fn add(&self, name: Option<&str>) -> Result<u32, Error> {
-        // What there is no desktop for needs no program in the background to
-        // say so.
-        self.connect()?;
+        // What the desktop can't needs no program in the background to say so.
+        let desktop = self.connect()?;
+        if name.is_some() && !desktop.driver().names_displays() {
+            return Err(Error::Unnamed);
+        }
         let mut body = Out::default();
         body.string(name.unwrap_or_default());
         let answer = ask(ADD, &body, 0, true)?;
@@ -138,6 +160,9 @@ impl Desktop {
 
     /// Give a display a name the desktop shows, or its own again with none.
     pub fn rename(&self, display: &VirtualDisplay, name: Option<&str>) -> Result<(), Error> {
+        if !display.driver.names_displays() {
+            return Err(Error::Unnamed);
+        }
         let mut body = Out::default();
         body.u32(display.index).string(name.unwrap_or_default());
         ask(RENAME, &body, display.index, false).map(drop)

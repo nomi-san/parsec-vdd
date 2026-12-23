@@ -13,7 +13,7 @@ use vdd_session::{Fault, Picture, folders};
 
 use crate::compositor::Compositor;
 use crate::record::{self, Entry};
-use crate::{About, MOST, Offer, modes, shown_name};
+use crate::{MOST, Offer, modes, shown_name};
 
 /// How long KWin may take to say its version.
 const WITHIN: Duration = Duration::from_secs(5);
@@ -76,14 +76,16 @@ impl Kde {
 }
 
 impl Compositor for Kde {
-    fn about(&self) -> About {
-        About {
-            driver: DriverKind::Kwin,
-            version: version(),
-        }
+    fn driver(&self) -> DriverKind {
+        DriverKind::Kwin
     }
 
-    fn displays(&mut self) -> Result<Vec<VirtualDisplay>, Fault> {
+    fn version(&self) -> Option<String> {
+        version()
+    }
+
+    /// Any program can tell ours by their names.
+    fn displays(&mut self) -> Result<Option<Vec<VirtualDisplay>>, Fault> {
         let recorded = folders::state().map(|folder| record::read(&folder));
         let recorded = recorded.unwrap_or_default();
         let outputs = self.kwin.outputs().filter_map(|output| {
@@ -94,7 +96,7 @@ impl Compositor for Kde {
         });
         let mut displays: Vec<_> = outputs.collect();
         displays.sort_by_key(|display| display.index);
-        Ok(displays)
+        Ok(Some(displays))
     }
 
     fn offer(&self, output: &str) -> Option<Offer> {

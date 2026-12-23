@@ -11,15 +11,15 @@ use std::time::{Duration, Instant, SystemTime};
 
 use log::{info, warn};
 use vdd_core::settings::{self, Settings};
-use vdd_core::{Error, Mode, Orientation};
+use vdd_core::{DriverKind, Error, Mode, Orientation, VirtualDisplay};
 use vdd_kwin::permission::{self, Grant};
 use vdd_session::bus::{self, Bus, In, Message, Out, Peer};
 use vdd_session::{Fault, folders};
 
-use crate::MOST;
 use crate::compositor::{Compositor, connect};
 use crate::keeper::{Keeper, Pace};
 use crate::record::{self, Entry};
+use crate::{MOST, shown_name};
 
 /// The service on the bus. The interface's number changes with what is said,
 /// so that a `vdd` of another version is told apart.
@@ -43,6 +43,8 @@ pub(crate) const TURN: &str = "Turn";
 /// A number.
 pub(crate) const MAKE_PRIMARY: &str = "MakePrimary";
 
+/// Nothing; [`displays`] reads the answer.
+pub(crate) const LIST: &str = "List";
 /// The number that stands for every display.
 pub(crate) const EVERY: u32 = 0;
 
@@ -342,6 +344,14 @@ impl Service {
             };
             let made = self.keeper.make_primary(number);
             made.inspect(|()| info!("Made display {number} the primary one"))
+        } else if call.is(SERVICE.interface, LIST) {
+            self.keeper.displays().map(|displays| {
+                answer.array(DISPLAY, |out| {
+                    for display in &displays {
+                        list(out, display);
+                    }
+                });
+            })
         } else {
             let why = "This vdd has no such method.";
             return self.bus.refuse(call, bus::UNKNOWN_METHOD, why);
@@ -361,6 +371,52 @@ impl Service {
             }
         }
     }
+}
+
+/// How a display is listed: its number, its output, whether it's on, whether
+/// it's the primary one, its mode, and how many quarters it's turned.
+const DISPLAY: &str = "(usbbuuuu)";
+
+fn list(out: &mut Out, display: &VirtualDisplay) {
+    let mode = display.mode.unwrap_or(Mode {
+        width: 0,
+        height: 0,
+        hz: 0,
+    });
+    out.structure(|out| {
+        out.u32(display.index).string(&display.device_name);
+        out.bool(display.active).bool(display.primary);
+        out.u32(mode.width).u32(mode.height).u32(mode.hz);
+        out.u32(display.orientation as u32);
+    });
+}
+
+/// The displays the service listed, which this driver makes.
+pub(crate) fn displays(body: &[u8], driver: DriverKind) -> Option<Vec<VirtualDisplay>> {
+    In::new(body).array(DISPLAY, |read| {
+        let index = read.structure().u32()?;
+        let output = read.string()?;
+        let (active, primary) = (read.bool()?, read.bool()?);
+        let mode = Mode {
+            width: read.u32()?,
+            height: read.u32()?,
+            hz: read.u32()?,
+        };
+        Some(VirtualDisplay {
+            driver,
+            index,
+            device_name: output.into(),
+            number: index,
+            monitor_id: output.into(),
+            active,
+            primary,
+            mode: (mode.width > 0).then_some(mode),
+            orientation: Orientation::from_raw(read.u32()?),
+            hdr: None,
+            restore: None,
+            monitor_name: Some(shown_name(index)),
+        })
+    })
 }
 
 /// The error the service answered with, about the display it was asked for.

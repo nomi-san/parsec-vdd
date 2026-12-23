@@ -6,7 +6,7 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::time::{Duration, Instant, SystemTime};
 
 use log::{info, warn};
-use vdd_core::{Error, Mode, Orientation};
+use vdd_core::{Error, Mode, Orientation, VirtualDisplay};
 use vdd_session::Fault;
 
 use crate::compositor::Compositor;
@@ -118,6 +118,15 @@ impl Keeper {
             }
         }
         entries.into_values().collect()
+    }
+
+    /// The displays there are, for a desktop that can't tell others which are
+    /// ours.
+    pub fn displays(&mut self) -> Result<Vec<VirtualDisplay>, Error> {
+        self.refresh()?;
+        let displays = self.desktop.displays();
+        let displays = displays.map_err(|fault| self.failed(fault))?;
+        Ok(displays.unwrap_or_default())
     }
 
     /// Whether there is nothing to keep.
