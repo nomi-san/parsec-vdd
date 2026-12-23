@@ -52,8 +52,10 @@ The first two put ParsecDisplay in your app menu. The third installs nothing, so
 its folder where it is: `vdd` starts from there at sign-in. On GNOME the app then adds
 itself to the menu, because GNOME shows a program's name and icon only from there.
 
-To update, install the newer file in the same way, then sign out and in again. Until
-then, the old `vdd` runs on in the background.
+Nothing updates ParsecDisplay by itself. **Check for update** in the tray's menu tells you
+of a newer release and offers to open its page. It leaves out newer betas, so look for
+those on the releases page. To update, install the newer file in the same way, then sign
+out and in again. Until then, the old `vdd` runs on in the background.
 
 To move from the `.tar.gz` to a package, exit the app, install the package and start
 ParsecDisplay from the app menu. It takes over from the copy in the folder, which you can
