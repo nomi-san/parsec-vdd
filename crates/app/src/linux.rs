@@ -207,6 +207,7 @@ impl App {
         self.popup = None;
         self.asking = None;
         self.notice = None;
+        give_back();
         if !self.in_tray {
             let _ = self.proxy.send_event(UserEvent::News(News::Gone));
         }
@@ -607,6 +608,19 @@ impl Asked {
                 }
             }
         }
+    }
+}
+
+/// Give the memory the window had back to the system: the C library would keep
+/// it for later.
+fn give_back() {
+    #[cfg(target_env = "gnu")]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> std::ffi::c_int;
+        }
+        // SAFETY: glibc's own, to be called at any time and by any thread.
+        unsafe { malloc_trim(0) };
     }
 }
 

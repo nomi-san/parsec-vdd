@@ -1,6 +1,6 @@
 //! The window, on Wayland: made when opened and dropped when closed, as a
 //! Wayland window can't be hidden. It draws with OpenGL, and only when egui
-//! asks.
+//! asks. Closed, it leaves nothing behind, in this program or on the GPU.
 //!
 //! Like Windows', it has no frame of its own: the page draws its close mark,
 //! and dragging the page moves it. Where it opens is KWin's to say.
@@ -39,6 +39,7 @@ pub struct View {
     // In the order they are to be dropped.
     surface: Surface<WindowSurface>,
     context: PossiblyCurrentContext,
+    _driver: Driver,
     window: Window,
 }
 
@@ -65,7 +66,7 @@ impl View {
         ctx.set_fonts(fonts::system()?);
         let textures = Textures::load(&ctx);
         let size = size(&window);
-        let (surface, context, gl) = open_gl(&window, size)
+        let (surface, context, driver, gl) = open_gl(&window, size)
             .map_err(|error| format!("This desktop gives no OpenGL to draw with: {error}."))?;
         let painter =
             Painter::new(Arc::new(gl), "", None, false).map_err(|error| error.to_string())?;
@@ -86,6 +87,7 @@ impl View {
             size,
             surface,
             context,
+            _driver: driver,
             window,
         })
     }
@@ -178,12 +180,29 @@ impl Drop for View {
     fn drop(&mut self) {
         // While its context is still there.
         self.painter.destroy();
+        // One in use would outlive the window.
+        if let Err(error) = self.context.make_not_current_in_place() {
+            warn!("The GPU may keep what the window had ({error})");
+        }
+    }
+}
+
+/// The link to the GPU's driver, cut when dropped. Nothing else does that, and
+/// the driver would keep its threads and tens of megabytes for it.
+struct Driver(Display);
+
+impl Drop for Driver {
+    fn drop(&mut self) {
+        let Display::Egl(display) = &self.0;
+        // SAFETY: only the window drew with it, and what it had is gone.
+        unsafe { display.clone().terminate() };
     }
 }
 
 type Drawing = (
     Surface<WindowSurface>,
     PossiblyCurrentContext,
+    Driver,
     glow::Context,
 );
 
@@ -193,8 +212,11 @@ fn open_gl(window: &Window, size: (u32, u32)) -> Result<Drawing, Box<dyn std::er
     // SAFETY: the event loop's connection to the desktop, which outlives the
     // window and all that is made here.
     let display = unsafe { Display::new(display, DisplayApiPreference::Egl)? };
+    // egui draws flat, back to front: it uses neither depth nor stencil.
     let template = ConfigTemplateBuilder::new()
         .compatible_with_native_window(handle)
+        .with_depth_size(0)
+        .with_stencil_size(0)
         .build();
     // SAFETY: the template names a live window.
     let config = unsafe { display.find_configs(template)? }
@@ -225,7 +247,7 @@ fn open_gl(window: &Window, size: (u32, u32)) -> Result<Drawing, Box<dyn std::er
     let load = |name: &CStr| display.get_proc_address(name);
     // SAFETY: the context is current, and these are its functions.
     let gl = unsafe { glow::Context::from_loader_function_cstr(load) };
-    Ok((surface, context, gl))
+    Ok((surface, context, Driver(display), gl))
 }
 
 fn size(window: &Window) -> (u32, u32) {
