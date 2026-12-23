@@ -574,16 +574,19 @@ impl Asked {
                 hint: t("t_rename_hint_kde"),
                 wrong: typed_name(typed).is_err().then(|| t("t_name_invalid_kde")),
             },
-            Self::Mode { only_rate } => Words {
-                title: t1("t_mode_title", number),
-                hint: t(match only_rate {
+            Self::Mode { only_rate } => {
+                let hint = t(match only_rate {
                     Some(_) => "t_mode_hint_60",
                     None => "t_mode_hint",
-                }),
-                wrong: typed_mode(typed, display, only_rate)
-                    .is_none()
-                    .then(|| t("t_mode_invalid")),
-            },
+                });
+                let right = typed_mode(typed, display, only_rate).is_some();
+                Words {
+                    title: t1("t_mode_title", number),
+                    // What it takes is also what's wrong.
+                    wrong: (!right).then(|| hint.clone()),
+                    hint,
+                }
+            }
         }
     }
 }
