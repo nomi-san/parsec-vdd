@@ -80,7 +80,8 @@ fn halved(picture: &Picture) -> Picture {
     }
 }
 
-/// Give the window its icon, which shows from its next frame on.
+/// Give the window its icon, where the desktop takes one. It shows from the
+/// next frame on.
 pub fn give(window: &Window) -> Result<(), Box<dyn Error>> {
     let RawDisplayHandle::Wayland(display) = window.display_handle()?.as_raw() else {
         return Err("it isn't on Wayland".into());
@@ -92,7 +93,10 @@ pub fn give(window: &Window) -> Result<(), Box<dyn Error>> {
     let (globals, queue) = registry_queue_init::<Quiet>(&connection)?;
     let mut left = Leftovers(connection.clone(), vec![globals.registry().id()]);
     let handle = queue.handle();
-    let manager: XdgToplevelIconManagerV1 = globals.bind(&handle, 1..=1, ())?;
+    // GNOME takes none: it goes by the `.desktop` file alone.
+    let Ok(manager) = globals.bind::<XdgToplevelIconManagerV1, _, _>(&handle, 1..=1, ()) else {
+        return Ok(());
+    };
     left.1.push(manager.id());
     let shm: WlShm = globals.bind(&handle, 1..=1, ())?;
     left.1.push(shm.id());
