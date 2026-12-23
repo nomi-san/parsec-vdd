@@ -2240,6 +2240,7 @@ dependencies = [
  "vdd-core",
  "vdd-kwin",
  "vdd-mutter",
+ "vdd-pipewire",
  "vdd-session",
 ]
 
@@ -2257,6 +2258,7 @@ name = "vdd-mutter"
 version = "2.0.0-beta.1"
 dependencies = [
  "vdd-core",
+ "vdd-pipewire",
  "vdd-session",
 ]
 

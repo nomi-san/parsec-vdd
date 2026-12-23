@@ -8,6 +8,7 @@ mod layout;
 use std::collections::BTreeMap;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::PathBuf;
+use std::time::Duration;
 
 use log::warn;
 use vdd_core::{DriverKind, Mode, Orientation, VirtualDisplay};
@@ -21,6 +22,8 @@ use crate::{Offer, modes, shown_name};
 /// How often to put the monitors back where they were, as somebody else may
 /// change them just then.
 const TRIES: usize = 3;
+/// How long a recording may take to show something.
+const SHOWN_WITHIN: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
 pub(crate) struct Gnome {
@@ -152,10 +155,13 @@ impl Compositor for Gnome {
         Some(Offer::new(modes.iter().map(Timing::mode).collect(), None))
     }
 
-    fn capture(&mut self, _: &str) -> Result<Picture, Fault> {
-        Err(Fault::Refused(
-            "There are no screenshots on GNOME yet.".into(),
-        ))
+    /// GNOME takes screenshots for programs of its own alone, but records a
+    /// monitor for any: that has its first picture at once.
+    fn capture(&mut self, output: &str) -> Result<Picture, Fault> {
+        let recording = self.mutter.record(output)?;
+        let picture = vdd_pipewire::picture(recording.node, SHOWN_WITHIN);
+        self.mutter.stop(recording)?;
+        picture.map_err(Fault::Refused)
     }
 
     fn may_add(&self) -> bool {
@@ -283,7 +289,7 @@ impl AsFd for Gnome {
 mod tests {
     use super::*;
     use std::path::Path;
-    use std::time::{Duration, Instant, SystemTime};
+    use std::time::{Instant, SystemTime};
 
     use vdd_core::Error;
     use vdd_mutter::fake::{Fake, FakeMonitor, mode};

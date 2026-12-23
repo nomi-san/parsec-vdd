@@ -13,5 +13,5 @@ mod state;
 pub mod fake;
 
 pub use arrange::Place;
-pub use mutter::{Event, Lease, Mutter};
+pub use mutter::{Event, Lease, Mutter, Recording};
 pub use state::{Area, Monitor, Settings, Shown, State, Timing};

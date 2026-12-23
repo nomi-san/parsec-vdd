@@ -35,6 +35,8 @@ const SHELL: Peer<'static> = Peer {
     path: "/org/gnome/Shell",
     interface: "org.freedesktop.DBus.Properties",
 };
+/// What a session records.
+const STREAM: &str = "org.gnome.Mutter.ScreenCast.Stream";
 /// The lock screen.
 const LOCK: &str = "org.gnome.ScreenSaver";
 
@@ -66,6 +68,14 @@ pub struct Lease {
     pub connector: String,
 }
 
+/// A recording of a monitor.
+#[derive(Debug)]
+pub struct Recording {
+    session: String,
+    /// The PipeWire node that shows it.
+    pub node: u32,
+}
+
 #[derive(Debug)]
 pub struct Mutter {
     bus: Bus,
@@ -77,6 +87,8 @@ pub struct Mutter {
     /// was last read.
     primary: Option<String>,
     claimed: Vec<String>,
+    /// The nodes of streams that began, each by its stream.
+    nodes: Vec<(String, u32)>,
     /// How long to wait for an answer.
     pub(crate) patience: Duration,
 }
@@ -97,6 +109,7 @@ impl Mutter {
             spare: None,
             primary: None,
             claimed: Vec::new(),
+            nodes: Vec::new(),
             patience: ANSWER,
         };
         // Asked of the bus alone: a call to GNOME might start one.
@@ -348,6 +361,55 @@ impl Mutter {
             .map(drop)
     }
 
+    /// Have what a monitor shows recorded, without the pointer, until
+    /// [`Self::stop`]. GNOME shows its sign for that meanwhile.
+    pub fn record(&mut self, connector: &str) -> Result<Recording, Fault> {
+        let from = CAST.name;
+        let rule = format!("type='signal',sender='{from}',interface='{STREAM}'");
+        self.bus.listen(&rule).map_err(lost)?;
+        let session = self.create_session()?;
+        let of = Peer {
+            name: CAST.name,
+            path: &session,
+            interface: SESSION,
+        };
+        let mut options = Out::default();
+        options.string(connector).array("{sv}", |out| {
+            out.entry(|out| {
+                out.string("cursor-mode").value(Value::U32(HIDDEN));
+            });
+            out.entry(|out| {
+                out.string("is-recording").value(Value::Bool(true));
+            });
+        });
+        let answer = self.call(of, "RecordMonitor", &options)?;
+        let stream = In::new(&answer).string().unwrap_or_default().to_string();
+        self.call(of, "Start", &Out::default())?;
+        let deadline = Instant::now() + self.patience;
+        loop {
+            self.catch_up()?;
+            let node = self.nodes.iter().find(|(path, _)| *path == stream);
+            if let Some((_, node)) = node {
+                let node = *node;
+                return Ok(Recording { session, node });
+            }
+            if Instant::now() >= deadline {
+                let _ = self.call(of, "Stop", &Out::default());
+                return Err(no_answer());
+            }
+            self.wait(deadline)?;
+        }
+    }
+
+    pub fn stop(&mut self, recording: Recording) -> Result<(), Fault> {
+        let of = Peer {
+            name: CAST.name,
+            path: &recording.session,
+            interface: SESSION,
+        };
+        self.call(of, "Stop", &Out::default()).map(drop)
+    }
+
     /// Whether GNOME lets a program add monitors now: not while the screen is
     /// locked.
     pub fn lets_in(&mut self) -> Result<bool, Fault> {
@@ -380,15 +442,21 @@ impl Mutter {
             if is(&state) {
                 return Ok(state);
             }
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            if Instant::now() >= deadline {
                 return Err(no_answer());
             }
-            vdd_session::wait([self.bus.as_fd()], Some(left.min(LOOK)))
-                .map_err(|error| Fault::Lost(format!("GNOME is gone ({error})")))?;
-            self.read()?;
+            self.wait(deadline)?;
             self.catch_up()?;
         }
+    }
+
+    /// Wait for something to be said, but not for long: a signal may have come
+    /// with an answer.
+    fn wait(&mut self, deadline: Instant) -> Result<(), Fault> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        vdd_session::wait([self.bus.as_fd()], Some(left.min(LOOK)))
+            .map_err(|error| Fault::Lost(format!("GNOME is gone ({error})")))?;
+        self.read()
     }
 
     fn call(&mut self, to: Peer<'_>, member: &str, body: &Out) -> Result<Vec<u8>, Fault> {
@@ -442,6 +510,9 @@ impl Mutter {
             } else if let Some(session) = message.path.clone() {
                 self.events.push(Event::Closed(session));
             }
+        } else if message.is(STREAM, "PipeWireStreamAdded") {
+            let stream = message.path.clone();
+            self.nodes.extend(stream.zip(args.u32()));
         } else if message.is(LOCK, "ActiveChanged") && args.bool() == Some(false) {
             self.events.push(Event::Unlocked);
         } else if message.is(DAEMON.interface, "NameOwnerChanged") {

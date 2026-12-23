@@ -14,6 +14,7 @@ parsec-idd-proto.workspace = true
 vdd-core.workspace = true
 vdd-kwin.workspace = true
 vdd-mutter.workspace = true
+vdd-pipewire.workspace = true
 vdd-session.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

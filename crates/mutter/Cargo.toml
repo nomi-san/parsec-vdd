@@ -17,6 +17,7 @@ vdd-core.workspace = true
 vdd-session.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+vdd-pipewire.workspace = true
 vdd-session = { workspace = true, features = ["fake"] }
 
 [lints]

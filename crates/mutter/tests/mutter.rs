@@ -3,6 +3,8 @@
 
 #![cfg(target_os = "linux")]
 
+use std::time::Duration;
+
 use vdd_core::{Mode, Orientation};
 use vdd_mutter::{Event, Mutter, State, Timing};
 
@@ -51,6 +53,16 @@ fn has_monitors_as_the_made_up_one_does() {
     let place = state.place(area);
     assert_eq!((place.width, place.height), (1080, 1920));
     assert_eq!(at(&state, &first), at(&before, &first));
+
+    // Pictured as a person would see it.
+    let recording = mutter.record(new).unwrap();
+    let picture = vdd_pipewire::picture(recording.node, Duration::from_secs(5));
+    mutter.stop(recording).unwrap();
+    let picture = picture.unwrap();
+    assert_eq!((picture.width, picture.height), (1080, 1920));
+    assert_eq!(picture.rgba.len(), 1080 * 1920 * 4);
+    assert!(picture.rgba.chunks(4).all(|pixel| pixel[3] == 255));
+    assert_eq!(mutter.state().unwrap().monitors.len(), state.monitors.len());
 
     // A size that leaves a gap, or takes the room of another, moves that.
     let mut areas = state.areas.clone();
