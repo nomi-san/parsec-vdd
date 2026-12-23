@@ -9,7 +9,7 @@ use log::{info, warn};
 use vdd_core::{Error, Mode, Orientation, VirtualDisplay};
 use vdd_session::Fault;
 
-use crate::compositor::{Compositor, Event};
+use crate::compositor::{Compositor, Event, New};
 use crate::record::Entry;
 use crate::{LONGEST_NAME, MOST, modes, shown_name, valid_name};
 
@@ -27,6 +27,12 @@ pub struct Pace {
     /// and they don't expect any by then. The panel is one of them, and
     /// systemd starts it again three times a minute at most.
     pub seen: Duration,
+    /// How long GNOME has the same number of monitors at least, before another
+    /// comes or goes because of us. Whatever has a window on each, as Ubuntu's
+    /// desktop icons do, opens new ones at every change; and where the next
+    /// change has them closed as they show up, GNOME Shell crashes (its issue
+    /// 5144), and the person's session is over.
+    pub calm: Duration,
     /// How long to stay with nothing to keep.
     pub idle: Duration,
     /// How long the desktop may take to be there and let us in, or to be
@@ -39,6 +45,7 @@ impl Pace {
         look: Duration::from_secs(5),
         alone: Duration::from_secs(5),
         seen: Duration::from_secs(1),
+        calm: Duration::from_secs(1),
         idle: Duration::from_secs(10),
         start: Duration::from_secs(10),
     };
@@ -69,6 +76,22 @@ impl Held {
             name: self.name.clone(),
         }
     }
+}
+
+impl From<Entry> for Held {
+    fn from(entry: Entry) -> Self {
+        Self {
+            name: entry.name,
+            mode: entry.mode,
+            fallback: false,
+        }
+    }
+}
+
+/// What people are to see a display as.
+fn shown_as(entry: &Entry) -> String {
+    let name = entry.name.clone();
+    name.unwrap_or_else(|| shown_name(entry.number))
 }
 
 #[derive(Debug)]
@@ -180,11 +203,9 @@ impl Keeper {
         self.owed.clear();
         // The newest first, so that what is left keeps its place meanwhile.
         let numbers: Vec<_> = self.held.keys().rev().copied().collect();
-        let mut removed = Ok(());
-        for number in numbers {
-            removed = removed.and(self.remove(number));
-        }
-        removed
+        self.held.clear();
+        let removed = self.desktop.remove_all(&numbers);
+        removed.map_err(|fault| self.failed(fault))
     }
 
     /// Give a display a name, or its own again. A desktop takes one only with
@@ -273,23 +294,38 @@ impl Keeper {
     /// is no reason to leave out the rest, and is tried again later.
     fn bring_back(&mut self, now: Instant) {
         let began = Instant::now();
-        for (number, entry) in std::mem::take(&mut self.owed) {
-            // Where the desktop is gone, none can be.
-            if !self.lost {
-                match self.plug(number, entry.name.clone(), Some(entry.mode), false) {
-                    Ok(()) => {
-                        info!("Brought back display {number} at {}", entry.mode);
-                        self.told.clear();
-                        continue;
-                    }
-                    Err(fault) => {
+        // Where the desktop is gone, none can be.
+        let owed = if self.lost {
+            Vec::new()
+        } else {
+            std::mem::take(&mut self.owed).into_values().collect()
+        };
+        let shown: Vec<_> = owed.iter().map(shown_as).collect();
+        let new = owed.iter().zip(&shown).map(|(entry, shown)| New {
+            number: entry.number,
+            shown,
+            mode: entry.mode,
+        });
+        let added = self.desktop.add_all(&new.collect::<Vec<_>>());
+        for (entry, added) in owed.into_iter().zip(added) {
+            let number = entry.number;
+            match added {
+                Ok(()) => {
+                    info!("Brought back display {number} at {}", entry.mode);
+                    self.told.clear();
+                    self.held.insert(number, Held::from(entry));
+                }
+                Err(fault) => {
+                    // That the desktop is gone is said once.
+                    if !self.lost {
                         self.warn_once(format!("Can't bring back display {number} yet: {fault}"));
-                        self.failed(fault);
                     }
+                    self.failed(fault);
+                    self.owed.insert(number, entry);
                 }
             }
-            self.owed.insert(number, entry);
         }
+        self.note();
         self.again = Some(now + began.elapsed() + self.pace.look);
     }
 
@@ -428,16 +464,31 @@ impl Keeper {
         Ok(())
     }
 
-    /// Remove a display and add it with another name or mode. It comes back as
-    /// it was when that can't be.
+    /// Have a new display in the place of one, with another name or mode. It
+    /// comes back as it was when that can't be.
     fn plug_again(&mut self, number: u32, name: Option<String>, mode: Mode) -> Result<(), Error> {
-        let before = self.held[&number].clone();
-        let changed = self.remove(number).and_then(|()| {
-            let added = self.plug(number, name, Some(mode), before.fallback);
-            added.map_err(|fault| self.failed(fault))
-        });
-        // A fallback display is added anew where there is no other.
-        if changed.is_err() && !before.fallback && !self.held.contains_key(&number) {
+        let entry = Entry { number, mode, name };
+        let shown = shown_as(&entry);
+        let new = New {
+            number,
+            shown: &shown,
+            mode,
+        };
+        let changed = self.desktop.replace(new);
+        let changed = changed.map_err(|fault| self.failed(fault));
+        if changed.is_err() && self.desktop.holds(number) {
+            return changed;
+        }
+        let Some(before) = self.held.remove(&number) else {
+            return changed;
+        };
+        if changed.is_ok() {
+            let fallback = before.fallback;
+            let held = Held::from(entry);
+            self.held.insert(number, Held { fallback, ..held });
+            self.note();
+        } else if !before.fallback {
+            // A fallback display is added anew where there is no other.
             self.owed.insert(number, before.entry(number));
             self.bring_back(Instant::now());
         }

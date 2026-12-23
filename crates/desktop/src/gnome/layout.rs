@@ -98,6 +98,16 @@ impl Layout {
         self.set().iter().any(|who| matches!(who, Who::Ours(_)))
     }
 
+    /// Leave display `number` of ours out, which another comes in the place of.
+    pub fn forget(&mut self, number: u32) {
+        let is = |who: &Who| *who == Who::Ours(number);
+        self.off.retain(|who| !is(who));
+        for spot in &mut self.spots {
+            spot.seen.retain(|seen| !is(&seen.who));
+        }
+        self.spots.retain(|spot| !spot.seen.is_empty());
+    }
+
     fn set(&self) -> BTreeSet<&Who> {
         let on = self.spots.iter().flat_map(|spot| &spot.seen);
         on.map(|seen| &seen.who).chain(&self.off).collect()

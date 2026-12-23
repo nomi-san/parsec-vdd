@@ -26,6 +26,15 @@ pub(crate) enum Event {
     Open,
 }
 
+/// A display that is to be there.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct New<'a> {
+    pub number: u32,
+    /// What people see it as.
+    pub shown: &'a str,
+    pub mode: Mode,
+}
+
 /// A compositor with its virtual displays. What keeps them has them by their
 /// numbers, what only looks at them by their outputs' names.
 pub(crate) trait Compositor: AsFd + Debug + Send {
@@ -50,6 +59,10 @@ pub(crate) trait Compositor: AsFd + Debug + Send {
     /// Whether display `number` is there, be it another program's.
     fn has(&self, number: u32) -> bool;
 
+    /// Whether display `number` is one that was added here, and neither
+    /// removed nor taken away.
+    fn holds(&self, number: u32) -> bool;
+
     /// The mode a display has now, where it's there.
     fn mode(&self, number: u32) -> Option<Mode>;
 
@@ -60,8 +73,32 @@ pub(crate) trait Compositor: AsFd + Debug + Send {
     /// the one it had the last time.
     fn add(&mut self, number: u32, shown: &str, mode: Option<Mode>) -> Result<(), Fault>;
 
+    /// Add displays where the desktop has just begun, or is back: what came of
+    /// each.
+    fn add_all(&mut self, displays: &[New<'_>]) -> Vec<Result<(), Fault>> {
+        let each = displays.iter();
+        each.map(|one| self.add(one.number, one.shown, Some(one.mode)))
+            .collect()
+    }
+
     /// Remove a display of ours. It's on its way out even where this fails.
     fn remove(&mut self, number: u32) -> Result<(), Fault>;
+
+    /// Remove displays of ours, likewise.
+    fn remove_all(&mut self, numbers: &[u32]) -> Result<(), Fault> {
+        let mut removed = Ok(());
+        for number in numbers {
+            removed = removed.and(self.remove(*number));
+        }
+        removed
+    }
+
+    /// Have a new display in the place of one of ours. Where this fails, the
+    /// one before may be gone ([`Self::holds`]).
+    fn replace(&mut self, by: New<'_>) -> Result<(), Fault> {
+        self.remove(by.number)?;
+        self.add(by.number, by.shown, Some(by.mode))
+    }
 
     /// Turn a display on that a person turned off.
     fn turn_on(&mut self, number: u32) -> Result<(), Fault>;
@@ -95,7 +132,8 @@ pub(crate) fn connect(pace: Pace) -> Result<Option<Box<dyn Compositor>>, Fault> 
         return Ok(Some(Box::new(Kde::over(kwin, pace.seen))));
     }
     if let Some(mutter) = Mutter::connect()? {
-        return Ok(Some(Box::new(Gnome::over(mutter, folders::state())?)));
+        let gnome = Gnome::over(mutter, folders::state(), pace.calm)?;
+        return Ok(Some(Box::new(gnome)));
     }
     // That there is no desktop at all is another matter.
     kwin.map(|_| None)

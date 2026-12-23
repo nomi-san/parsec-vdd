@@ -124,6 +124,10 @@ impl Compositor for Kde {
         self.output(number).is_some()
     }
 
+    fn holds(&self, number: u32) -> bool {
+        self.streams.contains_key(&number)
+    }
+
     fn mode(&self, number: u32) -> Option<Mode> {
         self.output(number)?.mode()
     }

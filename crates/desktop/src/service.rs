@@ -452,6 +452,7 @@ mod tests {
         look: Duration::from_millis(500),
         alone: Duration::from_millis(500),
         seen: Duration::from_millis(100),
+        calm: Duration::from_millis(100),
         idle: Duration::from_secs(1),
         start: Duration::from_secs(1),
     };

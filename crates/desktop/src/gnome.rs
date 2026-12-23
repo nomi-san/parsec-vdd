@@ -8,7 +8,7 @@ mod layout;
 use std::collections::BTreeMap;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use log::warn;
 use vdd_core::{DriverKind, Mode, Orientation, VirtualDisplay};
@@ -16,12 +16,16 @@ use vdd_mutter::{self as mutter, Area, Lease, Mutter, State, Timing};
 use vdd_session::{Fault, Picture};
 
 use self::layout::{Layout, Layouts};
-use crate::compositor::{Compositor, Event};
+use crate::compositor::{Compositor, Event, New};
 use crate::{Offer, modes, shown_name};
 
 /// How often to put the monitors back where they were, as somebody else may
 /// change them just then.
 const TRIES: usize = 3;
+/// How many times as long as after any other change the monitors are left as
+/// they are after a session began or its screen was unlocked: the desktop's own
+/// programs are only starting then.
+const BEGINNING: u32 = 3;
 /// How long a recording may take to show something.
 const SHOWN_WITHIN: Duration = Duration::from_secs(5);
 
@@ -34,6 +38,10 @@ pub(crate) struct Gnome {
     state: State,
     /// How they were arranged then.
     before: Layout,
+    /// How long there is to be the same number of them, and until when, now
+    /// that it was another before.
+    calm: Duration,
+    calm_until: Instant,
     layouts: Layouts,
     /// Where the layouts are kept; nowhere without a home folder.
     folder: Option<PathBuf>,
@@ -41,13 +49,19 @@ pub(crate) struct Gnome {
 }
 
 impl Gnome {
-    pub fn over(mut mutter: Mutter, folder: Option<PathBuf>) -> Result<Self, Fault> {
+    pub fn over(
+        mut mutter: Mutter,
+        folder: Option<PathBuf>,
+        calm: Duration,
+    ) -> Result<Self, Fault> {
         let state = mutter.state()?;
         let leases = BTreeMap::new();
         let layouts = folder.as_deref().map(Layouts::read);
         Ok(Self {
             mutter,
             before: Layout::of(&state, &leases),
+            calm,
+            calm_until: Instant::now(),
             leases,
             state,
             layouts: layouts.unwrap_or_default(),
@@ -62,7 +76,7 @@ impl Gnome {
     fn settle(&mut self) -> Result<(), Fault> {
         let mut tries = 0;
         loop {
-            self.state = self.mutter.state()?;
+            self.look()?;
             let now = Layout::of(&self.state, &self.leases);
             let ours = now.has_ours() || self.before.has_ours();
             if now.is_of_the_same(&self.before) || !ours {
@@ -79,7 +93,7 @@ impl Gnome {
             tries += 1;
             match self.mutter.apply(&self.state, &areas) {
                 Ok(()) => {
-                    self.state = self.mutter.state()?;
+                    self.look()?;
                     self.before = Layout::of(&self.state, &self.leases);
                     break;
                 }
@@ -102,10 +116,42 @@ impl Gnome {
         Ok(())
     }
 
+    /// The same once displays of ours were added: that nothing can be said of
+    /// the monitors makes them no less added.
+    fn settle_down(&mut self) -> Result<(), Fault> {
+        match self.settle() {
+            Err(Fault::Refused(why)) => {
+                warn!("The monitors may not be where they were: {why}");
+                Ok(())
+            }
+            settled => settled,
+        }
+    }
+
+    /// Read how the monitors are.
+    fn look(&mut self) -> Result<(), Fault> {
+        let shown = self.state.areas.len();
+        self.state = self.mutter.state()?;
+        if self.state.areas.len() != shown {
+            self.stay(self.calm);
+        }
+        Ok(())
+    }
+
+    /// Have the number of monitors stay as it is from now on.
+    fn stay(&mut self, calm: Duration) {
+        self.calm_until = self.calm_until.max(Instant::now() + calm);
+    }
+
+    /// Wait until another monitor may come or go.
+    fn wait_for_calm(&self) {
+        std::thread::sleep(self.calm_until.saturating_duration_since(Instant::now()));
+    }
+
     fn connector(&self, number: u32) -> Result<String, Fault> {
         let lease = self.leases.get(&number);
         let connector = lease.map(|lease| lease.connector.clone());
-        connector.ok_or_else(|| Fault::Refused(format!("Display {number} is gone.")))
+        connector.ok_or_else(|| gone(number))
     }
 
     fn timing(&self, area: &Area, connector: &str) -> Option<&Timing> {
@@ -132,6 +178,10 @@ impl Gnome {
             monitor_name: Some(shown_name(number)),
         }
     }
+}
+
+fn gone(number: u32) -> Fault {
+    Fault::Refused(format!("Display {number} is gone."))
 }
 
 impl Compositor for Gnome {
@@ -172,6 +222,10 @@ impl Compositor for Gnome {
         self.leases.contains_key(&number)
     }
 
+    fn holds(&self, number: u32) -> bool {
+        self.leases.contains_key(&number)
+    }
+
     fn mode(&self, number: u32) -> Option<Mode> {
         let connector = &self.leases.get(&number)?.connector;
         let area = self.state.area(connector)?;
@@ -191,19 +245,66 @@ impl Compositor for Gnome {
         self.settle()?;
         let mode = mode.or_else(|| self.layouts.mode_of(number));
         let modes = modes::offered([mode.unwrap_or(modes::FIRST)]);
+        self.wait_for_calm();
         let lease = self.mutter.add(&modes)?;
         self.leases.insert(number, lease);
-        self.settle()
+        self.settle_down()
+    }
+
+    /// All at once, and with no wait: the desktop's programs are still
+    /// starting, and are to find them all there.
+    fn add_all(&mut self, displays: &[New<'_>]) -> Vec<Result<(), Fault>> {
+        if displays.is_empty() {
+            return Vec::new();
+        }
+        let modes = displays.iter().map(|one| modes::offered([one.mode]));
+        let modes: Vec<_> = modes.collect();
+        let added = self
+            .settle()
+            .and_then(|()| self.mutter.exchange(&[], &modes))
+            .and_then(|leases| {
+                let numbers = displays.iter().map(|one| one.number);
+                self.leases.extend(numbers.zip(leases));
+                self.settle_down()
+            });
+        self.stay(self.calm * BEGINNING);
+        vec![added; displays.len()]
     }
 
     fn remove(&mut self, number: u32) -> Result<(), Fault> {
+        self.remove_all(&[number])
+    }
+
+    fn remove_all(&mut self, numbers: &[u32]) -> Result<(), Fault> {
         self.settle()?;
-        let Some(lease) = self.leases.remove(&number) else {
+        let leases = numbers.iter();
+        let leases: Vec<_> = leases.filter_map(|n| self.leases.remove(n)).collect();
+        if leases.is_empty() {
             return Ok(());
-        };
-        let removed = self.mutter.remove(&lease);
+        }
+        self.wait_for_calm();
+        let removed = self.mutter.exchange(&leases, &[]);
         self.settle()?;
-        removed
+        removed.map(drop)
+    }
+
+    /// With as many monitors as before all along, so there is nothing to wait
+    /// for.
+    fn replace(&mut self, by: New<'_>) -> Result<(), Fault> {
+        self.settle()?;
+        let lease = self.leases.get(&by.number).cloned();
+        let lease = lease.ok_or_else(|| gone(by.number))?;
+        let modes = [modes::offered([by.mode])];
+        let replaced = self.mutter.exchange(std::slice::from_ref(&lease), &modes);
+        if !self.mutter.holds(&lease) {
+            // Mutter has laid out all of them anew.
+            self.before.forget(by.number);
+            self.leases.remove(&by.number);
+        }
+        let numbers = std::iter::once(by.number);
+        let replaced = replaced.map(|leases| self.leases.extend(numbers.zip(leases)));
+        self.settle_down()?;
+        replaced
     }
 
     fn turn_on(&mut self, number: u32) -> Result<(), Fault> {
@@ -269,6 +370,9 @@ impl Compositor for Gnome {
             self.events.extend(ended.into_iter().map(what));
         }
         self.settle()?;
+        if unlocked {
+            self.stay(self.calm * BEGINNING);
+        }
         self.events.push(Event::Changed);
         self.events.extend(unlocked.then_some(Event::Open));
         Ok(())
@@ -289,12 +393,15 @@ impl AsFd for Gnome {
 mod tests {
     use super::*;
     use std::path::Path;
-    use std::time::{Instant, SystemTime};
+    use std::time::SystemTime;
 
     use vdd_core::Error;
     use vdd_mutter::fake::{Fake, FakeMonitor, mode};
 
     use crate::keeper::{Keeper, Pace};
+
+    /// How long the monitors are left alone here.
+    const CALM: Duration = Duration::from_millis(10);
 
     /// A folder that is gone after the test.
     struct Folder(PathBuf);
@@ -313,7 +420,7 @@ mod tests {
     }
 
     fn keeper(fake: &Fake, folder: &Path) -> Keeper {
-        let gnome = Gnome::over(fake.connect(), Some(folder.into())).unwrap();
+        let gnome = Gnome::over(fake.connect(), Some(folder.into()), CALM).unwrap();
         Keeper::new(Box::new(gnome), Pace::USUAL)
     }
 
@@ -540,6 +647,92 @@ mod tests {
         fake.unlock();
         look(&mut keeper, 0);
         assert_eq!(keeper.entries(), entries[1..]);
+    }
+
+    /// GNOME Shell crashes where monitors come and go in quick succession.
+    #[test]
+    fn changes_how_many_there_are_once_in_a_while() {
+        let calm = Duration::from_millis(100);
+        let folder = Folder::new("calm");
+        let fake = Fake::new();
+        let gnome = Gnome::over(fake.connect(), Some(folder.0.clone()), calm).unwrap();
+        let mut keeper = Keeper::new(Box::new(gnome), Pace::USUAL);
+        // How many there were, and how long after the change before.
+        let changes = |fake: &Fake| {
+            let changes = std::mem::take(&mut fake.state().numbers);
+            let first = changes.first().map(|(at, _)| *at);
+            let before = first.into_iter().chain(changes.iter().map(|(at, _)| *at));
+            let after = changes.iter().zip(before);
+            after
+                .map(|((at, many), before)| (*many, *at - before))
+                .collect::<Vec<_>>()
+        };
+        for _ in 0..2 {
+            keeper.add(None).unwrap();
+        }
+        // With as many as before all along.
+        keeper.set_mode(2, mode(1284, 2778, 120)).unwrap();
+        keeper.set_mode(1, mode(2048, 1536, 75)).unwrap();
+        let entries = keeper.entries();
+        keeper.remove_all().unwrap();
+        let all = changes(&fake);
+        let many: Vec<_> = all.iter().map(|(many, _)| *many).collect();
+        assert_eq!(many, [1, 2, 3, 1]);
+        assert!(all[2].1 >= calm && all[3].1 >= calm, "{all:?}");
+
+        // At the beginning of a session all come at once, and stay a while.
+        keeper.restore(&entries);
+        keeper.remove(1).unwrap();
+        let all = changes(&fake);
+        let many: Vec<_> = all.iter().map(|(many, _)| *many).collect();
+        assert_eq!(many, [2, 3, 2]);
+        assert!(all[1].1 < calm / 2, "{all:?}");
+        assert!(all[2].1 >= calm * BEGINNING, "{all:?}");
+
+        // And so they do as the screen is unlocked, however short that was.
+        let calm = Duration::from_secs(60);
+        let gnome = Gnome::over(fake.connect(), None, calm).unwrap();
+        let mut keeper = Keeper::new(Box::new(gnome), Pace::USUAL);
+        keeper.restore(&entries);
+        fake.lock();
+        fake.unlock();
+        hear(&mut keeper);
+        keeper.tend(false, Instant::now(), SystemTime::now());
+        assert_eq!(keeper.entries(), entries, "with no wait");
+        assert_eq!(fake.state().monitors.len(), 3);
+    }
+
+    /// One that has to be another for its mode stays where and as it was.
+    #[test]
+    fn puts_a_new_display_in_the_place_of_one() {
+        let folder = Folder::new("place");
+        let fake = Fake::new();
+        settled(&fake, "DP-1", (0, 0));
+        let mut keeper = keeper(&fake, &folder.0);
+        keeper.add(None).unwrap();
+        keeper.add(None).unwrap();
+        keeper.turn(1, Orientation::Portrait).unwrap();
+        keeper.make_primary(1).unwrap();
+        fake.numbers();
+        let was = fake.monitor("Meta-0").unwrap();
+        keeper.set_mode(1, mode(1284, 2778, 120)).unwrap();
+        let now = fake.monitor("Meta-0").unwrap();
+        assert_eq!(now.mode, mode(1284, 2778, 120));
+        assert_eq!((now.place, now.transform), (was.place, was.transform));
+        assert!(now.primary && !fake.monitor("DP-1").unwrap().primary);
+        assert_eq!(fake.monitor("DP-1").unwrap().mode, mode(2560, 1440, 144));
+        assert_eq!(fake.numbers(), [], "nobody saw it go");
+
+        // While the screen is locked there is none to put in its place.
+        fake.lock();
+        let refused = keeper.set_mode(1, mode(1290, 2796, 120));
+        assert!(refused.is_err(), "{refused:?}");
+        hear(&mut keeper);
+        fake.unlock();
+        hear(&mut keeper);
+        keeper.tend(false, Instant::now(), SystemTime::now());
+        assert_eq!(fake.monitor("Meta-0").unwrap().mode, mode(1284, 2778, 120));
+        assert_eq!(keeper.entries().len(), 2);
     }
 
     #[test]
