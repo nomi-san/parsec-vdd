@@ -45,9 +45,7 @@ const NOT_FOUND: &str = "io.github.nomi_san.ParsecDisplay.Error.NotFound";
 const MODE_REFUSED: &str = "io.github.nomi_san.ParsecDisplay.Error.ModeRefused";
 const FAILED: &str = "io.github.nomi_san.ParsecDisplay.Error.Failed";
 
-/// How long KWin may take to be there, or to be back.
-const KWIN_WITHIN: Duration = Duration::from_secs(10);
-/// How often to try meanwhile.
+/// How often to try while KWin isn't there, or doesn't let us in.
 const TRY_EVERY: Duration = Duration::from_millis(250);
 /// How long to go on saying why, when nothing can be kept: whoever started us
 /// is about to ask.
@@ -66,7 +64,7 @@ fn run_at(pace: Pace, restore: bool) -> Result<(), String> {
         info!("Another vdd keeps this session's displays");
         return Ok(());
     }
-    let keeper = match admitted(KWIN_WITHIN) {
+    let keeper = match admitted(pace.start) {
         Ok(kwin) => Keeper::new(kwin, pace),
         Err(fault) => {
             explain(&mut bus, &fault);
@@ -195,7 +193,7 @@ impl Service {
     /// KWin restarts by itself after a crash, and its displays are gone. False
     /// when it doesn't: the person signed out.
     fn reconnect(&mut self) -> bool {
-        let deadline = Instant::now() + KWIN_WITHIN;
+        let deadline = Instant::now() + self.pace.start;
         while Instant::now() < deadline {
             std::thread::sleep(TRY_EVERY);
             match KWin::connect() {
@@ -219,6 +217,14 @@ impl Service {
         if changed != self.changed {
             self.changed = changed;
             self.settings = Settings::load();
+        }
+        // KWin may see only later that a file lets us in.
+        if !self.keeper.may_add()
+            && let Ok(kwin) = KWin::connect()
+            && kwin.may_add()
+        {
+            info!("KWin lets vdd add displays now");
+            self.keeper.reconnected(kwin);
         }
         self.keeper
             .tend(self.settings.fallback, Instant::now(), SystemTime::now());
@@ -354,6 +360,7 @@ mod tests {
         alone: Duration::from_millis(500),
         seen: Duration::from_millis(100),
         idle: Duration::from_secs(1),
+        start: Duration::from_secs(1),
     };
     const WITHIN: Duration = Duration::from_secs(10);
 
@@ -464,6 +471,37 @@ mod tests {
         soon("its end", 5, || service.is_finished());
         assert_eq!(service.join().unwrap(), Ok(()));
         assert!(!bus.owned(SERVICE.name).unwrap());
+    }
+
+    /// KWin may take longer than we wait to see that a `.desktop` file lets
+    /// us in: what was recorded is still brought back then.
+    #[test]
+    #[ignore = "needs a session bus and folders of its own: scripts/test-linux.sh"]
+    fn keeps_what_kwin_does_not_let_it_bring_back_yet() {
+        in_a_session_of_its_own();
+        let fake = Fake::new(Plasma::V6_3);
+        fake.state().permitted = false;
+        fake.listen(&folders::runtime().unwrap().join("wayland-0"));
+        let folder = folders::state().unwrap();
+        let entries = vec![Entry {
+            number: 2,
+            mode: mode(1280, 720, 60),
+            name: Some("Desk".into()),
+        }];
+        record::write(&folder, &entries).unwrap();
+        let service = std::thread::spawn(|| run_at(QUICK, true));
+        std::thread::sleep(2 * QUICK.start);
+        assert_eq!(record::read(&folder), entries, "for the next sign-in");
+
+        fake.state().permitted = true;
+        soon("the display", 3, || {
+            Kwin.displays().is_ok_and(|displays| displays.len() == 1)
+        });
+        assert_eq!(record::read(&folder), entries);
+        Kwin.remove(2).unwrap();
+        assert!(record::read(&folder).is_empty());
+        soon("its end", 5, || service.is_finished());
+        assert_eq!(service.join().unwrap(), Ok(()));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! The displays that are kept: added, changed and removed as asked, added
 //! again when KWin restarts, and the fallback display.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -28,6 +28,8 @@ pub struct Pace {
     pub seen: Duration,
     /// How long to stay with nothing to keep.
     pub idle: Duration,
+    /// How long KWin may take to be there and let us in, or to be back.
+    pub start: Duration,
 }
 
 impl Pace {
@@ -36,6 +38,7 @@ impl Pace {
         alone: Duration::from_secs(5),
         seen: Duration::from_secs(1),
         idle: Duration::from_secs(10),
+        start: Duration::from_secs(10),
     };
 }
 
@@ -60,20 +63,33 @@ struct Held {
     fallback: bool,
 }
 
+impl Held {
+    fn entry(&self, number: u32) -> Entry {
+        Entry {
+            number,
+            mode: self.mode,
+            name: self.name.clone(),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Keeper {
     kwin: KWin,
     /// By number.
     held: BTreeMap<u32, Held>,
+    /// The ones that are to be there and couldn't be added yet, by number.
+    owed: BTreeMap<u32, Entry>,
+    /// When to try those again.
+    again: Option<Instant>,
     lost: bool,
     alone_since: Option<Instant>,
     /// When the fallback display is due, while it's waited for.
     due: Option<Instant>,
     woke: Option<Instant>,
     looked: SystemTime,
-    /// The last failure of the fallback display told, so that a lasting one is
-    /// told once.
-    told: Option<String>,
+    /// The failures told, so that a lasting one is told once.
+    told: BTreeSet<String>,
     pace: Pace,
 }
 
@@ -82,31 +98,39 @@ impl Keeper {
         Self {
             kwin,
             held: BTreeMap::new(),
+            owed: BTreeMap::new(),
+            again: None,
             lost: false,
             alone_since: None,
             due: None,
             woke: None,
             looked: SystemTime::now(),
-            told: None,
+            told: BTreeSet::new(),
             pace,
         }
     }
 
-    /// The displays to bring back another time: all but the fallback one.
+    /// The displays to bring back another time: all but the fallback one, and
+    /// with those that couldn't be added yet.
     pub fn entries(&self) -> Vec<Entry> {
-        self.held
-            .iter()
-            .filter(|(_, held)| !held.fallback)
-            .map(|(number, held)| Entry {
-                number: *number,
-                mode: held.mode,
-                name: held.name.clone(),
-            })
-            .collect()
+        let mut entries = self.owed.clone();
+        for (number, held) in &self.held {
+            if !held.fallback {
+                entries.insert(*number, held.entry(*number));
+            }
+        }
+        entries.into_values().collect()
     }
 
+    /// Whether there is nothing to keep.
     pub fn is_empty(&self) -> bool {
-        self.held.is_empty()
+        self.held.is_empty() && self.owed.is_empty()
+    }
+
+    /// Whether KWin lets us add displays. It says so only to a program that
+    /// connects.
+    pub fn may_add(&self) -> bool {
+        self.kwin.may_add()
     }
 
     /// Whether KWin is gone, and [`Self::reconnected`] is due.
@@ -139,6 +163,9 @@ impl Keeper {
     }
 
     pub fn remove(&mut self, number: u32) -> Result<(), Error> {
+        if self.owed.remove(&number).is_some() {
+            return Ok(());
+        }
         let held = self.held.get(&number).ok_or(Error::NotFound(number))?;
         let own = own_name(number);
         let output = self.kwin.output(&output_name(&own));
@@ -195,33 +222,58 @@ impl Keeper {
         Ok(())
     }
 
-    /// Bring back recorded displays: what can't be is told, and no reason to
-    /// leave out the rest.
+    /// Bring back recorded displays.
     pub fn restore(&mut self, entries: &[Entry]) {
-        for Entry { number, mode, name } in entries {
-            if self.held.contains_key(number) {
-                continue;
-            }
-            match self.plug(*number, name.clone(), Some(*mode), false) {
-                Ok(()) => info!("Brought back display {number} at {mode}"),
-                Err(fault) => {
-                    warn!("Can't bring back display {number}: {fault}");
-                    self.lost |= matches!(fault, Fault::Lost(_));
-                }
+        for entry in entries {
+            if !self.held.contains_key(&entry.number) {
+                self.owed.insert(entry.number, entry.clone());
             }
         }
+        self.bring_back(Instant::now());
     }
 
-    /// KWin restarted, and its displays went with it: add them again.
+    /// Go on with another connection. KWin restarted, and its displays went
+    /// with it: add them again.
     pub fn reconnected(&mut self, kwin: KWin) {
         self.kwin = kwin;
         self.lost = false;
-        for (number, held) in std::mem::take(&mut self.held) {
-            if let Err(fault) = self.plug(number, held.name, Some(held.mode), held.fallback) {
-                warn!("Can't add display {number} again: {fault}");
-                self.lost |= matches!(fault, Fault::Lost(_));
-            }
+        let entries = self.entries().into_iter();
+        self.owed = entries.map(|entry| (entry.number, entry)).collect();
+        let held = std::mem::take(&mut self.held);
+        self.bring_back(Instant::now());
+        let fallback = held.into_iter().find(|(_, held)| held.fallback);
+        if let Some((number, held)) = fallback
+            && !self.lost
+            && let Err(fault) = self.plug(number, held.name, Some(held.mode), true)
+        {
+            // It's added anew where there is no other.
+            warn!("Can't add the fallback display {number} again: {fault}");
+            self.failed(fault);
         }
+    }
+
+    /// Add the displays that are to be there and aren't. One that can't be yet
+    /// is no reason to leave out the rest, and is tried again later.
+    fn bring_back(&mut self, now: Instant) {
+        let began = Instant::now();
+        for (number, entry) in std::mem::take(&mut self.owed) {
+            // Where KWin is gone, none can be.
+            if !self.lost {
+                match self.plug(number, entry.name.clone(), Some(entry.mode), false) {
+                    Ok(()) => {
+                        info!("Brought back display {number} at {}", entry.mode);
+                        self.told.clear();
+                        continue;
+                    }
+                    Err(fault) => {
+                        self.warn_once(format!("Can't bring back display {number} yet: {fault}"));
+                        self.failed(fault);
+                    }
+                }
+            }
+            self.owed.insert(number, entry);
+        }
+        self.again = Some(now + began.elapsed() + self.pace.look);
     }
 
     /// Hear what others changed before acting on it.
@@ -254,9 +306,13 @@ impl Keeper {
         }
     }
 
-    /// Add the fallback display while there is no other of any kind, and
-    /// remove it once there is; `wanted` when the setting is on.
+    /// Try again what couldn't be brought back. Add the fallback display while
+    /// there is no other of any kind, and remove it once there is; `wanted`
+    /// when the setting is on.
     pub fn tend(&mut self, wanted: bool, now: Instant, clock: SystemTime) {
+        if !self.owed.is_empty() && self.again.is_none_or(|again| now >= again) {
+            self.bring_back(now);
+        }
         // A display that is there because we were asked is one too.
         let others = self.kwin.outputs().count() - usize::from(self.fallback().is_some());
         if clock
@@ -285,15 +341,9 @@ impl Keeper {
             None if wanted && due.is_some() => match self.add_one(None, true) {
                 Ok(number) => {
                     info!("No display is connected: added the fallback display {number}");
-                    self.told = None;
+                    self.told.clear();
                 }
-                Err(error) => {
-                    let text = error.to_string();
-                    if self.told.as_ref() != Some(&text) {
-                        warn!("Can't add the fallback display: {text}");
-                        self.told = Some(text);
-                    }
-                }
+                Err(error) => self.warn_once(format!("Can't add the fallback display: {error}")),
             },
             _ => {}
         }
@@ -314,7 +364,8 @@ impl Keeper {
         (1..=MOST)
             .find(|number| {
                 let output = output_name(&own_name(*number));
-                !self.held.contains_key(number) && self.kwin.output(&output).is_none()
+                let ours = self.held.contains_key(number) || self.owed.contains_key(number);
+                !ours && self.kwin.output(&output).is_none()
             })
             .ok_or(Error::Full(MOST as usize))
     }
@@ -349,6 +400,8 @@ impl Keeper {
         if let Err(fault) = self.fit_out(&output, mode) {
             warn!("Display {number} has not all its modes: {fault}");
             if matches!(fault, Fault::Lost(_)) {
+                // And the display with it.
+                self.held.remove(&number);
                 return Err(fault);
             }
         }
@@ -389,22 +442,16 @@ impl Keeper {
     /// it was when that can't be.
     fn plug_again(&mut self, number: u32, name: Option<String>, mode: Mode) -> Result<(), Error> {
         let before = self.held[&number].clone();
-        self.remove(number)?;
-        let added = self.plug(number, name, Some(mode), before.fallback);
-        added.map_err(|fault| {
-            let error = self.failed(fault);
-            if !self.held.contains_key(&number) {
-                if self.lost {
-                    // To be added again once KWin is back.
-                    self.held.insert(number, before);
-                } else if let Err(fault) =
-                    self.plug(number, before.name, Some(before.mode), before.fallback)
-                {
-                    warn!("Display {number} is lost: {fault}");
-                }
-            }
-            error
-        })
+        let changed = self.remove(number).and_then(|()| {
+            let added = self.plug(number, name, Some(mode), before.fallback);
+            added.map_err(|fault| self.failed(fault))
+        });
+        // A fallback display is added anew where there is no other.
+        if changed.is_err() && !before.fallback && !self.held.contains_key(&number) {
+            self.owed.insert(number, before.entry(number));
+            self.bring_back(Instant::now());
+        }
+        changed
     }
 
     /// Note the modes the displays have now: a person changes them in System
@@ -415,6 +462,13 @@ impl Keeper {
             if let Some(mode) = output.and_then(|output| output.mode()) {
                 held.mode = mode;
             }
+        }
+    }
+
+    fn warn_once(&mut self, text: String) {
+        if !self.told.contains(&text) {
+            warn!("{text}");
+            self.told.insert(text);
         }
     }
 
@@ -640,6 +694,28 @@ mod tests {
             assert_eq!(at(&fake, TWO), ((1280, 720), 60_000));
             assert_eq!(fake.output(TWO).unwrap().shown, "Desk");
         }
+    }
+
+    #[test]
+    fn loses_nothing_to_a_kwin_that_crashes_twice() {
+        let fake = Fake::new(Plasma::V6_8);
+        let mut keeper = keeper(&fake);
+        keeper.add(None).unwrap();
+        keeper.add(Some("Desk")).unwrap();
+        keeper.set_mode(2, mode(1280, 720, 144)).unwrap();
+        let entries = keeper.entries();
+        fake.hang_up();
+        // This one is gone before it has added any.
+        let next = fake.connect();
+        fake.hang_up();
+        keeper.reconnected(next);
+        assert!(keeper.is_lost());
+        assert_eq!(keeper.entries(), entries, "they are still to be there");
+        keeper.reconnected(fake.connect());
+        assert!(!keeper.is_lost());
+        assert_eq!(keeper.entries(), entries);
+        assert_eq!(at(&fake, ONE), ((1920, 1080), 60_000));
+        assert_eq!(at(&fake, TWO), ((1280, 720), 144_000));
     }
 
     #[test]

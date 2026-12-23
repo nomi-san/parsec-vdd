@@ -167,6 +167,8 @@ impl Fake {
     /// Be the compositor whose socket is at `path`, for as long as the test
     /// runs.
     pub fn listen(&self, path: &Path) {
+        // One that was there before left its socket.
+        let _ = std::fs::remove_file(path);
         let listener = UnixListener::bind(path).unwrap();
         let fake = self.clone();
         thread::spawn(move || {
