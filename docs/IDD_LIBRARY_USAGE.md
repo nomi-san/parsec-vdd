@@ -15,7 +15,9 @@ them, and for any program that captures a display. You can use either half
 without the other. [`core/idd-demo.cc`](../core/idd-demo.cc) is a small program
 that uses both.
 
-For Parsec's own driver see [VDD_LIBRARY_USAGE.md](./VDD_LIBRARY_USAGE.md).
+What the driver itself can do, its modes, HDR and limits, is in
+[PARSEC_IDD_SPECS.md](./PARSEC_IDD_SPECS.md). For Parsec's own driver see
+[VDD_LIBRARY_USAGE.md](./VDD_LIBRARY_USAGE.md).
 
 - [Getting started](#getting-started)
 - [Displays](#displays)
