@@ -220,6 +220,8 @@ pub struct KWin {
     /// The same, while KWin is saying it.
     ordering: Vec<String>,
     changed: bool,
+    /// How long to wait for an answer.
+    pub(crate) patience: Duration,
 }
 
 impl KWin {
@@ -261,6 +263,7 @@ impl KWin {
             order: Vec::new(),
             ordering: Vec::new(),
             changed: false,
+            patience: ANSWER,
         };
         kwin.registry = kwin.object(Kind::Registry);
         let registry = Args::default().u32(kwin.registry);
@@ -509,7 +512,7 @@ impl KWin {
 
     /// Take in what KWin says until `done`.
     fn until(&mut self, done: impl Fn(&Self) -> bool) -> Result<(), Fault> {
-        let deadline = Instant::now() + ANSWER;
+        let deadline = Instant::now() + self.patience;
         while !done(self) {
             if let Some(event) = self.wire.event()? {
                 self.take(event)?;

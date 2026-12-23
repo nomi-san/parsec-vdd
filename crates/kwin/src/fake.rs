@@ -80,6 +80,8 @@ pub struct State {
     /// Another session has the screen. KWin changes no output then, and a new
     /// one is off.
     pub away: bool,
+    /// Busy with something else: it takes in nothing, and says nothing.
+    pub busy: bool,
     /// What was kept of each name.
     memory: HashMap<String, FakeOutput>,
     /// Every connection is closed that is not newer than this.
@@ -101,6 +103,7 @@ impl Fake {
             permitted: true,
             fails: None,
             away: false,
+            busy: false,
             memory: HashMap::new(),
             hung_up: 0,
             connections: 0,
@@ -162,6 +165,13 @@ impl Fake {
         let (near, far) = UnixStream::pair().unwrap();
         self.serve(far);
         KWin::over(near).unwrap()
+    }
+
+    /// Connect as one who waits no longer than `patience` for an answer.
+    pub fn connect_hasty(&self, patience: Duration) -> KWin {
+        let mut kwin = self.connect();
+        kwin.patience = patience;
+        kwin
     }
 
     /// Be the compositor whose socket is at `path`, for as long as the test
@@ -303,6 +313,10 @@ impl Server {
         if self.state.lock().unwrap().hung_up >= self.number {
             return None;
         }
+        if self.state.lock().unwrap().busy {
+            thread::sleep(Duration::from_millis(2));
+            return Some(());
+        }
         while let Some(request) = self.wire.event().ok()? {
             self.request(request)?;
         }
@@ -362,6 +376,8 @@ impl Server {
                 self.stream(stream, &name, &shown, size)?;
             }
             (Obj::Stream(output), 0) => {
+                // Whoever asks more of it is hung up on.
+                self.objects.remove(&request.object);
                 let mut state = self.state.lock().unwrap();
                 state.outputs.retain(|o| o.number != output);
             }

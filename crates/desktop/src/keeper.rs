@@ -173,11 +173,11 @@ impl Keeper {
         if output.is_some_and(|output| !output.takes_modes()) {
             std::thread::sleep(self.pace.seen.saturating_sub(held.since.elapsed()));
         }
-        self.kwin
-            .remove(&own, held.stream)
-            .map_err(|fault| self.failed(fault))?;
+        let removed = self.kwin.remove(&own, held.stream);
+        // KWin was told, and hangs up on whoever tells it twice: where it
+        // takes its time, the display goes later.
         self.held.remove(&number);
-        Ok(())
+        removed.map_err(|fault| self.failed(fault))
     }
 
     /// Give a display a name, or its own again. KWin takes one only with a new
@@ -314,7 +314,9 @@ impl Keeper {
             self.bring_back(now);
         }
         // A display that is there because we were asked is one too.
-        let others = self.kwin.outputs().count() - usize::from(self.fallback().is_some());
+        let fallback = self.fallback().map(|number| output_name(&own_name(number)));
+        let is_other = |name: &String| Some(name) != fallback.as_ref();
+        let others = self.kwin.outputs().filter(|o| is_other(&o.name)).count();
         if clock
             .duration_since(self.looked)
             .is_ok_and(|gap| gap > SLEPT)
@@ -716,6 +718,26 @@ mod tests {
         assert_eq!(keeper.entries(), entries);
         assert_eq!(at(&fake, ONE), ((1920, 1080), 60_000));
         assert_eq!(at(&fake, TWO), ((1280, 720), 144_000));
+    }
+
+    #[test]
+    fn asks_a_slow_kwin_once_to_remove_a_display() {
+        let fake = Fake::new(Plasma::V6_8);
+        let kwin = fake.connect_hasty(Duration::from_millis(200));
+        let mut keeper = Keeper::new(kwin, Pace::USUAL);
+        keeper.add(None).unwrap();
+        keeper.add(None).unwrap();
+        fake.state().busy = true;
+        assert!(matches!(keeper.remove(1), Err(Error::Failed(_))));
+        assert_eq!(keeper.remove(1), Err(Error::NotFound(1)), "it is told");
+        fake.state().busy = false;
+        let patience = Instant::now() + Duration::from_secs(5);
+        while fake.output(ONE).is_some() {
+            assert!(Instant::now() < patience, "it never went");
+        }
+        assert_eq!(keeper.add(None), Ok(1));
+        assert!(!keeper.is_lost());
+        assert!(fake.output(TWO).is_some());
     }
 
     #[test]
