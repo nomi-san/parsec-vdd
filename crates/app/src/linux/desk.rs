@@ -1,5 +1,6 @@
 //! The app beside its window: a thread that has the tray, hears another start
-//! of the app, keeps the screen on, and tells when KWin's displays change.
+//! of the app, keeps the screen on, and tells when the desktop's displays
+//! change.
 
 use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
@@ -9,7 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use log::{info, warn};
-use vdd_kwin::KWin;
+use vdd_desktop::Watch;
 use vdd_session::Picture;
 use vdd_session::bus::{self, Bus, Fault, In, Message, Out, Peer, Value};
 use vdd_session::menu::Entry;
@@ -36,7 +37,7 @@ const SCREEN: Peer<'static> = Peer {
 };
 
 const WITHIN: Duration = Duration::from_secs(5);
-/// How often to look for a KWin while there is none.
+/// How often to look for the desktop while there is none.
 const LOOK: Duration = Duration::from_secs(1);
 
 /// What the thread tells the app.
@@ -47,7 +48,7 @@ pub enum News {
         token: Option<String>,
     },
     Tray(TrayPick),
-    /// Displays came, went or changed, or KWin itself did.
+    /// Displays came, went or changed, or the desktop itself did.
     Changed,
     /// The session is over.
     Gone,
@@ -105,7 +106,7 @@ impl Desk {
             tray: Tray::new(APP, title, icon),
             orders: taken,
             bell: heard,
-            kwin: None,
+            displays: None,
             inhibition: None,
             tell,
         };
@@ -130,7 +131,7 @@ struct Worker<T> {
     tray: Tray<TrayPick>,
     orders: Receiver<Order>,
     bell: UnixStream,
-    kwin: Option<KWin>,
+    displays: Option<Watch>,
     /// What lets the screen go again.
     inhibition: Option<u32>,
     tell: T,
@@ -151,10 +152,10 @@ impl<T: Fn(News)> Worker<T> {
             }
             self.watch();
             let sockets = [self.bus.as_fd(), self.bell.as_fd()];
-            let ready = match &self.kwin {
-                Some(kwin) => {
+            let ready = match &self.displays {
+                Some(displays) => {
                     let [bus, bell] = sockets;
-                    vdd_session::wait([bus, bell, kwin.as_fd()], None)
+                    vdd_session::wait([bus, bell, displays.as_fd()], None)
                 }
                 None => {
                     vdd_session::wait(sockets, Some(LOOK)).map(|[bus, bell]| [bus, bell, false])
@@ -172,24 +173,24 @@ impl<T: Fn(News)> Worker<T> {
                 }
             }
             if ready[2]
-                && let Some(kwin) = &mut self.kwin
-                && let Err(fault) = kwin.read()
+                && let Some(displays) = &mut self.displays
+                && let Err(fault) = displays.read()
             {
                 warn!("{fault}");
-                self.kwin = None;
+                self.displays = None;
                 (self.tell)(News::Changed);
             }
         }
     }
 
-    /// Follow KWin's displays, and KWin itself, which restarts by itself after
-    /// a crash.
+    /// Follow the desktop's displays, and the desktop itself: KWin restarts by
+    /// itself after a crash.
     fn watch(&mut self) {
-        let changed = match &mut self.kwin {
-            Some(kwin) => kwin.catch_up().is_err() || kwin.take_changed(),
+        let changed = match &mut self.displays {
+            Some(displays) => displays.changed().unwrap_or(true),
             None => {
-                self.kwin = KWin::connect().ok();
-                self.kwin.is_some()
+                self.displays = Watch::open().ok();
+                self.displays.is_some()
             }
         };
         if changed {

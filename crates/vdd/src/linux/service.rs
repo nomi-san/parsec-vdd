@@ -5,9 +5,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use vdd_core::settings;
 use vdd_core::settings::{Settings, write_aside};
-use vdd_core::{Driver, settings};
-use vdd_desktop::Kwin;
+use vdd_desktop::Desktop;
 use vdd_desktop::service::{self, SERVICE};
 use vdd_session::bus::{self, Bus, Out};
 use vdd_session::{folders, logfile};
@@ -134,7 +134,7 @@ fn status() -> Result<(), String> {
     let yes = |yes: bool| if yes { "yes" } else { "no" };
     say!("Starts at sign-in: {}", yes(enabled));
     say!("Runs now: {}", yes(service::runs()));
-    if let Ok(displays) = Kwin.displays() {
+    if let Ok(displays) = Desktop.displays() {
         say!("Displays: {}", displays.len());
     }
     let settings = Settings::load();

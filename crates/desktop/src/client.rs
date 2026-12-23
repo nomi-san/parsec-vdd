@@ -1,130 +1,105 @@
-//! KWin's virtual displays as a [`Driver`]: listed from KWin itself, and
-//! added, changed and removed by the `vdd` in the background
-//! ([`crate::service`]), which is started when there is none.
+//! This session's desktop, for whoever shows its virtual displays: they are
+//! listed from the desktop itself, and added, changed and removed by the
+//! `vdd` in the background ([`crate::service`]), which is started when there
+//! is none.
 
+use std::fmt;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use vdd_core::{
-    DeviceState, Driver, DriverKind, DriverStatus, Error, Gpu, GpuApplied, GpuTarget, Mode,
-    ModeChange, Orientation, VirtualDisplay,
-};
-use vdd_kwin::{KWin, ONLY_RATE, Output};
-use vdd_session::Fault;
-use vdd_session::bus::{self, Bus, In, Out, Peer};
-use vdd_session::folders;
+use vdd_core::{DriverKind, Error, Mode, ModeChange, Orientation, VirtualDisplay};
+use vdd_session::bus::{self, Bus, In, Out};
+use vdd_session::{Fault, Picture};
 
-use crate::kde::number_of;
-use crate::record::Entry;
+use crate::compositor::{Compositor, connect};
+use crate::keeper::Pace;
+use crate::modes;
 use crate::service::{self, ADD, REMOVE, RENAME, SERVICE, SET_MODE};
-use crate::{MOST, modes, record, shown_name};
 
-/// How long a request may take: a first one also waits for KWin to let `vdd`
-/// in.
+/// How long a request may take: a first one also waits for the desktop to let
+/// `vdd` in.
 const WITHIN: Duration = Duration::from_secs(30);
 /// How long a `vdd` just started may take to be on the bus.
 const START_WITHIN: Duration = Duration::from_secs(10);
 
-/// KWin.
+/// The desktop of this session, whichever it is.
 #[derive(Debug, Clone, Copy)]
-pub struct Kwin;
+pub struct Desktop;
 
-/// The modes to pick from for a display.
+/// What makes the displays, and its version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct About {
+    pub driver: DriverKind,
+    pub version: Option<String>,
+}
+
+impl fmt::Display for About {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.driver.name())?;
+        match &self.version {
+            Some(version) => write!(f, " {version}"),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The modes to pick from for a display. [`Desktop::set_mode`] takes others
+/// too.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Offer {
+    /// The largest first, and each once.
     pub modes: Vec<Mode>,
-    /// The one rate it has, where KWin gives it no other.
+    /// The one rate it has, where the desktop gives it no other.
     pub only_rate: Option<u32>,
 }
 
-/// What needs no `vdd` in the background: any program may change an output.
-impl Kwin {
-    /// The modes to pick from for a display. [`Driver::set_mode`] takes others
-    /// too.
-    pub fn offer(&self, display: &VirtualDisplay) -> Result<Offer, Error> {
-        let kwin = KWin::connect().map_err(failed)?;
-        let output = kwin
-            .output(&display.device_name)
-            .ok_or(Error::NotFound(display.index))?;
-        let takes_modes = output.takes_modes();
-        let mut modes: Vec<Mode> = if takes_modes {
-            output.modes().collect()
-        } else {
-            modes::offered(output.mode())
-                .into_iter()
-                .filter(|mode| mode.hz == ONLY_RATE)
-                .collect()
-        };
-        // The largest first, and each once.
+impl Offer {
+    pub(crate) fn new(mut modes: Vec<Mode>, only_rate: Option<u32>) -> Self {
         modes.sort_by_key(|mode| std::cmp::Reverse((mode.width, mode.height, mode.hz)));
         modes.dedup();
-        Ok(Offer {
-            modes,
-            only_rate: (!takes_modes).then_some(ONLY_RATE),
-        })
-    }
-
-    pub fn turn(&self, display: &VirtualDisplay, to: Orientation) -> Result<(), Error> {
-        let mut kwin = KWin::connect().map_err(failed)?;
-        kwin.turn(&display.device_name, to).map_err(failed)
-    }
-
-    pub fn make_primary(&self, display: &VirtualDisplay) -> Result<(), Error> {
-        let mut kwin = KWin::connect().map_err(failed)?;
-        kwin.make_primary(&display.device_name).map_err(failed)
+        Self { modes, only_rate }
     }
 }
 
-impl Driver for Kwin {
-    fn kind(&self) -> DriverKind {
-        DriverKind::Kwin
+impl Desktop {
+    /// Which one this is, or why it has no virtual displays for us.
+    pub fn about(&self) -> Result<About, Error> {
+        Ok(self.connect()?.about())
     }
 
-    fn adapter_name(&self) -> &str {
-        "KWin"
+    /// Its virtual displays, by number.
+    pub fn displays(&self) -> Result<Vec<VirtualDisplay>, Error> {
+        self.connect()?.displays().map_err(failed)
     }
 
-    fn monitor_id(&self) -> &str {
-        "Virtual-ParsecDisplay"
+    pub fn offer(&self, display: &VirtualDisplay) -> Result<Offer, Error> {
+        let offer = self.connect()?.offer(&display.device_name);
+        offer.ok_or(Error::NotFound(display.index))
     }
 
-    fn status(&self) -> DriverStatus {
-        let state = match KWin::connect() {
-            Ok(_) => DeviceState::Ok,
-            Err(_) => DeviceState::NotInstalled,
-        };
-        DriverStatus {
-            state,
-            version: version(),
-        }
+    pub fn turn(&self, display: &VirtualDisplay, to: Orientation) -> Result<(), Error> {
+        let mut desktop = self.connect()?;
+        desktop.turn(&display.device_name, to).map_err(failed)
     }
 
-    fn max_displays(&self) -> usize {
-        MOST as usize
+    pub fn make_primary(&self, display: &VirtualDisplay) -> Result<(), Error> {
+        let mut desktop = self.connect()?;
+        desktop.make_primary(&display.device_name).map_err(failed)
     }
 
-    fn displays(&self) -> Result<Vec<VirtualDisplay>, Error> {
-        let kwin = KWin::connect().map_err(failed)?;
-        let recorded = folders::state().map(|folder| record::read(&folder));
-        let recorded = recorded.unwrap_or_default();
-        let mut displays: Vec<_> = kwin
-            .outputs()
-            .filter_map(|output| {
-                let number = number_of(&output.name)?;
-                let primary = kwin.primary() == Some(&output.name);
-                let name = name_of(number, &output.shown, &recorded);
-                Some(display(number, output, primary, name))
-            })
-            .collect();
-        displays.sort_by_key(|display| display.index);
-        Ok(displays)
+    /// A picture of what a display shows, without the pointer.
+    pub fn capture(&self, display: &VirtualDisplay) -> Result<Picture, Error> {
+        let mut desktop = self.connect()?;
+        desktop.capture(&display.device_name).map_err(failed)
     }
 
-    fn add(&self, name: Option<&str>) -> Result<u32, Error> {
+    /// Add a display, showing `name` where one is given: its number.
+    pub fn add(&self, name: Option<&str>) -> Result<u32, Error> {
         // What there is no desktop for needs no program in the background to
         // say so.
-        KWin::connect().map_err(failed)?;
+        self.connect()?;
         let mut body = Out::default();
         body.string(name.unwrap_or_default());
         let answer = ask(ADD, &body, 0, true)?;
@@ -133,13 +108,13 @@ impl Driver for Kwin {
             .ok_or_else(|| Error::Failed("vdd answered with no number.".into()))
     }
 
-    fn remove(&self, index: u32) -> Result<(), Error> {
+    pub fn remove(&self, number: u32) -> Result<(), Error> {
         let mut body = Out::default();
-        body.u32(index);
-        ask(REMOVE, &body, index, false).map(drop)
+        body.u32(number);
+        ask(REMOVE, &body, number, false).map(drop)
     }
 
-    fn set_mode(&self, display: &VirtualDisplay, change: ModeChange) -> Result<(), Error> {
+    pub fn set_mode(&self, display: &VirtualDisplay, change: ModeChange) -> Result<(), Error> {
         let mode = change.apply(display.mode.unwrap_or(modes::FIRST));
         let mut body = Out::default();
         body.u32(display.index)
@@ -149,48 +124,42 @@ impl Driver for Kwin {
         ask(SET_MODE, &body, display.index, false).map(drop)
     }
 
-    fn rename(&self, display: &VirtualDisplay, name: Option<&str>) -> Result<(), Error> {
+    /// Give a display a name the desktop shows, or its own again with none.
+    pub fn rename(&self, display: &VirtualDisplay, name: Option<&str>) -> Result<(), Error> {
         let mut body = Out::default();
         body.u32(display.index).string(name.unwrap_or_default());
         ask(RENAME, &body, display.index, false).map(drop)
     }
 
-    fn saved_gpu(&self) -> String {
-        "KWin draws the virtual displays on its own GPU.".into()
-    }
-
-    fn set_gpu(&self, _: &GpuTarget, _: &[Gpu]) -> Result<GpuApplied, Error> {
-        Err(Error::Failed(
-            "KWin draws the virtual displays on its own GPU.".into(),
-        ))
+    fn connect(self) -> Result<Box<dyn Compositor>, Error> {
+        connect(Pace::USUAL).map_err(failed)
     }
 }
 
-/// The name display `number` shows: KWin's word, or what is recorded where it
-/// has none, as without a screen and from Plasma 6.9.
-fn name_of(number: u32, shown: &str, recorded: &[Entry]) -> String {
-    if !shown.is_empty() {
-        return shown.to_string();
+/// Follows the desktop's displays as they come, go and change.
+#[derive(Debug)]
+pub struct Watch(Box<dyn Compositor>);
+
+impl Watch {
+    pub fn open() -> Result<Self, Fault> {
+        connect(Pace::USUAL).map(Self)
     }
-    let entry = recorded.iter().find(|entry| entry.number == number);
-    let given = entry.and_then(|entry| entry.name.clone());
-    given.unwrap_or_else(|| shown_name(number))
+
+    /// Read what came, once [`vdd_session::wait`] says there is something.
+    pub fn read(&mut self) -> Result<(), Fault> {
+        self.0.read()
+    }
+
+    /// Whether anything changed since this was last asked.
+    pub fn changed(&mut self) -> Result<bool, Fault> {
+        self.0.catch_up()?;
+        Ok(self.0.take_changed())
+    }
 }
 
-fn display(number: u32, output: &Output, primary: bool, name: String) -> VirtualDisplay {
-    VirtualDisplay {
-        driver: DriverKind::Kwin,
-        index: number,
-        device_name: output.name.clone(),
-        number,
-        monitor_id: output.name.clone(),
-        active: output.enabled,
-        primary,
-        mode: output.mode(),
-        orientation: output.orientation,
-        hdr: None,
-        restore: None,
-        monitor_name: Some(name),
+impl AsFd for Watch {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
     }
 }
 
@@ -265,40 +234,5 @@ fn program() -> std::io::Result<PathBuf> {
             "there is none beside {}",
             this.display()
         )))
-    }
-}
-
-/// KWin's version, as it says on the bus.
-fn version() -> Option<String> {
-    const KWIN: Peer<'static> = Peer {
-        name: "org.kde.KWin",
-        path: "/KWin",
-        interface: "org.kde.KWin",
-    };
-    let mut bus = Bus::open().ok()?;
-    let about = bus
-        .call(KWIN, "supportInformation", &Out::default(), WITHIN)
-        .ok()?;
-    let about = In::new(&about).string()?;
-    let line = |line: &str| line.strip_prefix("KWin version: ").map(str::to_string);
-    about.lines().find_map(line)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn names_a_display_kwin_has_no_name_for() {
-        let named = |number, name: Option<&str>| Entry {
-            number,
-            mode: modes::FIRST,
-            name: name.map(str::to_string),
-        };
-        let recorded = [named(1, Some("Living room")), named(2, None)];
-        assert_eq!(name_of(1, "Desk", &recorded), "Desk");
-        assert_eq!(name_of(1, "", &recorded), "Living room");
-        assert_eq!(name_of(2, "", &recorded), "ParsecDisplay 2");
-        assert_eq!(name_of(3, "", &recorded), "ParsecDisplay 3");
     }
 }

@@ -20,8 +20,8 @@ use std::time::{Duration, Instant};
 
 use log::{info, warn};
 use vdd_core::settings::Settings;
-use vdd_core::{Driver, Error, ModeChange, VirtualDisplay};
-use vdd_desktop::{Kwin, LONGEST_NAME, modes, valid_name};
+use vdd_core::{DeviceState, Error, ModeChange, VirtualDisplay};
+use vdd_desktop::{About, Desktop, LONGEST_NAME, Watch, modes, valid_name};
 use vdd_session::logfile;
 use winit::application::ApplicationHandler;
 use winit::event::{StartCause, WindowEvent};
@@ -41,8 +41,8 @@ const TITLE: &str = concat!("ParsecDisplay v", env!("CARGO_PKG_VERSION"));
 /// The app's name to the desktop and on its bus: that of its `.desktop` file.
 const APP: &str = "io.github.nomi_san.ParsecDisplay";
 const REPOSITORY: &str = "https://github.com/nomi-san/parsec-vdd";
-/// How long KWin may take to be back after a crash.
-const KWIN_WITHIN: Duration = Duration::from_secs(10);
+/// How long the desktop may take to be back after a crash.
+const BACK_WITHIN: Duration = Duration::from_secs(10);
 /// The most characters a mode has: `7680x4320@480`, and some spaces.
 const LONGEST_MODE: usize = 20;
 
@@ -106,7 +106,7 @@ pub fn run() -> i32 {
         info!("ParsecDisplay exits");
         return 0;
     };
-    // KWin took the window's connection with it. It comes back by itself after
+    // It took the window's connection with it. KWin comes back by itself after
     // a crash, and so does the app.
     warn!("The desktop is gone ({error})");
     let open = app.view.is_some();
@@ -114,12 +114,12 @@ pub fn run() -> i32 {
     again(open)
 }
 
-/// Start this program anew once there is a KWin again, its window too where
+/// Start this program anew once there is a desktop again, its window too where
 /// one was open; not when the person signed out.
 fn again(open: bool) -> i32 {
     use std::os::unix::process::CommandExt;
-    let deadline = Instant::now() + KWIN_WITHIN;
-    while vdd_kwin::KWin::connect().is_err() {
+    let deadline = Instant::now() + BACK_WITHIN;
+    while Watch::open().is_err() {
         if Instant::now() > deadline {
             info!("The session is over");
             return 0;
@@ -138,8 +138,8 @@ struct App {
     proxy: EventLoopProxy<UserEvent>,
     desk: Desk,
     open_at_start: bool,
-    /// KWin's version, which stays while it runs.
-    version: Option<String>,
+    /// Which desktop this is, once that's known.
+    about: Option<About>,
     model: Model,
     /// What the tray's menu last showed.
     standing: Option<Standing>,
@@ -171,7 +171,7 @@ impl App {
             proxy,
             desk,
             open_at_start,
-            version: None,
+            about: None,
             model: Model::default(),
             standing: None,
             busy: false,
@@ -219,13 +219,13 @@ impl App {
         }
     }
 
-    /// Look at KWin's displays and the settings again; the window and the
+    /// Look at the desktop's displays and the settings again; the window and the
     /// tray's menu follow.
     fn refresh(&mut self) {
-        let displays = Kwin.displays();
+        let displays = Desktop.displays();
         let adds = displays.is_ok();
-        if self.version.is_none() || !adds {
-            self.version = Kwin.status().version;
+        if self.about.is_none() || !adds {
+            self.about = Desktop.about().ok();
         }
         let hint = match &displays {
             Ok(_) => "t_hint_add_display_first".into(),
@@ -233,9 +233,9 @@ impl App {
         };
         let model = Model {
             displays: displays.unwrap_or_default(),
-            label: match &self.version {
-                Some(version) => format!("KWin {version}"),
-                None => "KWin".into(),
+            label: match &self.about {
+                Some(about) => about.to_string(),
+                None => "Linux".into(),
             },
             adder: Adder {
                 words: "t_add_display",
@@ -274,7 +274,7 @@ impl App {
         }
     }
 
-    /// Do something of KWin's or `vdd`'s on a thread of its own, as it may
+    /// Do something of the desktop's or `vdd`'s on a thread of its own, as it may
     /// take a moment.
     fn work(&self, what: What, job: impl FnOnce() -> Result<(), String> + Send + 'static) {
         let proxy = self.proxy.clone();
@@ -323,7 +323,7 @@ impl App {
         self.busy = true;
         self.refresh();
         self.work(What::Added, || {
-            let number = Kwin.add(None).map_err(|error| match error {
+            let number = Desktop.add(None).map_err(|error| match error {
                 Error::Full(limit) => t1("t_msg_exceeded_display_limit", limit),
                 error => words(error),
             })?;
@@ -344,7 +344,7 @@ impl App {
         self.busy = true;
         self.refresh();
         self.work(What::Removed, move || {
-            Kwin.remove(last.index).map_err(words)
+            Desktop.remove(last.index).map_err(words)
         });
     }
 
@@ -366,9 +366,10 @@ impl App {
             }
             Action::Tile(at) => self.open_menu(at),
             Action::DriverInfo => {
-                let status = Kwin.status();
-                let version = status.version.as_deref().unwrap_or("?");
-                let status = format!("KWin {version}\n\n{}: {}", t("t_status"), status.state);
+                let status = match Desktop.about() {
+                    Ok(about) => format!("{about}\n\n{}: {}", t("t_status"), DeviceState::Ok),
+                    Err(error) => error.to_string(),
+                };
                 self.say(status);
             }
             Action::Repository => open(Path::new(REPOSITORY)),
@@ -387,7 +388,7 @@ impl App {
         let Some(display) = self.model.displays.get(at).cloned() else {
             return;
         };
-        let offer = match Kwin.offer(&display) {
+        let offer = match Desktop.offer(&display) {
             Ok(offer) => offer,
             Err(error) => return self.say(error.to_string()),
         };
@@ -405,10 +406,10 @@ impl App {
             Pick::Size(width, height) => self.set_mode(display, mode(Some((width, height)), None)),
             Pick::Rate(hz) => self.set_mode(display, mode(None, Some(hz))),
             Pick::Turn(to) => self.work(What::Changed, move || {
-                Kwin.turn(&display, to).map_err(words)
+                Desktop.turn(&display, to).map_err(words)
             }),
             Pick::Primary => self.work(What::Changed, move || {
-                Kwin.make_primary(&display).map_err(words)
+                Desktop.make_primary(&display).map_err(words)
             }),
             Pick::Screenshot => self.work(What::Pictured, move || {
                 let path = shot::take(&display)?;
@@ -416,7 +417,7 @@ impl App {
                 Ok(())
             }),
             Pick::Remove => self.work(What::Removed, move || {
-                Kwin.remove(display.index).map_err(words)
+                Desktop.remove(display.index).map_err(words)
             }),
             Pick::Rename => {
                 let name = display.monitor_name.clone().unwrap_or_default();
@@ -424,7 +425,10 @@ impl App {
                 self.asking = Some((display, Asked::Name, ask));
             }
             Pick::Custom => {
-                let only_rate = Kwin.offer(&display).ok().and_then(|offer| offer.only_rate);
+                let only_rate = Desktop
+                    .offer(&display)
+                    .ok()
+                    .and_then(|offer| offer.only_rate);
                 let mode = display.mode.unwrap_or(modes::FIRST);
                 let size = format!("{}x{}", mode.width, mode.height);
                 let text = match only_rate {
@@ -440,7 +444,7 @@ impl App {
 
     fn set_mode(&self, display: VirtualDisplay, change: ModeChange) {
         self.work(What::Changed, move || {
-            Kwin.set_mode(&display, change).map_err(words)
+            Desktop.set_mode(&display, change).map_err(words)
         });
     }
 
@@ -458,13 +462,13 @@ impl App {
                 let Ok(name) = typed_name(&ask.text) else {
                     return;
                 };
-                Box::new(move || Kwin.rename(&display, name.as_deref()))
+                Box::new(move || Desktop.rename(&display, name.as_deref()))
             }
             Asked::Mode { only_rate } => {
                 let Some(change) = typed_mode(&ask.text, &display, *only_rate) else {
                     return;
                 };
-                Box::new(move || Kwin.set_mode(&display, change))
+                Box::new(move || Desktop.set_mode(&display, change))
             }
         };
         ask.busy = true;

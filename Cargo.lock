@@ -1503,7 +1503,6 @@ dependencies = [
  "tray-icon",
  "vdd-core",
  "vdd-desktop",
- "vdd-kwin",
  "vdd-session",
  "wayland-backend",
  "wayland-client",

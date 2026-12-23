@@ -1,17 +1,35 @@
-//! What keeps displays asks of a desktop's compositor, whichever it is.
+//! What there is to ask of a desktop's compositor, whichever it is.
 
 use std::fmt::Debug;
 use std::os::fd::AsFd;
 
-use vdd_core::Mode;
+use vdd_core::{Mode, Orientation, VirtualDisplay};
 use vdd_kwin::KWin;
-use vdd_session::Fault;
+use vdd_session::{Fault, Picture};
 
 use crate::kde::Kde;
 use crate::keeper::Pace;
+use crate::{About, Offer};
 
-/// A compositor with its virtual displays, which go by their numbers here.
-pub(crate) trait Compositor: AsFd + Debug {
+/// A compositor with its virtual displays. What keeps them has them by their
+/// numbers, what shows them by their outputs' names; those need no `vdd` in
+/// the background, as any program may change an output.
+pub(crate) trait Compositor: AsFd + Debug + Send {
+    fn about(&self) -> About;
+
+    /// The virtual displays there are, by number.
+    fn displays(&mut self) -> Result<Vec<VirtualDisplay>, Fault>;
+
+    /// The modes to pick from for a display: none where it's gone.
+    fn offer(&self, output: &str) -> Option<Offer>;
+
+    fn turn(&mut self, output: &str, to: Orientation) -> Result<(), Fault>;
+
+    fn make_primary(&mut self, output: &str) -> Result<(), Fault>;
+
+    /// A picture of what a display shows, without the pointer.
+    fn capture(&mut self, output: &str) -> Result<Picture, Fault>;
+
     /// Whether it lets us add displays. It may say so only to a program that
     /// connects.
     fn may_add(&self) -> bool;

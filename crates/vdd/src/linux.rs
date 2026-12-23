@@ -15,8 +15,8 @@ macro_rules! say {
 
 mod service;
 
-use vdd_core::{Driver, Error, ModeChange, VirtualDisplay};
-use vdd_desktop::Kwin;
+use vdd_core::{DeviceState, Error, ModeChange, VirtualDisplay};
+use vdd_desktop::Desktop;
 
 const HELP: &str = "\
 vdd command [args...]
@@ -107,9 +107,9 @@ fn find(displays: &[VirtualDisplay], index: u32) -> Result<&VirtualDisplay, Stri
 }
 
 fn add(args: &[String]) -> Result<(), String> {
-    let index = Kwin.add(words(args, 1).as_deref()).map_err(text)?;
+    let index = Desktop.add(words(args, 1).as_deref()).map_err(text)?;
     say!("Added a virtual display with index {index}.");
-    let displays = Kwin.displays().map_err(text)?;
+    let displays = Desktop.displays().map_err(text)?;
     if displays.iter().any(|one| one.index == index && !one.active) {
         say!(
             "KWin could not turn it on, as when another session is on the screen. Turn it on in \
@@ -120,12 +120,12 @@ fn add(args: &[String]) -> Result<(), String> {
 }
 
 fn remove(args: &[String]) -> Result<(), String> {
-    let displays = Kwin.displays().map_err(text)?;
+    let displays = Desktop.displays().map_err(text)?;
     let index = match args.get(1).map(String::as_str) {
         Some("all" | "*") => {
             // Newest first, so that what is left keeps its place meanwhile.
             for display in displays.iter().rev() {
-                Kwin.remove(display.index).map_err(text)?;
+                Desktop.remove(display.index).map_err(text)?;
             }
             say!("Removed all added displays.");
             return Ok(());
@@ -137,13 +137,13 @@ fn remove(args: &[String]) -> Result<(), String> {
         },
     };
     find(&displays, index)?;
-    Kwin.remove(index).map_err(text)?;
+    Desktop.remove(index).map_err(text)?;
     say!("Removed display at index {index}.");
     Ok(())
 }
 
 fn list() -> Result<(), String> {
-    let displays = Kwin.displays().map_err(text)?;
+    let displays = Desktop.displays().map_err(text)?;
     for display in &displays {
         say!("Index: {}", display.index);
         say!(
@@ -174,8 +174,9 @@ fn list() -> Result<(), String> {
 fn name(args: &[String]) -> Result<(), String> {
     let index = index(args.get(1).ok_or("Missing display index.")?)?;
     let name = words(args, 2);
-    let displays = Kwin.displays().map_err(text)?;
-    Kwin.rename(find(&displays, index)?, name.as_deref())
+    let displays = Desktop.displays().map_err(text)?;
+    Desktop
+        .rename(find(&displays, index)?, name.as_deref())
         .map_err(text)?;
     match name {
         Some(name) => say!("The display at index {index} shows '{name}'."),
@@ -188,23 +189,24 @@ fn set(args: &[String]) -> Result<(), String> {
     let index = index(args.get(1).ok_or("Missing display index.")?)?;
     let mode = words(args, 2).ok_or("Missing resolution and/or refresh rate.")?;
     let change = ModeChange::parse(&mode).ok_or("Nothing to do, recheck your syntax.")?;
-    let displays = Kwin.displays().map_err(text)?;
-    Kwin.set_mode(find(&displays, index)?, change)
+    let displays = Desktop.displays().map_err(text)?;
+    Desktop
+        .set_mode(find(&displays, index)?, change)
         .map_err(text)?;
     say!("Display index {index} is set to '{mode}'.");
     Ok(())
 }
 
 fn version() -> Result<(), String> {
-    let status = Kwin.status();
-    say!("{}", Kwin.adapter_name());
-    say!("- Status: {}", status.state);
+    // Says why, where it doesn't work.
+    let about = Desktop.about().map_err(text)?;
+    say!("{}", about.driver.name());
+    say!("- Status: {}", DeviceState::Ok);
     say!(
         "- Version: {}",
-        status.version.as_deref().unwrap_or("unknown")
+        about.version.as_deref().unwrap_or("unknown")
     );
-    // Says why, where it doesn't work.
-    Kwin.displays().map(drop).map_err(text)
+    Ok(())
 }
 
 #[cfg(test)]

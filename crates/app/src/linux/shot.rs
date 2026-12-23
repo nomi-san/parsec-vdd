@@ -9,10 +9,13 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use vdd_core::VirtualDisplay;
+use vdd_desktop::Desktop;
 use vdd_session::Picture;
 
 pub fn take(display: &VirtualDisplay) -> Result<PathBuf, String> {
-    let picture = vdd_kwin::capture(&display.device_name).map_err(|error| error.to_string())?;
+    let picture = Desktop
+        .capture(display)
+        .map_err(|error| error.to_string())?;
     let path = std::env::temp_dir().join(format!("display{}_{}.png", display.number, now()));
     save(&path, &picture).map_err(|error| error.to_string())?;
     super::open(&path);

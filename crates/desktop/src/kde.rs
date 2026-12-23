@@ -6,12 +6,17 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::time::{Duration, Instant};
 
 use log::warn;
-use vdd_core::Mode;
+use vdd_core::{DriverKind, Mode, Orientation, VirtualDisplay};
 use vdd_kwin::{KWin, ONLY_RATE, Output, output_name};
-use vdd_session::Fault;
+use vdd_session::bus::{Bus, In, Out, Peer};
+use vdd_session::{Fault, Picture, folders};
 
 use crate::compositor::Compositor;
-use crate::{MOST, modes};
+use crate::record::{self, Entry};
+use crate::{About, MOST, Offer, modes, shown_name};
+
+/// How long KWin may take to say its version.
+const WITHIN: Duration = Duration::from_secs(5);
 
 /// The name a display has for KWin, after its `Virtual-`: what KWin keeps its
 /// mode and its place by, so it's never to change.
@@ -20,7 +25,7 @@ fn own_name(number: u32) -> String {
 }
 
 /// The number of the display of ours that KWin calls `output`.
-pub(crate) fn number_of(output: &str) -> Option<u32> {
+fn number_of(output: &str) -> Option<u32> {
     let number = output
         .strip_prefix("Virtual-ParsecDisplay-")?
         .parse()
@@ -71,6 +76,52 @@ impl Kde {
 }
 
 impl Compositor for Kde {
+    fn about(&self) -> About {
+        About {
+            driver: DriverKind::Kwin,
+            version: version(),
+        }
+    }
+
+    fn displays(&mut self) -> Result<Vec<VirtualDisplay>, Fault> {
+        let recorded = folders::state().map(|folder| record::read(&folder));
+        let recorded = recorded.unwrap_or_default();
+        let outputs = self.kwin.outputs().filter_map(|output| {
+            let number = number_of(&output.name)?;
+            let primary = self.kwin.primary() == Some(&output.name);
+            let name = name_of(number, &output.shown, &recorded);
+            Some(display(number, output, primary, name))
+        });
+        let mut displays: Vec<_> = outputs.collect();
+        displays.sort_by_key(|display| display.index);
+        Ok(displays)
+    }
+
+    fn offer(&self, output: &str) -> Option<Offer> {
+        let output = self.kwin.output(output)?;
+        let takes_modes = output.takes_modes();
+        let modes = if takes_modes {
+            output.modes().collect()
+        } else {
+            let mut modes = modes::offered(output.mode());
+            modes.retain(|mode| mode.hz == ONLY_RATE);
+            modes
+        };
+        Some(Offer::new(modes, (!takes_modes).then_some(ONLY_RATE)))
+    }
+
+    fn turn(&mut self, output: &str, to: Orientation) -> Result<(), Fault> {
+        self.kwin.turn(output, to)
+    }
+
+    fn make_primary(&mut self, output: &str) -> Result<(), Fault> {
+        self.kwin.make_primary(output)
+    }
+
+    fn capture(&mut self, output: &str) -> Result<Picture, Fault> {
+        vdd_kwin::capture(output).map_err(|fault| Fault::Refused(fault.to_string()))
+    }
+
     fn may_add(&self) -> bool {
         self.kwin.may_add()
     }
@@ -170,9 +221,67 @@ impl AsFd for Kde {
     }
 }
 
+/// The name display `number` shows: KWin's word, or what is recorded where it
+/// has none, as without a screen and from Plasma 6.9.
+fn name_of(number: u32, shown: &str, recorded: &[Entry]) -> String {
+    if !shown.is_empty() {
+        return shown.to_string();
+    }
+    let entry = recorded.iter().find(|entry| entry.number == number);
+    let given = entry.and_then(|entry| entry.name.clone());
+    given.unwrap_or_else(|| shown_name(number))
+}
+
+fn display(number: u32, output: &Output, primary: bool, name: String) -> VirtualDisplay {
+    VirtualDisplay {
+        driver: DriverKind::Kwin,
+        index: number,
+        device_name: output.name.clone(),
+        number,
+        monitor_id: output.name.clone(),
+        active: output.enabled,
+        primary,
+        mode: output.mode(),
+        orientation: output.orientation,
+        hdr: None,
+        restore: None,
+        monitor_name: Some(name),
+    }
+}
+
+/// KWin's version, as it says on the bus.
+fn version() -> Option<String> {
+    const KWIN: Peer<'static> = Peer {
+        name: "org.kde.KWin",
+        path: "/KWin",
+        interface: "org.kde.KWin",
+    };
+    let mut bus = Bus::open().ok()?;
+    let about = bus
+        .call(KWIN, "supportInformation", &Out::default(), WITHIN)
+        .ok()?;
+    let about = In::new(&about).string()?;
+    let line = |line: &str| line.strip_prefix("KWin version: ").map(str::to_string);
+    about.lines().find_map(line)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_a_display_kwin_has_no_name_for() {
+        let named = |number, name: Option<&str>| Entry {
+            number,
+            mode: modes::FIRST,
+            name: name.map(str::to_string),
+        };
+        let recorded = [named(1, Some("Living room")), named(2, None)];
+        assert_eq!(name_of(1, "Desk", &recorded), "Desk");
+        assert_eq!(name_of(1, "", &recorded), "Living room");
+        assert_eq!(name_of(2, "", &recorded), "ParsecDisplay 2");
+        assert_eq!(name_of(3, "", &recorded), "ParsecDisplay 3");
+    }
 
     #[test]
     fn tells_its_displays_from_others() {

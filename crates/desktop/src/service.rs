@@ -355,9 +355,9 @@ pub(crate) fn error(name: &str, text: String, number: u32) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Kwin;
+    use crate::Desktop;
     use crate::kde::Kde;
-    use vdd_core::{Driver, ModeChange};
+    use vdd_core::ModeChange;
     use vdd_kwin::fake::{Fake, Plasma, mode};
 
     /// The usual pauses, a tenth as long.
@@ -396,7 +396,7 @@ mod tests {
         let fake = Fake::new(Plasma::V6_3);
         fake.state().permitted = false;
         fake.listen(&folders::runtime().unwrap().join("wayland-0"));
-        let missing = Kwin.remove(1);
+        let missing = Desktop.remove(1);
         assert_eq!(missing, Err(Error::NotFound(1)), "nobody runs yet");
 
         // KWin lets it in once the file is there that grants it.
@@ -410,26 +410,26 @@ mod tests {
         fake.state().permitted = true;
 
         // One adds, changes and removes displays by asking it.
-        assert_eq!(Kwin.add(None), Ok(1));
-        assert_eq!(Kwin.add(Some("Living room")), Ok(2));
-        let displays = Kwin.displays().unwrap();
+        assert_eq!(Desktop.add(None), Ok(1));
+        assert_eq!(Desktop.add(Some("Living room")), Ok(2));
+        let displays = Desktop.displays().unwrap();
         let names: Vec<_> = displays.iter().map(|d| d.monitor_name.as_deref()).collect();
         assert_eq!(names, [Some("ParsecDisplay 1"), Some("Living room")]);
         assert_eq!(displays[1].device_name, "Virtual-ParsecDisplay-2");
         assert!(!displays[1].primary);
         let size = ModeChange::parse("1280x800").unwrap();
-        Kwin.set_mode(&displays[1], size).unwrap();
-        Kwin.rename(&displays[1], Some("Desk")).unwrap();
-        let display = Kwin.displays().unwrap().remove(1);
+        Desktop.set_mode(&displays[1], size).unwrap();
+        Desktop.rename(&displays[1], Some("Desk")).unwrap();
+        let display = Desktop.displays().unwrap().remove(1);
         assert_eq!(display.monitor_name.as_deref(), Some("Desk"));
         assert_eq!(display.mode, Some(mode(1280, 800, 60)));
 
         // What it can't, it says as the errors those have here.
-        let fast = Kwin.set_mode(&display, ModeChange::parse("@144").unwrap());
+        let fast = Desktop.set_mode(&display, ModeChange::parse("@144").unwrap());
         assert!(matches!(&fast, Err(Error::Failed(why)) if why.contains("60 Hz")));
-        let tiny = Kwin.set_mode(&display, ModeChange::parse("10x10").unwrap());
+        let tiny = Desktop.set_mode(&display, ModeChange::parse("10x10").unwrap());
         assert_eq!(tiny, Err(Error::ModeRefused));
-        assert_eq!(Kwin.remove(7), Err(Error::NotFound(7)));
+        assert_eq!(Desktop.remove(7), Err(Error::NotFound(7)));
         let mut bus = Bus::open().unwrap();
         let odd = bus.call(SERVICE, "Dance", &Out::default(), WITHIN);
         assert!(
@@ -452,11 +452,11 @@ mod tests {
         // KWin crashes and restarts: they come back.
         fake.hang_up();
         soon("the displays again", 5, || {
-            Kwin.displays().is_ok_and(|displays| displays.len() == 2)
+            Desktop.displays().is_ok_and(|displays| displays.len() == 2)
         });
 
-        Kwin.remove(1).unwrap();
-        Kwin.remove(2).unwrap();
+        Desktop.remove(1).unwrap();
+        Desktop.remove(2).unwrap();
         assert!(record::read(&folder).is_empty(), "it was left out");
 
         // The fallback display, once the settings have it on and the monitor
@@ -464,12 +464,12 @@ mod tests {
         settings::set("fallback", "on").unwrap();
         fake.unplug("DP-1");
         soon("the fallback display", 3, || {
-            Kwin.displays().is_ok_and(|displays| displays.len() == 1)
+            Desktop.displays().is_ok_and(|displays| displays.len() == 1)
         });
         assert!(record::read(&folder).is_empty(), "it isn't to be restored");
         fake.plug("DP-1");
         soon("no fallback display", 4, || {
-            Kwin.displays().is_ok_and(|displays| displays.is_empty())
+            Desktop.displays().is_ok_and(|displays| displays.is_empty())
         });
 
         // With nothing to keep it ends by itself.
@@ -501,10 +501,10 @@ mod tests {
 
         fake.state().permitted = true;
         soon("the display", 3, || {
-            Kwin.displays().is_ok_and(|displays| displays.len() == 1)
+            Desktop.displays().is_ok_and(|displays| displays.len() == 1)
         });
         assert_eq!(record::read(&folder), entries);
-        Kwin.remove(2).unwrap();
+        Desktop.remove(2).unwrap();
         assert!(record::read(&folder).is_empty());
         soon("its end", 5, || service.is_finished());
         assert_eq!(service.join().unwrap(), Ok(()));

@@ -14,7 +14,7 @@ pub mod modes;
 mod record;
 pub mod service;
 
-pub use client::{Kwin, Offer};
+pub use client::{About, Desktop, Offer, Watch};
 
 /// How many displays a person may have, numbered from 1.
 pub const MOST: u32 = 16;
