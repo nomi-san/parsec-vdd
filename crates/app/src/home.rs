@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{
-    Color32, CursorIcon, FontFamily, FontId, Galley, Pos2, Rect, Response, Sense, Stroke,
+    Align, Color32, CursorIcon, FontFamily, FontId, Galley, Pos2, Rect, Response, Sense, Stroke,
     StrokeKind, TextureId, Ui, Vec2, pos2, vec2,
 };
 #[cfg(windows)]
@@ -39,6 +39,9 @@ const LINKS_LEFT: f32 = 25.0;
 const LINKS_BOTTOM: f32 = 430.0;
 /// WPF's label padding, around each link's text.
 const PADDING: f32 = 5.0;
+
+/// The TV's screen in the background picture: the empty page's hint is on it.
+const TV: Rect = Rect::from_min_max(pos2(300.0, 147.0), pos2(500.0, 253.0));
 
 /// A whole texture.
 pub const WHOLE: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
@@ -159,10 +162,17 @@ pub fn show(
         .image(textures.background.id(), whole, WHOLE, Color32::WHITE);
 
     if model.displays.is_empty() {
-        let hint = text(ui, t(&model.adder.hint), 16.0, HINT);
-        // v1's label: 183 from the top, plus its padding.
-        let at = pos2((SIZE.x - hint.size().x) / 2.0, 183.0 + PADDING);
-        ui.painter().galley(at, hint, HINT);
+        let words = t(&model.adder.hint);
+        let hint = text(ui, words.as_str(), 16.0, HINT);
+        if hint.size().x <= TV.width() {
+            // v1's label: 183 from the top, plus its padding.
+            let at = pos2((SIZE.x - hint.size().x) / 2.0, 183.0 + PADDING);
+            ui.painter().galley(at, hint, HINT);
+        } else {
+            let hint = on_the_tv(ui, &words);
+            let at = pos2(TV.center().x, TV.center().y - hint.size().y / 2.0);
+            ui.painter().galley(at, hint, HINT);
+        }
     }
     if covered {
         links(ui, textures, model, false, actions);
@@ -541,6 +551,21 @@ pub fn text(ui: &Ui, words: impl Into<String>, size: f32, color: Color32) -> Arc
 
 fn galley(ui: &Ui, words: String, font: FontId, color: Color32) -> Arc<Galley> {
     ui.painter().layout_no_wrap(words, font, color)
+}
+
+/// A hint of more than a line, wrapped on the TV's screen and as large as it
+/// fits there.
+fn on_the_tv(ui: &Ui, words: &str) -> Arc<Galley> {
+    let room = TV.shrink2(vec2(8.0, 4.0));
+    let wrapped = |size: f32| {
+        let font = FontId::proportional(size);
+        let mut job = LayoutJob::simple(words.into(), font, HINT, room.width());
+        job.halign = Align::Center;
+        ui.painter().layout_job(job)
+    };
+    let mut sizes = [16.0, 14.0, 12.0].into_iter().map(wrapped);
+    let fits = sizes.find(|hint| hint.size().y <= room.height());
+    fits.unwrap_or_else(|| wrapped(10.0))
 }
 
 /// Text on one line, cut short with an ellipsis where it runs past `width`.
