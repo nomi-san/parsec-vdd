@@ -91,3 +91,4 @@ t_msg_no_screenshot = Could not take the screenshot: {0}
 t_hint_no_desktop = This desktop has no virtual displays. KDE Plasma 6.3 and GNOME 50 or newer have.
 t_status = Status
 t_ok = OK
+t_open_page = Open page

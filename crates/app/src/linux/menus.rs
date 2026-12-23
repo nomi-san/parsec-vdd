@@ -115,6 +115,7 @@ pub enum TrayPick {
     KeepScreenOn,
     /// By its code.
     Language(&'static str),
+    Update,
     Exit,
 }
 
@@ -129,6 +130,8 @@ pub struct Standing {
     pub restore: bool,
     pub fallback: bool,
     pub keep_screen_on: bool,
+    /// GitHub is being asked for a newer version.
+    pub checking: bool,
 }
 
 pub fn tray(standing: Standing) -> Vec<Entry<TrayPick>> {
@@ -153,6 +156,7 @@ pub fn tray(standing: Standing) -> Vec<Entry<TrayPick>> {
         Entry::Line,
         Entry::below(t("t_options"), options),
         Entry::below(t("t_language"), languages),
+        Entry::pick(t("t_check_for_update"), TrayPick::Update).enabled(!standing.checking),
         Entry::Line,
         Entry::pick(t("t_exit"), TrayPick::Exit),
     ]

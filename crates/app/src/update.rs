@@ -2,18 +2,30 @@
 
 use std::cmp::Ordering;
 
+#[cfg(target_os = "linux")]
+mod program;
 #[cfg(windows)]
 mod winhttp;
 
+#[cfg(target_os = "linux")]
+use program::get;
+#[cfg(target_os = "linux")]
+pub use program::is_here as can_check;
+#[cfg(windows)]
+use winhttp::get;
+
 /// Where a person gets the latest release.
 pub const RELEASES: &str = "https://github.com/nomi-san/parsec-vdd/releases/latest";
+/// And where they look by themselves, where this app can't.
+#[cfg(target_os = "linux")]
+pub const ALL_RELEASES: &str = "https://github.com/nomi-san/parsec-vdd/releases";
 
 const HOST: &str = "api.github.com";
 const LATEST: &str = "/repos/nomi-san/parsec-vdd/releases/latest";
 
 /// The latest release's version when it's newer than this app's.
 pub fn check() -> Result<Option<String>, String> {
-    let body = winhttp::get(HOST, LATEST)?;
+    let body = get(HOST, LATEST)?;
     let tag = tag_name(&body).ok_or("GitHub answered no release")?;
     let version = tag.trim_start_matches(['v', 'V']).to_string();
     Ok(newer(&version, env!("CARGO_PKG_VERSION")).then_some(version))

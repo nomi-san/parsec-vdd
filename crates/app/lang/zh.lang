@@ -91,3 +91,4 @@ t_msg_no_screenshot = 无法截图：{0}
 t_hint_no_desktop = 此桌面环境没有虚拟显示器。KDE Plasma 6.3 和 GNOME 50 或更高版本才有。
 t_status = 状态
 t_ok = 确定
+t_open_page = 打开页面

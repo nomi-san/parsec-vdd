@@ -35,6 +35,7 @@ use winit::window::WindowId;
 use crate::ask::{Ask, AskAction, Words};
 use crate::home::{self, Action, Adder, Model};
 use crate::i18n::{self, t, t1};
+use crate::update;
 use desk::{Desk, News, Order};
 use menus::{Pick, Standing, TrayPick};
 use popup::{Outcome, Popup};
@@ -54,6 +55,8 @@ enum UserEvent {
     News(News),
     /// Something a person asked for ended.
     Done(What, Result<(), String>),
+    /// GitHub was asked for a newer version.
+    Checked(Result<Option<String>, String>),
 }
 
 /// What was asked for, by what comes after it.
@@ -172,7 +175,16 @@ struct App {
     /// A box that asks for a name or a mode, likewise.
     asking: Option<(VirtualDisplay, Asked, Ask)>,
     /// A message, until it's read.
-    notice: Option<String>,
+    notice: Option<Notice>,
+    /// GitHub is being asked for a newer version.
+    checking: bool,
+}
+
+/// A message over the page.
+struct Notice {
+    words: String,
+    /// It tells of a newer version, and offers to open its page.
+    newer: bool,
 }
 
 /// What the box asks for.
@@ -200,6 +212,7 @@ impl App {
             popup: None,
             asking: None,
             notice: None,
+            checking: false,
         }
     }
 
@@ -233,11 +246,51 @@ impl App {
     /// Tell the person: in the window, or by the desktop where there is none.
     fn say(&mut self, words: String) {
         if self.view.is_some() {
-            self.notice = Some(words);
+            let newer = false;
+            self.notice = Some(Notice { words, newer });
             self.redraw();
         } else {
             self.desk.ask(Order::Say(words));
         }
+    }
+
+    /// See whether GitHub has a newer version, or let the person see.
+    fn check_update(&mut self) {
+        if !update::can_check() {
+            open(Path::new(update::ALL_RELEASES));
+            return;
+        }
+        if self.checking {
+            return;
+        }
+        self.checking = true;
+        let proxy = self.proxy.clone();
+        thread::spawn(move || {
+            let _ = proxy.send_event(UserEvent::Checked(update::check()));
+        });
+    }
+
+    fn update_checked(&mut self, found: Result<Option<String>, String>) {
+        self.checking = false;
+        match found {
+            Ok(Some(version)) => {
+                let words = t1("t_msg_update_available", version);
+                if self.view.is_some() {
+                    let newer = true;
+                    self.notice = Some(Notice { words, newer });
+                    self.redraw();
+                } else {
+                    self.desk.ask(Order::Offer(words, t("t_open_page")));
+                }
+            }
+            Ok(None) => self.say(t("t_msg_up_to_date")),
+            Err(error) => {
+                warn!("Checking for an update failed ({error})");
+                self.say(format!("Could not check for an update: {error}."));
+            }
+        }
+        // The tray's entry is there again.
+        self.refresh();
     }
 
     fn redraw(&self) {
@@ -280,6 +333,7 @@ impl App {
             restore: settings.restore,
             fallback: settings.fallback,
             keep_screen_on: prefs::keep_screen_on(),
+            checking: self.checking,
         };
         if self.standing != Some(standing) {
             self.standing = Some(standing);
@@ -532,6 +586,7 @@ impl App {
                 // Every word in the tray's menu is another now.
                 self.standing = None;
             }
+            TrayPick::Update => self.check_update(),
             TrayPick::Exit => event_loop.exit(),
         }
         self.refresh();
@@ -552,7 +607,7 @@ impl App {
         let mut actions = Vec::new();
         let mut asked = Vec::new();
         let mut picked = Outcome::Open;
-        let mut read = false;
+        let mut read = notice::Outcome::Unread;
         let (model, popup) = (&self.model, &mut self.popup);
         let (asking, notice) = (&mut self.asking, &self.notice);
         view.draw(|ui, textures| {
@@ -566,14 +621,18 @@ impl App {
                 picked = popup.show(ui);
             }
             if let Some(notice) = notice {
-                read |= notice::show(ui, notice);
+                let offer = notice.newer.then(|| t("t_open_page"));
+                read = notice::show(ui, &notice.words, offer);
             }
             home::close(ui, &mut actions);
         });
         self.view = Some(view);
-        if read {
+        if read != notice::Outcome::Unread {
             self.notice = None;
             self.redraw();
+        }
+        if read == notice::Outcome::Taken {
+            open(Path::new(update::RELEASES));
         }
         match picked {
             Outcome::Open => {}
@@ -688,8 +747,10 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::News(News::Tray(pick)) => self.on_tray(event_loop, pick),
             UserEvent::News(News::InTray(there)) => self.in_tray = there,
             UserEvent::News(News::Changed) => self.refresh(),
+            UserEvent::News(News::Taken) => open(Path::new(update::RELEASES)),
             UserEvent::News(News::Gone) => event_loop.exit(),
             UserEvent::Done(what, ended) => self.done(what, ended),
+            UserEvent::Checked(found) => self.update_checked(found),
         }
     }
 

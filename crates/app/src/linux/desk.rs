@@ -30,6 +30,8 @@ const NOTIFICATIONS: Peer<'static> = Peer {
     path: "/org/freedesktop/Notifications",
     interface: "org.freedesktop.Notifications",
 };
+/// Its signal that the person clicked on a note or its button.
+const TAKEN: &str = "ActionInvoked";
 const SCREEN: Peer<'static> = Peer {
     name: "org.freedesktop.ScreenSaver",
     path: "/org/freedesktop/ScreenSaver",
@@ -52,6 +54,8 @@ pub enum News {
     InTray(bool),
     /// Displays came, went or changed, or the desktop itself did.
     Changed,
+    /// The person took what an [`Order::Offer`] offered.
+    Taken,
     /// The session is over.
     Gone,
 }
@@ -63,6 +67,8 @@ pub enum Order {
     Menu(Vec<Entry<TrayPick>>),
     /// Tell the person, while there's no window to.
     Say(String),
+    /// The same with something to do about it, and what its button says.
+    Offer(String, String),
     KeepScreenOn(bool),
 }
 
@@ -110,6 +116,7 @@ impl Desk {
             bell: heard,
             displays: None,
             inhibition: None,
+            offered: None,
             tell,
         };
         thread::Builder::new().name("desk".into()).spawn(move || {
@@ -136,6 +143,8 @@ struct Worker<T> {
     displays: Option<Watch>,
     /// What lets the screen go again.
     inhibition: Option<u32>,
+    /// The note that offers something.
+    offered: Option<u32>,
     tell: T,
 }
 
@@ -220,6 +229,14 @@ impl<T: Fn(News)> Worker<T> {
             Heard::Other => {}
         }
         if !message.is_call() {
+            // Its button, or the note itself: it has one thing to offer.
+            if message.is(NOTIFICATIONS.interface, TAKEN) {
+                let note = In::new(&message.body).u32();
+                if note.is_some() && note == self.offered {
+                    self.offered = None;
+                    (self.tell)(News::Taken);
+                }
+            }
             return Ok(());
         }
         if !message.is(SELF.interface, "Activate") {
@@ -235,18 +252,36 @@ impl<T: Fn(News)> Worker<T> {
         self.bus.answer(message, &Out::default())
     }
 
+    /// Have the desktop show the person something, with a button if one is
+    /// given: the note's number, unless there is nothing that shows any.
+    fn note(&mut self, words: &str, button: Option<&str>) -> Result<Option<u32>, Fault> {
+        let mut note = Out::default();
+        note.string("ParsecDisplay").u32(0).string("video-display");
+        note.string("ParsecDisplay").string(words);
+        note.array("s", |actions| {
+            // A click on the note itself does the same.
+            for action in button.iter().flat_map(|_| ["default", "take"]) {
+                actions.string(action).string(button.unwrap_or_default());
+            }
+        });
+        note.array("{sv}", |_| {}).i32(-1);
+        match self.bus.call(NOTIFICATIONS, "Notify", &note, WITHIN) {
+            Ok(answer) => Ok(In::new(&answer).u32()),
+            refused => told(refused, "tell the person").map(|()| None),
+        }
+    }
+
     fn obey(&mut self, order: Order) -> Result<(), Fault> {
         match order {
             Order::Menu(menu) => self.tray.show(&mut self.bus, menu),
-            Order::Say(words) => {
-                let mut note = Out::default();
-                note.string("ParsecDisplay").u32(0).string("video-display");
-                note.string("ParsecDisplay").string(&words);
-                note.array("s", |_| {}).array("{sv}", |_| {}).i32(-1);
-                told(
-                    self.bus.call(NOTIFICATIONS, "Notify", &note, WITHIN),
-                    "tell the person",
-                )
+            Order::Say(words) => self.note(&words, None).map(drop),
+            Order::Offer(words, button) => {
+                self.bus.listen(&format!(
+                    "type='signal',interface='{}',member='{TAKEN}'",
+                    NOTIFICATIONS.interface
+                ))?;
+                self.offered = self.note(&words, Some(&button))?;
+                Ok(())
             }
             Order::KeepScreenOn(on) => {
                 let was = self.inhibition.take();

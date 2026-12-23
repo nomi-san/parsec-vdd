@@ -49,7 +49,7 @@ mod screenshot;
 mod snapshot;
 #[cfg(windows)]
 mod tray;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod update;
 #[cfg(windows)]
 mod view;
