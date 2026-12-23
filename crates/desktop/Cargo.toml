@@ -13,10 +13,12 @@ log.workspace = true
 parsec-idd-proto.workspace = true
 vdd-core.workspace = true
 vdd-kwin.workspace = true
+vdd-mutter.workspace = true
 vdd-session.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 vdd-kwin = { workspace = true, features = ["fake"] }
+vdd-mutter = { workspace = true, features = ["fake"] }
 
 [lints]
 workspace = true

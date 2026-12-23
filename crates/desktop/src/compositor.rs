@@ -5,9 +5,11 @@ use std::os::fd::AsFd;
 
 use vdd_core::{DriverKind, Mode, Orientation, VirtualDisplay};
 use vdd_kwin::KWin;
-use vdd_session::{Fault, Picture};
+use vdd_mutter::Mutter;
+use vdd_session::{Fault, Picture, folders};
 
 use crate::Offer;
+use crate::gnome::Gnome;
 use crate::kde::Kde;
 use crate::keeper::Pace;
 
@@ -74,12 +76,19 @@ pub(crate) trait Compositor: AsFd + Debug + Send {
 
 /// Connect to the compositor of this session.
 pub(crate) fn connect(pace: Pace) -> Result<Box<dyn Compositor>, Fault> {
-    let kwin = KWin::connect()?.ok_or_else(|| {
+    let kwin = match KWin::connect() {
+        Ok(Some(kwin)) => return Ok(Box::new(Kde::over(kwin, pace.seen))),
+        Ok(None) => None,
+        Err(fault) => Some(fault),
+    };
+    if let Some(mutter) = Mutter::connect()? {
+        return Ok(Box::new(Gnome::over(mutter, folders::state())?));
+    }
+    Err(kwin.unwrap_or_else(|| {
         Fault::Refused(
-            "This desktop is not KDE Plasma 6.3 or newer on Wayland, the only one with virtual \
-             displays for vdd so far."
+            "This desktop has no virtual displays for vdd: KDE Plasma 6.3 or newer has, and \
+             GNOME 50 or newer, both on Wayland."
                 .into(),
         )
-    })?;
-    Ok(Box::new(Kde::over(kwin, pace.seen)))
+    }))
 }

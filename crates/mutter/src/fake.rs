@@ -141,13 +141,15 @@ impl Fake {
         self.keep(next);
     }
 
-    /// Make a monitor the primary one, likewise.
-    pub fn make_primary(&self, connector: &str) {
+    /// Change every monitor, likewise.
+    pub fn arrange(&self, change: impl FnMut(&mut FakeMonitor)) {
         let mut next = self.state().monitors.clone();
-        for one in &mut next {
-            one.primary = one.connector == connector;
-        }
+        next.iter_mut().for_each(change);
         self.keep(next);
+    }
+
+    pub fn make_primary(&self, connector: &str) {
+        self.arrange(|one| one.primary = one.connector == connector);
     }
 
     fn keep(&self, next: Vec<FakeMonitor>) {

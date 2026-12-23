@@ -2239,6 +2239,7 @@ dependencies = [
  "parsec-idd-proto",
  "vdd-core",
  "vdd-kwin",
+ "vdd-mutter",
  "vdd-session",
 ]
 

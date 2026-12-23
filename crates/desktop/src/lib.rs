@@ -8,6 +8,7 @@
 
 mod client;
 mod compositor;
+mod gnome;
 mod kde;
 mod keeper;
 pub mod modes;

@@ -32,6 +32,7 @@ parsec-idd = { path = "crates/parsec-idd" }
 parsec-idd-proto = { path = "crates/idd-proto" }
 vdd-desktop = { path = "crates/desktop" }
 vdd-kwin = { path = "crates/kwin" }
+vdd-mutter = { path = "crates/mutter" }
 vdd-session = { path = "crates/session" }
 log = "0.4"
 egui = "0.38"

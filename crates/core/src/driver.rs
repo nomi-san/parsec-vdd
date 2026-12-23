@@ -16,13 +16,16 @@ pub enum DriverKind {
     /// KDE Plasma's, which its compositor makes.
     #[cfg(not(windows))]
     Kwin,
+    /// GNOME's, likewise.
+    #[cfg(not(windows))]
+    Mutter,
 }
 
 impl DriverKind {
     #[cfg(windows)]
     pub const ALL: [Self; 2] = [Self::Parsec, Self::Idd];
     #[cfg(not(windows))]
-    pub const ALL: [Self; 1] = [Self::Kwin];
+    pub const ALL: [Self; 2] = [Self::Kwin, Self::Mutter];
 
     /// The name `--driver` and the settings take.
     pub fn parse(text: &str) -> Option<Self> {
@@ -33,6 +36,8 @@ impl DriverKind {
             "idd" | "parsec-idd" => Some(Self::Idd),
             #[cfg(not(windows))]
             "kwin" => Some(Self::Kwin),
+            #[cfg(not(windows))]
+            "mutter" => Some(Self::Mutter),
             _ => None,
         }
     }
@@ -45,6 +50,8 @@ impl DriverKind {
             Self::Idd => "idd",
             #[cfg(not(windows))]
             Self::Kwin => "kwin",
+            #[cfg(not(windows))]
+            Self::Mutter => "mutter",
         }
     }
 
@@ -57,11 +64,13 @@ impl DriverKind {
             Self::Idd => "Open Parsec Display",
             #[cfg(not(windows))]
             Self::Kwin => "KWin",
+            #[cfg(not(windows))]
+            Self::Mutter => "GNOME",
         }
     }
 
     /// Whether its displays can be given a name, which their monitors show
-    /// every program: not Parsec VDD's, whose EDID is its own.
+    /// every program: not Parsec VDD's, whose EDID is its own, nor GNOME's.
     pub fn names_displays(self) -> bool {
         match self {
             #[cfg(windows)]
@@ -70,6 +79,8 @@ impl DriverKind {
             Self::Idd => true,
             #[cfg(not(windows))]
             Self::Kwin => true,
+            #[cfg(not(windows))]
+            Self::Mutter => false,
         }
     }
 
@@ -127,11 +138,10 @@ pub struct DriverStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VirtualDisplay {
     pub driver: DriverKind,
-    /// Parsec VDD's index, or parsec-idd's slot; on KWin, the number in its
-    /// name, from 1.
+    /// Parsec VDD's index, or parsec-idd's slot; on Linux, its number, from 1.
     pub index: u32,
     /// `\\.\DISPLAYn`; empty when this session's desktop doesn't show it. On
-    /// KWin, the output's name, such as `Virtual-ParsecDisplay-1`.
+    /// Linux, the output's name, such as `Virtual-ParsecDisplay-1`.
     pub device_name: String,
     /// Its number among every display, as v1 numbered them; 0 when unknown.
     pub number: u32,

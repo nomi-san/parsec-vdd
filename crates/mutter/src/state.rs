@@ -26,7 +26,7 @@ pub struct Monitor {
     pub serial: String,
     pub modes: Vec<Timing>,
     /// Set aside for a program of its own, as a headset is.
-    pub(crate) leased: bool,
+    pub leased: bool,
 }
 
 /// A mode of a monitor.
