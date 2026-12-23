@@ -49,16 +49,16 @@ cargo test --locked -p vdd-core -p vdd-session -p vdd-kwin -p vdd
 session() {
     local at="$own/$1"
     shift
-    mkdir -p "$at"/{run,config,data,state}
+    mkdir -p "$at"/{run,config,data,state,cache}
     chmod 700 "$at/run"
     env -u WAYLAND_DISPLAY -u DISPLAY -u DBUS_SESSION_BUS_ADDRESS \
         CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
         XDG_RUNTIME_DIR="$at/run" XDG_CONFIG_HOME="$at/config" \
-        XDG_DATA_HOME="$at/data" XDG_STATE_HOME="$at/state" \
+        XDG_DATA_HOME="$at/data" XDG_STATE_HOME="$at/state" XDG_CACHE_HOME="$at/cache" \
         VDD_TEST_SESSION=1 dbus-run-session --config-file="$own/bus.conf" -- "$@"
 }
 
-session fake cargo test --locked -p vdd-session -p vdd-kwin --lib -- --ignored
+session fake cargo test --locked -p vdd-session -p vdd-kwin --lib -- --ignored --test-threads=1
 [ "${1:-}" = --kwin ] || exit 0
 
 mkdir -p "$own/kwin/run"
@@ -70,7 +70,8 @@ session kwin bash -c '
     kwin_wayland --virtual --no-lockscreen --no-global-shortcuts --no-kactivities \
         --socket wayland-0 > "$XDG_RUNTIME_DIR/kwin.log" 2>&1 &
     kwin=$!
-    trap "kill $kwin" EXIT
+    # It still writes some files as it ends.
+    trap "kill $kwin; wait $kwin" EXIT
     for _ in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/wayland-0" ] && break; sleep 0.1; done
     cargo test --locked -p vdd-kwin --test kwin -- --ignored
 '

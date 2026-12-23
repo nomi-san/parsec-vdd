@@ -348,15 +348,20 @@ mod tests {
         }
     }
 
-    /// The service and those who ask it, on a real bus, over a made-up KWin.
-    /// `scripts/test-linux.sh` gives it a bus and folders of its own.
-    #[test]
-    #[ignore = "needs a session bus and folders of its own: scripts/test-linux.sh"]
-    fn keeps_displays_for_those_who_ask() {
+    /// `scripts/test-linux.sh` gives the tests here a bus and folders of their
+    /// own, and runs one at a time.
+    fn in_a_session_of_its_own() {
         assert!(
             std::env::var_os("VDD_TEST_SESSION").is_some(),
             "this would be your own session: run scripts/test-linux.sh"
         );
+    }
+
+    /// The service and those who ask it, on a real bus, over a made-up KWin.
+    #[test]
+    #[ignore = "needs a session bus and folders of its own: scripts/test-linux.sh"]
+    fn keeps_displays_for_those_who_ask() {
+        in_a_session_of_its_own();
         let fake = Fake::new(Plasma::V6_3);
         fake.state().permitted = false;
         fake.listen(&folders::runtime().unwrap().join("wayland-0"));
@@ -441,5 +446,36 @@ mod tests {
         soon("its end", 17, || service.is_finished());
         assert_eq!(service.join().unwrap(), Ok(()));
         assert!(!bus.owned(SERVICE.name).unwrap());
+    }
+
+    #[test]
+    #[ignore = "needs a session bus of its own: scripts/test-linux.sh"]
+    fn stays_for_one_who_asks_as_it_leaves() {
+        in_a_session_of_its_own();
+        let mut service = Service {
+            bus: Bus::open().unwrap(),
+            keeper: Keeper::new(Fake::new(Plasma::V6_3).connect()),
+            folder: None,
+            recorded: None,
+            settings: Settings::default(),
+            changed: None,
+            idle_since: None,
+        };
+        assert_eq!(service.bus.own(SERVICE.name), Ok(true));
+        let asking = std::thread::spawn(|| {
+            let mut name = Out::default();
+            name.string("");
+            Bus::open().unwrap().call(SERVICE, ADD, &name, IDLE)
+        });
+        // The bus has the request by then, and nobody has read it.
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(service.leave(), Ok(false));
+        let answer = asking.join().unwrap().unwrap();
+        assert_eq!(In::new(&answer).u32(), Some(1));
+        assert_eq!(service.bus.owned(SERVICE.name), Ok(true));
+
+        // Nobody asks.
+        assert_eq!(service.leave(), Ok(true));
+        assert_eq!(service.bus.owned(SERVICE.name), Ok(false));
     }
 }
