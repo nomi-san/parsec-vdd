@@ -18,13 +18,14 @@ use glutin::prelude::*;
 use glutin::surface::{Surface, SurfaceAttributesBuilder, SwapInterval, WindowSurface};
 use log::warn;
 use winit::dpi::LogicalSize;
-use winit::event::{DeviceId, ElementState, MouseButton, WindowEvent};
+use winit::event::{DeviceId, ElementState, MouseButton, Touch, TouchPhase, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::platform::startup_notify::WindowAttributesExtStartupNotify;
 use winit::platform::wayland::WindowAttributesExtWayland;
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::{ActivationToken, Window, WindowId};
 
+use super::touch::Touches;
 use super::{APP, fonts, icon};
 use crate::assets::Textures;
 use crate::home::SIZE;
@@ -36,6 +37,9 @@ pub struct View {
     /// When egui wants the next frame, if it does.
     repaint_at: Option<Instant>,
     size: (u32, u32),
+    /// The finger that is the pointer to the page: the first one down.
+    finger: Option<Touch>,
+    touches: Option<Touches>,
     // In the order they are to be dropped.
     surface: Surface<WindowSurface>,
     context: PossiblyCurrentContext,
@@ -62,6 +66,10 @@ impl View {
         if let Err(error) = icon::give(&window) {
             warn!("The window has no icon of its own ({error})");
         }
+        let touches = Touches::of(&window);
+        if let Err(error) = &touches {
+            warn!("No finger can move the window ({error})");
+        }
         let ctx = egui::Context::default();
         ctx.set_fonts(fonts::system()?);
         let textures = Textures::load(&ctx);
@@ -85,6 +93,8 @@ impl View {
             textures,
             repaint_at: None,
             size,
+            finger: None,
+            touches: touches.ok(),
             surface,
             context,
             _driver: driver,
@@ -119,16 +129,28 @@ impl View {
         self.window.request_redraw();
     }
 
-    /// Move the window with the pointer, its button held. The desktop has the
-    /// pointer from then on, and tells no one when the button is let go: as
-    /// far as the page knows, it is now.
+    /// Move the window with what pressed on the page, the mouse or a finger. The
+    /// desktop has it from then on, and tells no one when it is let go: as far
+    /// as the page knows, it is now.
     pub fn drag(&mut self) {
-        if self.window.drag_window().is_ok() {
-            self.on_event(&WindowEvent::MouseInput {
+        let let_go = if let Some(finger) = self.finger {
+            let touches = self.touches.as_mut();
+            touches
+                .is_some_and(|touches| touches.move_window(finger.id))
+                .then_some(WindowEvent::Touch(Touch {
+                    phase: TouchPhase::Ended,
+                    ..finger
+                }))
+        } else {
+            let moves = self.window.drag_window().is_ok();
+            moves.then_some(WindowEvent::MouseInput {
                 device_id: DeviceId::dummy(),
                 state: ElementState::Released,
                 button: MouseButton::Left,
-            });
+            })
+        };
+        if let Some(let_go) = let_go {
+            self.on_event(&let_go);
         }
     }
 
@@ -136,6 +158,20 @@ impl View {
     pub fn on_event(&mut self, event: &WindowEvent) -> bool {
         if matches!(event, WindowEvent::CloseRequested) {
             return true;
+        }
+        if let Some(touches) = &mut self.touches {
+            touches.listen();
+        }
+        if let WindowEvent::Touch(touch) = event {
+            match touch.phase {
+                TouchPhase::Started => {
+                    self.finger.get_or_insert(*touch);
+                }
+                TouchPhase::Moved => {}
+                TouchPhase::Ended | TouchPhase::Cancelled => {
+                    self.finger = self.finger.filter(|finger| finger.id != touch.id);
+                }
+            }
         }
         if self.state.on_window_event(&self.window, event).repaint {
             self.window.request_redraw();

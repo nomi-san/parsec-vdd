@@ -12,6 +12,7 @@ mod notice;
 mod popup;
 mod prefs;
 mod shot;
+mod touch;
 mod view;
 
 use std::path::Path;
