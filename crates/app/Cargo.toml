@@ -58,8 +58,12 @@ glutin.workspace = true
 log.workspace = true
 png.workspace = true
 vdd-core.workspace = true
+rustix = { workspace = true, features = ["fs"] }
 vdd-kwin.workspace = true
 vdd-session.workspace = true
+wayland-backend.workspace = true
+wayland-client.workspace = true
+wayland-protocols.workspace = true
 winit = { workspace = true, features = ["wayland", "wayland-dlopen"] }
 
 [build-dependencies]

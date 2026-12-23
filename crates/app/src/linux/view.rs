@@ -25,7 +25,7 @@ use winit::platform::wayland::WindowAttributesExtWayland;
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::{ActivationToken, Window, WindowId};
 
-use super::{APP, fonts};
+use super::{APP, fonts, icon};
 use crate::assets::Textures;
 use crate::home::SIZE;
 
@@ -50,7 +50,7 @@ impl View {
             .with_inner_size(LogicalSize::new(SIZE.x, SIZE.y))
             .with_decorations(false)
             .with_resizable(false)
-            // By this name the desktop finds its icon.
+            // By this name the desktop finds its `.desktop` file.
             .with_name(APP, "");
         if let Some(token) = token {
             attributes = attributes.with_activation_token(ActivationToken::from_raw(token));
@@ -58,6 +58,9 @@ impl View {
         let window = event_loop
             .create_window(attributes)
             .map_err(|error| error.to_string())?;
+        if let Err(error) = icon::give(&window) {
+            warn!("The window has no icon of its own ({error})");
+        }
         let ctx = egui::Context::default();
         ctx.set_fonts(fonts::system()?);
         let textures = Textures::load(&ctx);

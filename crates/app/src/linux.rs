@@ -5,6 +5,7 @@
 
 mod desk;
 mod fonts;
+mod icon;
 mod menus;
 mod notice;
 mod popup;
@@ -21,7 +22,7 @@ use log::{info, warn};
 use vdd_core::settings::Settings;
 use vdd_core::{Driver, Error, ModeChange, VirtualDisplay};
 use vdd_kwin::{Kwin, LONGEST_NAME, modes, valid_name};
-use vdd_session::{Picture, logfile};
+use vdd_session::logfile;
 use winit::application::ApplicationHandler;
 use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
@@ -89,7 +90,7 @@ pub fn run() -> i32 {
     };
     let proxy = event_loop.create_proxy();
     let tell = proxy.clone();
-    let desk = Desk::start(bus, TITLE, icon(), move |news| {
+    let desk = Desk::start(bus, TITLE, icon::small(), move |news| {
         let _ = tell.send_event(UserEvent::News(news));
     });
     let desk = match desk {
@@ -670,49 +671,6 @@ fn open(what: &Path) {
     }
 }
 
-/// The app's icon for the tray, at two sizes: panels draw it at some 22 to 48
-/// pixels.
-fn icon() -> Vec<Picture> {
-    let image = crate::assets::icon();
-    let [width, height] = image.resolution();
-    let halved = |picture: &Picture| {
-        let (width, height) = (picture.width / 2, picture.height / 2);
-        let at = |x: u32, y: u32, part: u32| {
-            u32::from(picture.rgba[((y * picture.width + x) * 4 + part) as usize])
-        };
-        let rgba = (0..height)
-            .flat_map(|y| (0..width).map(move |x| (2 * x, 2 * y)))
-            .flat_map(|(x, y)| {
-                (0..4).map(move |part| {
-                    let four = at(x, y, part)
-                        + at(x + 1, y, part)
-                        + at(x, y + 1, part)
-                        + at(x + 1, y + 1, part);
-                    (four / 4) as u8
-                })
-            })
-            .collect();
-        Picture {
-            width,
-            height,
-            rgba,
-        }
-    };
-    let whole = Picture {
-        width: width as u32,
-        height: height as u32,
-        rgba: image
-            .pixels()
-            .iter()
-            .flat_map(|pixel| pixel.to_srgba_unmultiplied())
-            .collect(),
-    };
-    // From 256 pixels.
-    let half = halved(&halved(&whole));
-    let quarter = halved(&half);
-    vec![half, quarter]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -771,16 +729,5 @@ mod tests {
         assert!(mode("2560x1440", Some(60)).is_some());
         assert!(mode("2560x1440@60", Some(60)).is_some());
         assert_eq!(mode("2560x1440@120", Some(60)), None);
-    }
-
-    #[test]
-    fn makes_the_trays_icon_small() {
-        let icon = icon();
-        let sizes: Vec<_> = icon.iter().map(|one| (one.width, one.height)).collect();
-        assert_eq!(sizes, [(64, 64), (32, 32)]);
-        for one in icon {
-            assert_eq!(one.rgba.len(), (one.width * one.height * 4) as usize);
-            assert!(one.rgba.chunks(4).any(|pixel| pixel[3] == 255));
-        }
     }
 }

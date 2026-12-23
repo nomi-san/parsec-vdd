@@ -43,6 +43,9 @@ png = "0.18"
 # Raw deflate, for Parsec VDD's installer; png brings it already.
 miniz_oxide = "0.9"
 rustix = { version = "1.1", features = ["event", "net", "pipe", "process"] }
+wayland-backend = { version = "0.3", default-features = false, features = ["client_system"] }
+wayland-client = { version = "0.31", default-features = false }
+wayland-protocols = { version = "0.32", default-features = false, features = ["client", "staging"] }
 windows = "0.62"
 windows-sys = "0.61"
 
