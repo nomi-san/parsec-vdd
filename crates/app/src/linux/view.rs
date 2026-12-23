@@ -18,7 +18,7 @@ use glutin::prelude::*;
 use glutin::surface::{Surface, SurfaceAttributesBuilder, SwapInterval, WindowSurface};
 use log::warn;
 use winit::dpi::LogicalSize;
-use winit::event::WindowEvent;
+use winit::event::{DeviceId, ElementState, MouseButton, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::platform::startup_notify::WindowAttributesExtStartupNotify;
 use winit::platform::wayland::WindowAttributesExtWayland;
@@ -114,9 +114,17 @@ impl View {
         self.window.request_redraw();
     }
 
-    /// Move the window with the pointer, its button held.
-    pub fn drag(&self) {
-        let _ = self.window.drag_window();
+    /// Move the window with the pointer, its button held. The desktop has the
+    /// pointer from then on, and tells no one when the button is let go: as
+    /// far as the page knows, it is now.
+    pub fn drag(&mut self) {
+        if self.window.drag_window().is_ok() {
+            self.on_event(&WindowEvent::MouseInput {
+                device_id: DeviceId::dummy(),
+                state: ElementState::Released,
+                button: MouseButton::Left,
+            });
+        }
     }
 
     /// A window event other than a redraw; true when the window is to close.

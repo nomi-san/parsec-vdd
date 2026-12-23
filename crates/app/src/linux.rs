@@ -359,7 +359,7 @@ impl App {
                 self.redraw();
             }
             Action::Drag => {
-                if let Some(view) = &self.view {
+                if let Some(view) = &mut self.view {
                     view.drag();
                 }
             }
