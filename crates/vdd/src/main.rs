@@ -3,20 +3,25 @@
 
 #[cfg(windows)]
 mod driver;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(windows)]
 mod parsec_installer;
 #[cfg(windows)]
 mod service;
+
+#[cfg(target_os = "linux")]
+use linux as cli;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     std::process::exit(cli::run(args));
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 mod cli {
     pub fn run(_: Vec<String>) -> i32 {
-        println!("vdd runs on Windows only for now.");
+        println!("vdd runs on Windows and Linux only.");
         1
     }
 }

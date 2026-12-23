@@ -9,3 +9,9 @@ pub mod folders;
 mod socket;
 
 pub use socket::{Socket, wait};
+
+/// Leave the terminal this program was started from, so that it outlives it.
+/// Nothing to do for one that systemd started.
+pub fn detach() {
+    let _ = rustix::process::setsid();
+}
