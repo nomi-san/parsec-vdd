@@ -1,4 +1,4 @@
-//! What a display's menu holds.
+//! What a display's menu and the tray's hold.
 
 use std::cmp::Reverse;
 
@@ -97,6 +97,35 @@ fn rates(modes: &[Mode], now: Mode) -> Vec<u32> {
     rates.sort_unstable_by_key(|hz| Reverse(*hz));
     rates.dedup();
     rates
+}
+
+/// What a pick in the tray's menu asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayPick {
+    Title,
+    Add,
+    RemoveLast,
+    Exit,
+}
+
+/// How what the tray's menu shows stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Standing {
+    /// KWin is there to add displays.
+    pub adds: bool,
+    /// There is a display to remove.
+    pub any: bool,
+}
+
+pub fn tray(standing: Standing) -> Vec<Entry<TrayPick>> {
+    vec![
+        Entry::pick(super::TITLE, TrayPick::Title),
+        Entry::Line,
+        Entry::pick(t("t_add_display"), TrayPick::Add).enabled(standing.adds),
+        Entry::pick(t("t_remove_last_display"), TrayPick::RemoveLast).enabled(standing.any),
+        Entry::Line,
+        Entry::pick(t("t_exit"), TrayPick::Exit),
+    ]
 }
 
 #[cfg(test)]

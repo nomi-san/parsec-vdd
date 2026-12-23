@@ -1,6 +1,9 @@
-//! The app on Linux, for KDE Plasma's own virtual displays. They are the
-//! background `vdd`'s to keep, never the app's: they stay when it's closed.
+//! The app on Linux, for KDE Plasma's own virtual displays: one event loop
+//! for the life of the process, holding the window while it's open, and a
+//! thread beside it with the tray ([`desk`]). The displays are the background
+//! `vdd`'s to keep, never the app's.
 
+mod desk;
 mod fonts;
 mod menus;
 mod notice;
@@ -11,12 +14,12 @@ mod view;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use log::{info, warn};
 use vdd_core::{Driver, Error, ModeChange, VirtualDisplay};
 use vdd_kwin::{Kwin, LONGEST_NAME, modes, valid_name};
-use vdd_session::logfile;
+use vdd_session::{Picture, logfile};
 use winit::application::ApplicationHandler;
 use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
@@ -26,19 +29,23 @@ use winit::window::WindowId;
 use crate::ask::{Ask, AskAction, Words};
 use crate::home::{self, Action, Adder, Model};
 use crate::i18n::{self, t, t1};
-use menus::Pick;
+use desk::{Desk, News, Order};
+use menus::{Pick, Standing, TrayPick};
 use popup::{Outcome, Popup};
 use view::View;
 
 const TITLE: &str = concat!("ParsecDisplay v", env!("CARGO_PKG_VERSION"));
-/// The app's name to the desktop: that of its `.desktop` file.
+/// The app's name to the desktop and on its bus: that of its `.desktop` file.
 const APP: &str = "io.github.nomi_san.ParsecDisplay";
 const REPOSITORY: &str = "https://github.com/nomi-san/parsec-vdd";
+/// How long KWin may take to be back after a crash.
+const KWIN_WITHIN: Duration = Duration::from_secs(10);
 /// The most characters a mode has: `7680x4320@480`, and some spaces.
 const LONGEST_MODE: usize = 20;
 
 #[derive(Debug)]
 enum UserEvent {
+    News(News),
     /// Something a person asked for ended.
     Done(What, Result<(), String>),
 }
@@ -55,9 +62,20 @@ enum What {
 }
 
 pub fn run() -> i32 {
+    let silent = std::env::args().any(|arg| arg == "-silent");
+    let token = std::env::var("XDG_ACTIVATION_TOKEN").ok();
+    let bus = match desk::claim(token.as_deref()) {
+        Ok(Some(bus)) => bus,
+        Ok(None) => return 0,
+        Err(fault) => {
+            eprintln!("ParsecDisplay needs a desktop: {fault}.");
+            return 1;
+        }
+    };
     logfile::install("app.log");
     info!("{TITLE}");
     i18n::set(prefs::language());
+
     let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
         Ok(event_loop) => event_loop,
         Err(error) => {
@@ -65,22 +83,63 @@ pub fn run() -> i32 {
             return 1;
         }
     };
-    let mut app = App::new(event_loop.create_proxy());
-    match event_loop.run_app(&mut app) {
-        Ok(()) => 0,
+    let proxy = event_loop.create_proxy();
+    let tell = proxy.clone();
+    let desk = Desk::start(bus, TITLE, icon(), move |news| {
+        let _ = tell.send_event(UserEvent::News(news));
+    });
+    let desk = match desk {
+        Ok(desk) => desk,
         Err(error) => {
-            warn!("The desktop is gone ({error})");
-            1
+            eprintln!("ParsecDisplay can't start: {error}.");
+            return 1;
         }
+    };
+    let mut app = App::new(proxy, desk, !silent);
+    let ended = event_loop.run_app(&mut app);
+    let Err(error) = ended else {
+        info!("ParsecDisplay exits");
+        return 0;
+    };
+    // KWin took the window's connection with it. It comes back by itself after
+    // a crash, and so does the app.
+    warn!("The desktop is gone ({error})");
+    let open = app.view.is_some();
+    drop(app);
+    again(open)
+}
+
+/// Start this program anew once there is a KWin again, its window too where
+/// one was open; not when the person signed out.
+fn again(open: bool) -> i32 {
+    use std::os::unix::process::CommandExt;
+    let deadline = Instant::now() + KWIN_WITHIN;
+    while vdd_kwin::KWin::connect().is_err() {
+        if Instant::now() > deadline {
+            info!("The session is over");
+            return 0;
+        }
+        thread::sleep(Duration::from_millis(250));
     }
+    info!("The desktop is back: starting again");
+    let program = std::env::current_exe().unwrap_or_else(|_| "ParsecDisplay".into());
+    let silent = (!open).then_some("-silent");
+    let error = Command::new(program).args(silent).exec();
+    warn!("Can't start again: {error}");
+    1
 }
 
 struct App {
     proxy: EventLoopProxy<UserEvent>,
+    desk: Desk,
+    open_at_start: bool,
     /// KWin's version, which stays while it runs.
     version: Option<String>,
     model: Model,
-    /// Adding a display: the first one takes a moment.
+    /// What the tray's menu last showed.
+    standing: Option<Standing>,
+    /// Adding a display, or removing one from the tray: the first one takes a
+    /// moment.
     busy: bool,
     view: Option<View>,
     /// A display's menu, while it's open.
@@ -102,11 +161,14 @@ enum Asked {
 }
 
 impl App {
-    fn new(proxy: EventLoopProxy<UserEvent>) -> Self {
+    fn new(proxy: EventLoopProxy<UserEvent>, desk: Desk, open_at_start: bool) -> Self {
         Self {
             proxy,
+            desk,
+            open_at_start,
             version: None,
             model: Model::default(),
+            standing: None,
             busy: false,
             view: None,
             popup: None,
@@ -115,22 +177,35 @@ impl App {
         }
     }
 
-    /// Open the window; `token` lets it come to the front.
+    /// Open the window. One that is open is closed first: a new one comes to
+    /// the front, which no window can do by itself.
     fn show(&mut self, event_loop: &ActiveEventLoop, token: Option<String>) {
+        self.view = None;
+        self.popup = None;
         match View::new(event_loop, token) {
             Ok(view) => self.view = Some(view),
             Err(error) => {
                 warn!("Can't open the window ({error})");
-                eprintln!("{error}");
-                event_loop.exit();
+                self.desk.ask(Order::Say(error));
             }
         }
     }
 
-    /// Tell the person, over the page.
+    fn close(&mut self) {
+        self.view = None;
+        self.popup = None;
+        self.asking = None;
+        self.notice = None;
+    }
+
+    /// Tell the person: in the window, or by the desktop where there is none.
     fn say(&mut self, words: String) {
-        self.notice = Some(words);
-        self.redraw();
+        if self.view.is_some() {
+            self.notice = Some(words);
+            self.redraw();
+        } else {
+            self.desk.ask(Order::Say(words));
+        }
     }
 
     fn redraw(&self) {
@@ -139,7 +214,7 @@ impl App {
         }
     }
 
-    /// Look at KWin's displays again; the window follows.
+    /// Look at KWin's displays again; the window and the tray's menu follow.
     fn refresh(&mut self) {
         let displays = Kwin.displays();
         let adds = displays.is_ok();
@@ -163,6 +238,14 @@ impl App {
                 hint,
             },
         };
+        let standing = Standing {
+            adds: adds && !self.busy,
+            any: !model.displays.is_empty() && !self.busy,
+        };
+        if self.standing != Some(standing) {
+            self.standing = Some(standing);
+            self.desk.ask(Order::Menu(menus::tray(standing)));
+        }
         if self.model != model {
             self.model = model;
             // What they are about may be gone.
@@ -190,7 +273,7 @@ impl App {
     }
 
     fn done(&mut self, what: What, ended: Result<(), String>) {
-        if what == What::Added {
+        if matches!(what, What::Added | What::Removed) {
             self.busy = false;
         }
         if what == What::Asked
@@ -237,17 +320,30 @@ impl App {
         });
     }
 
+    fn remove_last(&mut self) {
+        let Some(last) = self.model.displays.last().cloned() else {
+            return;
+        };
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.refresh();
+        self.work(What::Removed, move || {
+            Kwin.remove(last.index).map_err(words)
+        });
+    }
+
     /// What the page asked for.
     fn on_action(&mut self, action: Action) {
         match action {
             // What lies over the page first, then the window.
             Action::Close => {
                 let over = self.notice.take().is_some() || self.asking.take().is_some();
-                if over {
-                    self.redraw();
-                } else {
-                    self.view = None;
+                if !over {
+                    self.close();
                 }
+                self.redraw();
             }
             Action::Drag => {
                 if let Some(view) = &self.view {
@@ -355,6 +451,16 @@ impl App {
         ask.busy = true;
         self.work(What::Asked, move || job().map_err(words));
         self.redraw();
+    }
+
+    fn on_tray(&mut self, event_loop: &ActiveEventLoop, pick: TrayPick) {
+        match pick {
+            TrayPick::Title => self.show(event_loop, None),
+            TrayPick::Add => self.add(),
+            TrayPick::RemoveLast => self.remove_last(),
+            TrayPick::Exit => event_loop.exit(),
+        }
+        self.refresh();
     }
 
     fn draw(&mut self) {
@@ -465,16 +571,22 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
         self.refresh();
-        let token = event_loop.read_token_from_env();
-        // Not for what this app starts.
-        reset_activation_token_env();
-        self.show(event_loop, token.map(|token| token.into_raw()));
+        if self.open_at_start {
+            let token = event_loop.read_token_from_env();
+            // Not for what this app starts.
+            reset_activation_token_env();
+            self.show(event_loop, token.map(|token| token.into_raw()));
+        }
     }
 
     fn resumed(&mut self, _: &ActiveEventLoop) {}
 
-    fn user_event(&mut self, _: &ActiveEventLoop, event: UserEvent) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
+            UserEvent::News(News::Show { token }) => self.show(event_loop, token),
+            UserEvent::News(News::Tray(pick)) => self.on_tray(event_loop, pick),
+            UserEvent::News(News::Changed) => self.refresh(),
+            UserEvent::News(News::Gone) => event_loop.exit(),
             UserEvent::Done(what, ended) => self.done(what, ended),
         }
     }
@@ -486,15 +598,11 @@ impl ApplicationHandler<UserEvent> for App {
         if matches!(event, WindowEvent::RedrawRequested) {
             self.draw();
         } else if view.on_event(&event) {
-            self.view = None;
+            self.close();
         }
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        if self.view.is_none() {
-            info!("ParsecDisplay exits");
-            return event_loop.exit();
-        }
         let at = self.view.as_ref().and_then(View::repaint_at);
         event_loop.set_control_flow(match at {
             Some(at) if at <= Instant::now() => {
@@ -513,6 +621,49 @@ fn open(what: &Path) {
     if let Err(error) = open.arg(what).stdin(Stdio::null()).spawn() {
         warn!("Can't open {} ({error})", what.display());
     }
+}
+
+/// The app's icon for the tray, at two sizes: panels draw it at some 22 to 48
+/// pixels.
+fn icon() -> Vec<Picture> {
+    let image = crate::assets::icon();
+    let [width, height] = image.resolution();
+    let halved = |picture: &Picture| {
+        let (width, height) = (picture.width / 2, picture.height / 2);
+        let at = |x: u32, y: u32, part: u32| {
+            u32::from(picture.rgba[((y * picture.width + x) * 4 + part) as usize])
+        };
+        let rgba = (0..height)
+            .flat_map(|y| (0..width).map(move |x| (2 * x, 2 * y)))
+            .flat_map(|(x, y)| {
+                (0..4).map(move |part| {
+                    let four = at(x, y, part)
+                        + at(x + 1, y, part)
+                        + at(x, y + 1, part)
+                        + at(x + 1, y + 1, part);
+                    (four / 4) as u8
+                })
+            })
+            .collect();
+        Picture {
+            width,
+            height,
+            rgba,
+        }
+    };
+    let whole = Picture {
+        width: width as u32,
+        height: height as u32,
+        rgba: image
+            .pixels()
+            .iter()
+            .flat_map(|pixel| pixel.to_srgba_unmultiplied())
+            .collect(),
+    };
+    // From 256 pixels.
+    let half = halved(&halved(&whole));
+    let quarter = halved(&half);
+    vec![half, quarter]
 }
 
 #[cfg(test)]
@@ -573,5 +724,16 @@ mod tests {
         assert!(mode("2560x1440", Some(60)).is_some());
         assert!(mode("2560x1440@60", Some(60)).is_some());
         assert_eq!(mode("2560x1440@120", Some(60)), None);
+    }
+
+    #[test]
+    fn makes_the_trays_icon_small() {
+        let icon = icon();
+        let sizes: Vec<_> = icon.iter().map(|one| (one.width, one.height)).collect();
+        assert_eq!(sizes, [(64, 64), (32, 32)]);
+        for one in icon {
+            assert_eq!(one.rgba.len(), (one.width * one.height * 4) as usize);
+            assert!(one.rgba.chunks(4).any(|pixel| pixel[3] == 255));
+        }
     }
 }

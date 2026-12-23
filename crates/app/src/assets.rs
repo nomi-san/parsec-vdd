@@ -29,6 +29,17 @@ impl Textures {
     }
 }
 
+/// The app's icon at 256 pixels, from the file that has it at every size.
+#[cfg(target_os = "linux")]
+pub fn icon() -> ColorImage {
+    const SIZES: &[u8] = include_bytes!("../assets/icon.ico");
+    // The largest is a PNG, the last in it.
+    let starts = SIZES
+        .windows(8)
+        .position(|bytes| bytes == b"\x89PNG\r\n\x1a\n");
+    decode(&SIZES[starts.unwrap_or(0)..])
+}
+
 /// A PNG as RGBA; an empty image when it won't decode, which is a build's
 /// fault, not a person's.
 fn decode(bytes: &[u8]) -> ColorImage {
@@ -76,5 +87,7 @@ mod tests {
         ] {
             assert_eq!(super::decode(bytes).resolution(), size);
         }
+        #[cfg(target_os = "linux")]
+        assert_eq!(super::icon().resolution(), [256, 256]);
     }
 }
