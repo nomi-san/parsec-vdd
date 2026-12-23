@@ -85,6 +85,7 @@ mod op {
     pub const CREATE_CONFIGURATION: u16 = 0;
     pub const CREATE_MODE_LIST: u16 = 1;
     // kde_output_configuration_v2
+    pub const ENABLE: u16 = 0;
     pub const SET_MODE: u16 = 1;
     pub const APPLY: u16 = 5;
     pub const DESTROY_CONFIGURATION: u16 = 6;
@@ -382,6 +383,14 @@ impl KWin {
             .ok_or_else(|| Fault::Refused(format!("{output} has no mode of {mode}.")))?;
         let args = Args::default().u32(device).u32(wanted);
         self.configure(op::SET_MODE, &args)?;
+        self.settle()
+    }
+
+    /// Turn an output on, which KWin adds turned off where a person had one of
+    /// its name so.
+    pub fn enable(&mut self, output: &str) -> Result<(), Fault> {
+        let args = Args::default().u32(self.device(output)?).i32(1);
+        self.configure(op::ENABLE, &args)?;
         self.settle()
     }
 

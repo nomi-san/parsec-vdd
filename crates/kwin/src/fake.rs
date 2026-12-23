@@ -56,6 +56,8 @@ pub struct FakeOutput {
     number: u32,
     pub name: String,
     pub shown: String,
+    /// Turned on.
+    pub on: bool,
     pub position: (i32, i32),
     pub transform: u32,
     pub scale: f64,
@@ -73,6 +75,9 @@ pub struct State {
     pub permitted: bool,
     /// Why the next screencast fails, if it does.
     pub fails: Option<String>,
+    /// Another session has the screen. KWin changes no output then, and a new
+    /// one is off.
+    pub away: bool,
     /// What was kept of each name.
     memory: HashMap<String, FakeOutput>,
     /// Every connection is closed that is not newer than this.
@@ -93,6 +98,7 @@ impl Fake {
             outputs: Vec::new(),
             permitted: true,
             fails: None,
+            away: false,
             memory: HashMap::new(),
             hung_up: 0,
             connections: 0,
@@ -207,6 +213,7 @@ impl State {
             number: self.numbers,
             name: name.into(),
             shown: shown.into(),
+            on: !self.away,
             position: (right.unwrap_or(0), 0),
             transform: 0,
             scale: 1.0,
@@ -215,6 +222,7 @@ impl State {
             owner,
         };
         if let Some(kept) = self.memory.get(name) {
+            output.on &= kept.on;
             output.position = kept.position;
             output.transform = kept.transform;
             output.scale = kept.scale;
@@ -252,6 +260,7 @@ enum Obj {
 
 #[derive(Debug, Clone, PartialEq)]
 enum Change {
+    On(u32, bool),
     Mode(u32, FakeMode),
     CustomModes(u32, Vec<FakeMode>),
 }
@@ -342,6 +351,13 @@ impl Server {
                 let mut state = self.state.lock().unwrap();
                 state.outputs.retain(|o| o.number != output);
             }
+            (Obj::Configuration(_), 0) => {
+                let Obj::Device(output) = self.objects.get(&args.u32()?)?.clone() else {
+                    panic!("a device is turned on or off");
+                };
+                let change = Obj::Configuration(Some(Change::On(output, args.i32()? != 0)));
+                self.objects.insert(request.object, change);
+            }
             (Obj::Configuration(_), 1) => {
                 let (Obj::Device(output), Obj::ModeOf(_, mode)) = (
                     self.objects.get(&args.u32()?)?.clone(),
@@ -361,6 +377,9 @@ impl Server {
                 };
                 let change = Obj::Configuration(Some(Change::CustomModes(output, modes)));
                 self.objects.insert(request.object, change);
+            }
+            (Obj::Configuration(_), 5) if self.state.lock().unwrap().away => {
+                self.say(request.object, 1, Args::default())?;
             }
             (Obj::Configuration(change), 5) => {
                 self.apply(&change?);
@@ -462,10 +481,12 @@ impl Server {
 
     fn apply(&mut self, change: &Change) {
         let mut state = self.state.lock().unwrap();
-        let (Change::Mode(number, _) | Change::CustomModes(number, _)) = change;
+        let (Change::On(number, _) | Change::Mode(number, _) | Change::CustomModes(number, _)) =
+            change;
         let output = state.outputs.iter_mut().find(|o| o.number == *number);
         let output = output.unwrap();
         match change {
+            Change::On(_, on) => output.on = *on,
             Change::Mode(_, mode) => {
                 output.current = output.modes.iter().position(|m| m == mode).unwrap();
             }
@@ -565,7 +586,7 @@ impl Server {
         self.say(device, 0, geometry)?;
         self.say(device, 14, Args::default().string(&output.name))?;
         self.say(device, 4, Args::default().fixed(output.scale))?;
-        self.say(device, 6, Args::default().i32(1))?;
+        self.say(device, 6, Args::default().i32(i32::from(output.on)))?;
         let takes = output.owner.is_some() && self.state.lock().unwrap().plasma.takes_modes();
         self.say(
             device,

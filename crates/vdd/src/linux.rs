@@ -110,6 +110,13 @@ fn find(displays: &[VirtualDisplay], index: u32) -> Result<&VirtualDisplay, Stri
 fn add(args: &[String]) -> Result<(), String> {
     let index = Kwin.add(words(args, 1).as_deref()).map_err(text)?;
     say!("Added a virtual display with index {index}.");
+    let displays = Kwin.displays().map_err(text)?;
+    if displays.iter().any(|one| one.index == index && !one.active) {
+        say!(
+            "KWin could not turn it on, as when another session is on the screen. Turn it on in \
+             System Settings later."
+        );
+    }
     Ok(())
 }
 
@@ -145,8 +152,9 @@ fn list() -> Result<(), String> {
             display.monitor_name.as_deref().unwrap_or_default()
         );
         say!("  - Device: {}", display.device_name);
-        if let Some(mode) = display.mode {
-            say!("  - Mode: {mode}");
+        match display.mode {
+            Some(mode) if display.active => say!("  - Mode: {mode}"),
+            _ => say!("  - Mode: (turned off)"),
         }
         say!(
             "  - Orientation: {} ({} degrees)",

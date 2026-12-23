@@ -101,9 +101,23 @@ impl Keeper {
     pub fn add(&mut self, name: Option<&str>) -> Result<u32, Error> {
         let name = name.map(checked).transpose()?;
         self.refresh()?;
+        self.add_one(name, false)
+    }
+
+    /// Add the display with the lowest free number, turned on.
+    fn add_one(&mut self, name: Option<String>, fallback: bool) -> Result<u32, Error> {
         let number = self.free()?;
-        self.plug(number, name, None, false)
+        self.plug(number, name, None, fallback)
             .map_err(|fault| self.failed(fault))?;
+        // One that was turned off in System Settings, and removed, is still off
+        // to KWin; but this one was asked for.
+        let output = output_name(&own_name(number));
+        if self.kwin.output(&output).is_some_and(|one| !one.enabled)
+            && let Err(fault) = self.kwin.enable(&output)
+        {
+            warn!("Display {number} is off, and stays so: {fault}");
+            self.failed(fault);
+        }
         Ok(number)
     }
 
@@ -248,12 +262,7 @@ impl Keeper {
                 Err(error) => warn!("Can't remove the fallback display {number}: {error}"),
             },
             None if wanted && awake && past(self.alone_since, ALONE) => {
-                let added = self.free().and_then(|number| {
-                    self.plug(number, None, None, true)
-                        .map(|()| number)
-                        .map_err(|fault| self.failed(fault))
-                });
-                match added {
+                match self.add_one(None, true) {
                     Ok(number) => {
                         info!("No display is connected: added the fallback display {number}");
                         self.told = None;
@@ -525,6 +534,30 @@ mod tests {
             keeper.rename(1, None).unwrap();
             assert_eq!(fake.output(ONE).unwrap().shown, "ParsecDisplay 1");
         }
+    }
+
+    #[test]
+    fn turns_on_what_it_is_asked_for() {
+        let fake = Fake::new(Plasma::V6_3);
+        let mut keeper = keeper(&fake);
+        keeper.add(None).unwrap();
+        fake.change(ONE, |output| output.on = false);
+        // It stays as its person wants it, a new size or a sign-in later.
+        keeper.set_mode(1, mode(1280, 720, 60)).unwrap();
+        assert!(!fake.output(ONE).unwrap().on);
+        let entries = keeper.entries();
+        keeper.remove(1).unwrap();
+        keeper.restore(&entries);
+        assert!(!fake.output(ONE).unwrap().on);
+        // A new one is wanted.
+        keeper.remove(1).unwrap();
+        assert_eq!(keeper.add(None), Ok(1));
+        assert!(fake.output(ONE).unwrap().on);
+        // It is there all the same where KWin can't turn it on now.
+        fake.state().away = true;
+        assert_eq!(keeper.add(None), Ok(2));
+        assert!(!fake.output(TWO).unwrap().on);
+        assert!(!keeper.is_lost());
     }
 
     #[test]
