@@ -15,7 +15,7 @@ use vdd_core::{Error, Mode};
 use vdd_session::bus::{self, Bus, In, Message, Out, Peer};
 use vdd_session::folders;
 
-use crate::keeper::{Keeper, LOOK};
+use crate::keeper::{Keeper, Pace};
 use crate::kwin::{Fault, KWin};
 use crate::record::{self, Entry};
 use crate::{MOST, permission};
@@ -48,8 +48,6 @@ const FAILED: &str = "io.github.nomi_san.ParsecDisplay.Error.Failed";
 const KWIN_WITHIN: Duration = Duration::from_secs(10);
 /// How often to try meanwhile.
 const TRY_EVERY: Duration = Duration::from_millis(250);
-/// How long to stay with nothing to keep.
-const IDLE: Duration = Duration::from_secs(10);
 /// How long to go on saying why, when nothing can be kept: whoever started us
 /// is about to ask.
 const EXPLAIN: Duration = Duration::from_secs(3);
@@ -57,6 +55,10 @@ const EXPLAIN: Duration = Duration::from_secs(3);
 /// Keep displays until there are none and no fallback display is wanted.
 /// `restore`: bring back the last session's, where the settings say so.
 pub fn run(restore: bool) -> Result<(), String> {
+    run_at(Pace::USUAL, restore)
+}
+
+fn run_at(pace: Pace, restore: bool) -> Result<(), String> {
     let mut bus = Bus::open().map_err(|fault| fault.to_string())?;
     let owned = bus.own(SERVICE.name).map_err(|fault| fault.to_string())?;
     if !owned {
@@ -64,7 +66,7 @@ pub fn run(restore: bool) -> Result<(), String> {
         return Ok(());
     }
     let keeper = match admitted(KWIN_WITHIN) {
-        Ok(kwin) => Keeper::new(kwin),
+        Ok(kwin) => Keeper::new(kwin, pace),
         Err(fault) => {
             explain(&mut bus, &fault);
             return Err(fault.to_string());
@@ -78,6 +80,7 @@ pub fn run(restore: bool) -> Result<(), String> {
         settings: Settings::load(),
         changed: settings::modified(),
         idle_since: None,
+        pace,
     };
     if restore && service.settings.restore {
         let entries = service.folder.as_deref().map(record::read);
@@ -146,6 +149,7 @@ struct Service {
     /// When their file last changed.
     changed: Option<SystemTime>,
     idle_since: Option<Instant>,
+    pace: Pace,
 }
 
 impl Service {
@@ -171,7 +175,8 @@ impl Service {
                 return Ok(());
             }
             let fds = [self.keeper.as_fd(), self.bus.as_fd()];
-            let mut within = idle.map_or(LOOK, |left| left.min(LOOK));
+            let look = self.pace.look;
+            let mut within = idle.map_or(look, |left| left.min(look));
             if let Some(due) = self.keeper.due() {
                 within = within.min(due.saturating_duration_since(Instant::now()));
             }
@@ -238,7 +243,7 @@ impl Service {
             return None;
         }
         let since = *self.idle_since.get_or_insert_with(Instant::now);
-        Some(IDLE.saturating_sub(since.elapsed()))
+        Some(self.pace.idle.saturating_sub(since.elapsed()))
     }
 
     /// Leave the bus: false when somebody asked for something just then.
@@ -342,6 +347,15 @@ mod tests {
     use crate::fake::{Fake, Plasma, mode};
     use vdd_core::{Driver, ModeChange};
 
+    /// The usual pauses, a tenth as long.
+    const QUICK: Pace = Pace {
+        look: Duration::from_millis(500),
+        alone: Duration::from_millis(500),
+        seen: Duration::from_millis(100),
+        idle: Duration::from_secs(1),
+    };
+    const WITHIN: Duration = Duration::from_secs(10);
+
     /// Wait for something that has `within` seconds to come true.
     fn soon(what: &str, within: u64, is: impl Fn() -> bool) {
         let late = Instant::now() + Duration::from_secs(within);
@@ -372,7 +386,7 @@ mod tests {
         assert_eq!(missing, Err(Error::NotFound(1)), "nobody runs yet");
 
         // KWin lets it in once the file is there that grants it.
-        let service = std::thread::spawn(|| run(true));
+        let service = std::thread::spawn(|| run_at(QUICK, true));
         let granted = folders::data().unwrap().join("applications");
         soon("the permission", 5, || {
             granted
@@ -403,11 +417,11 @@ mod tests {
         assert_eq!(tiny, Err(Error::ModeRefused));
         assert_eq!(Kwin.remove(7), Err(Error::NotFound(7)));
         let mut bus = Bus::open().unwrap();
-        let odd = bus.call(SERVICE, "Dance", &Out::default(), IDLE);
+        let odd = bus.call(SERVICE, "Dance", &Out::default(), WITHIN);
         assert!(
             matches!(&odd, Err(bus::Fault::Refused { name, .. }) if name == bus::UNKNOWN_METHOD)
         );
-        let empty = bus.call(SERVICE, REMOVE, &Out::default(), IDLE);
+        let empty = bus.call(SERVICE, REMOVE, &Out::default(), WITHIN);
         assert!(
             matches!(&empty, Err(bus::Fault::Refused { name, .. }) if name == bus::INVALID_ARGS)
         );
@@ -435,7 +449,7 @@ mod tests {
         // goes, until it's back.
         settings::set("fallback", "on").unwrap();
         fake.unplug("DP-1");
-        soon("the fallback display", 12, || {
+        soon("the fallback display", 3, || {
             Kwin.displays().is_ok_and(|displays| displays.len() == 1)
         });
         assert!(record::read(&folder).is_empty(), "it isn't to be restored");
@@ -446,7 +460,7 @@ mod tests {
 
         // With nothing to keep it ends by itself.
         settings::set("fallback", "off").unwrap();
-        soon("its end", 17, || service.is_finished());
+        soon("its end", 5, || service.is_finished());
         assert_eq!(service.join().unwrap(), Ok(()));
         assert!(!bus.owned(SERVICE.name).unwrap());
     }
@@ -457,18 +471,19 @@ mod tests {
         in_a_session_of_its_own();
         let mut service = Service {
             bus: Bus::open().unwrap(),
-            keeper: Keeper::new(Fake::new(Plasma::V6_3).connect()),
+            keeper: Keeper::new(Fake::new(Plasma::V6_3).connect(), QUICK),
             folder: None,
             recorded: None,
             settings: Settings::default(),
             changed: None,
             idle_since: None,
+            pace: QUICK,
         };
         assert_eq!(service.bus.own(SERVICE.name), Ok(true));
         let asking = std::thread::spawn(|| {
             let mut name = Out::default();
             name.string("");
-            Bus::open().unwrap().call(SERVICE, ADD, &name, IDLE)
+            Bus::open().unwrap().call(SERVICE, ADD, &name, WITHIN)
         });
         // The bus has the request by then, and nobody has read it.
         std::thread::sleep(Duration::from_millis(300));

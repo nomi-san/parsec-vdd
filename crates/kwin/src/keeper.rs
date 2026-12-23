@@ -12,23 +12,38 @@ use crate::kwin::{Fault, KWin, output_name};
 use crate::record::Entry;
 use crate::{LONGEST_NAME, MOST, modes, own_name, shown_name, valid_name};
 
-/// How long there must be no display at all before the fallback one comes: a
-/// monitor that sleeps or changes its input is gone for a moment too.
-const ALONE: Duration = Duration::from_secs(5);
+/// How long the service waits for one thing and another.
+#[derive(Debug, Clone, Copy)]
+pub struct Pace {
+    /// How often to look at what no event tells.
+    pub look: Duration,
+    /// How long there must be no display at all before the fallback one comes:
+    /// a monitor that sleeps or changes its input is gone for a moment too.
+    pub alone: Duration,
+    /// How long a display stays at least on a KWin that may be 6.5.0 or older.
+    /// There, one that goes before the desktop's own programs have looked at
+    /// it costs them their connection: KWin tells them its modes all the same,
+    /// and they don't expect any by then. The panel is one of them, and
+    /// systemd starts it again three times a minute at most.
+    pub seen: Duration,
+    /// How long to stay with nothing to keep.
+    pub idle: Duration,
+}
+
+impl Pace {
+    pub const USUAL: Self = Self {
+        look: Duration::from_secs(5),
+        alone: Duration::from_secs(5),
+        seen: Duration::from_secs(1),
+        idle: Duration::from_secs(10),
+    };
+}
+
 /// No fallback display this soon after the machine wakes: monitors take a
 /// moment to show up.
 const WAKING: Duration = Duration::from_secs(10);
-/// How often to look at what no event tells.
-pub const LOOK: Duration = Duration::from_secs(5);
 /// A longer gap than this between looks means the machine slept.
 const SLEPT: Duration = Duration::from_secs(30);
-
-/// How long a display stays at least on a KWin that may be 6.5.0 or older.
-/// There, one that goes before the desktop's own programs have looked at it
-/// costs them their connection: KWin tells them its modes all the same, and
-/// they don't expect any by then. The panel is one of them, and systemd starts
-/// it again three times a minute at most.
-const SEEN: Duration = Duration::from_secs(1);
 
 /// A display of ours.
 #[derive(Debug, Clone)]
@@ -59,12 +74,11 @@ pub struct Keeper {
     /// The last failure of the fallback display told, so that a lasting one is
     /// told once.
     told: Option<String>,
-    /// [`SEEN`]; shorter in tests.
-    seen: Duration,
+    pace: Pace,
 }
 
 impl Keeper {
-    pub fn new(kwin: KWin) -> Self {
+    pub fn new(kwin: KWin, pace: Pace) -> Self {
         Self {
             kwin,
             held: BTreeMap::new(),
@@ -74,7 +88,7 @@ impl Keeper {
             woke: None,
             looked: SystemTime::now(),
             told: None,
-            seen: SEEN,
+            pace,
         }
     }
 
@@ -130,7 +144,7 @@ impl Keeper {
         let output = self.kwin.output(&output_name(&own));
         // A KWin that takes modes for it is newer than that fault.
         if output.is_some_and(|output| !output.takes_modes()) {
-            std::thread::sleep(self.seen.saturating_sub(held.since.elapsed()));
+            std::thread::sleep(self.pace.seen.saturating_sub(held.since.elapsed()));
         }
         self.kwin
             .remove(&own, held.stream)
@@ -260,7 +274,7 @@ impl Keeper {
         self.due = None;
         let due = self.alone_since.map(|alone| {
             let awake = self.woke.map_or(alone, |woke| woke + WAKING);
-            awake.max(alone + ALONE)
+            awake.max(alone + self.pace.alone)
         });
         match self.fallback() {
             Some(number) if !wanted || others > 0 => match self.remove(number) {
@@ -437,10 +451,11 @@ mod tests {
     const TWO: &str = "Virtual-ParsecDisplay-2";
 
     fn keeper(fake: &Fake) -> Keeper {
-        Keeper {
+        let pace = Pace {
             seen: Duration::ZERO,
-            ..Keeper::new(fake.connect())
-        }
+            ..Pace::USUAL
+        };
+        Keeper::new(fake.connect(), pace)
     }
 
     fn at(fake: &Fake, name: &str) -> ((u32, u32), u32) {
@@ -575,10 +590,11 @@ mod tests {
         for plasma in Plasma::ALL {
             let fake = Fake::new(plasma);
             let seen = Duration::from_millis(if plasma.takes_modes() { 10_000 } else { 100 });
-            let mut keeper = Keeper {
+            let pace = Pace {
                 seen,
-                ..keeper(&fake)
+                ..Pace::USUAL
             };
+            let mut keeper = Keeper::new(fake.connect(), pace);
             let start = Instant::now();
             keeper.add(None).unwrap();
             // The one that takes its place stays as long.
