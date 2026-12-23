@@ -91,12 +91,10 @@ impl<P: Clone + PartialEq> Tray<P> {
     /// Put it in the tray, now and whenever there is one again. False while
     /// there is none.
     pub fn register(&mut self, bus: &mut Bus) -> Result<bool, Fault> {
-        let mut rule = Out::default();
-        rule.string(&format!(
+        bus.listen(&format!(
             "type='signal',sender='{0}',interface='{0}',member='NameOwnerChanged',arg0='{1}'",
             DAEMON.name, WATCHER.name
-        ));
-        bus.call(DAEMON, "AddMatch", &rule, WITHIN)?;
+        ))?;
         Self::announce(bus)
     }
 
@@ -712,9 +710,9 @@ mod tests {
             path: MENU_PATH,
             interface: MENU,
         };
-        let mut rule = Out::default();
-        rule.string("type='signal',member='LayoutUpdated'");
-        watcher.call(DAEMON, "AddMatch", &rule, soon).unwrap();
+        watcher
+            .listen("type='signal',member='LayoutUpdated'")
+            .unwrap();
         let mut ask = |member: &str, id: i32| {
             let mut args = Out::default();
             args.i32(id);

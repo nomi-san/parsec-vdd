@@ -154,16 +154,28 @@ impl Bus {
 
     /// The same over a connected stream.
     fn over(stream: UnixStream) -> Result<Self, Fault> {
-        let mut bus = Self {
-            socket: Socket::new(stream).map_err(lost)?,
-            serial: 0,
-            waiting: VecDeque::new(),
-            files: false,
-        };
+        let mut bus = Self::plain(stream)?;
         bus.authenticate()?;
         // The bus takes no other call before this one.
         bus.call(DAEMON, "Hello", &Out::default(), DAEMON_WITHIN)?;
         Ok(bus)
+    }
+
+    fn plain(stream: UnixStream) -> Result<Self, Fault> {
+        Ok(Self {
+            socket: Socket::new(stream).map_err(lost)?,
+            serial: 0,
+            waiting: VecDeque::new(),
+            files: false,
+        })
+    }
+
+    /// Two connections, each the other's other end with no bus between them,
+    /// for tests.
+    #[cfg(any(test, feature = "fake"))]
+    pub fn pair() -> Result<(Self, Self), Fault> {
+        let (near, far) = UnixStream::pair().map_err(lost)?;
+        Ok((Self::plain(near)?, Self::plain(far)?))
     }
 
     /// The handshake. The bus knows the user by the socket; what is said here
@@ -277,6 +289,15 @@ impl Bus {
         body.string(name);
         let answer = self.call(DAEMON, "NameHasOwner", &body, DAEMON_WITHIN)?;
         Ok(In::new(&answer).u32() == Some(1))
+    }
+
+    /// Have the bus pass on the signals that `rule` describes, as its own
+    /// match rules do.
+    pub fn listen(&mut self, rule: &str) -> Result<(), Fault> {
+        let mut body = Out::default();
+        body.string(rule);
+        self.call(DAEMON, "AddMatch", &body, DAEMON_WITHIN)
+            .map(drop)
     }
 
     /// Read what has come, once [`crate::wait`] says there is something.
@@ -471,7 +492,7 @@ fn unmarshal(bytes: &[u8]) -> Message {
                 }
             }
             "g" => {
-                let value = reader.signature().unwrap_or_default();
+                let value = reader.kind().unwrap_or_default();
                 if code == SIGNATURE {
                     message.signature = value.to_string();
                 }
@@ -522,6 +543,19 @@ impl Out {
     pub fn i32(&mut self, value: i32) -> &mut Self {
         self.signature.push('i');
         self.raw.u32(value.cast_unsigned());
+        self
+    }
+
+    pub fn i64(&mut self, value: i64) -> &mut Self {
+        self.signature.push('x');
+        self.raw.pad(8);
+        self.raw.0.extend_from_slice(&value.to_le_bytes());
+        self
+    }
+
+    pub fn f64(&mut self, value: f64) -> &mut Self {
+        self.signature.push('d');
+        self.raw.f64(value);
         self
     }
 
@@ -577,12 +611,7 @@ impl Out {
 
     /// Any number of values, each of the kind `of`.
     pub fn array(&mut self, of: &str, write: impl FnOnce(&mut Self)) -> &mut Self {
-        let element = match of.as_bytes().first() {
-            Some(b'(' | b'{' | b'd' | b't' | b'x') => 8,
-            Some(b'v' | b'y' | b'g') => 1,
-            _ => 4,
-        };
-        let open = self.raw.open(element);
+        let open = self.raw.open(alignment(of));
         let written = self.within(write);
         self.raw.close(open);
         debug_assert_eq!(written, of.repeat(written.len() / of.len()));
@@ -681,6 +710,34 @@ impl Raw {
     }
 }
 
+/// What a value of the first kind in `signature` is aligned to.
+fn alignment(signature: &str) -> usize {
+    match signature.as_bytes().first() {
+        Some(b'(' | b'{' | b'd' | b't' | b'x') => 8,
+        Some(b'v' | b'y' | b'g') => 1,
+        Some(b'n' | b'q') => 2,
+        _ => 4,
+    }
+}
+
+/// The kinds after the first whole one in `signature`.
+fn after(signature: &str) -> Option<&str> {
+    let mut depth = 0;
+    for (at, kind) in signature.bytes().enumerate() {
+        match kind {
+            // Of what follows.
+            b'a' => continue,
+            b'(' | b'{' => depth += 1,
+            b')' | b'}' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return signature.get(at + 1..);
+        }
+    }
+    None
+}
+
 /// A body being read: each answers none where the body holds no such thing
 /// there.
 #[derive(Debug)]
@@ -705,64 +762,145 @@ impl<'a> In<'a> {
         self.u32().map(u32::cast_signed)
     }
 
+    pub fn bool(&mut self) -> Option<bool> {
+        self.u32().map(|value| value != 0)
+    }
+
+    pub fn f64(&mut self) -> Option<f64> {
+        let at = self.at.next_multiple_of(8);
+        let bytes = self.bytes.get(at..at + 8)?;
+        self.at = at + 8;
+        Some(f64::from_le_bytes(bytes.try_into().ok()?))
+    }
+
     pub fn string(&mut self) -> Option<&'a str> {
         let len = self.u32()? as usize;
         self.text(len)
     }
 
-    /// An array of numbers.
-    pub fn i32s(&mut self) -> Option<Vec<i32>> {
-        let end = self.u32()? as usize;
-        let end = self
-            .at
-            .checked_add(end)
-            .filter(|end| *end <= self.bytes.len())?;
+    /// An array of values of the kind `of`, each read by `read`.
+    pub fn array<T>(
+        &mut self,
+        of: &str,
+        mut read: impl FnMut(&mut Self) -> Option<T>,
+    ) -> Option<Vec<T>> {
+        let end = self.open(of)?;
         let mut values = Vec::new();
         while self.at < end {
-            values.push(self.i32()?);
+            values.push(read(self)?);
         }
         Some(values)
+    }
+
+    /// An array of numbers.
+    pub fn i32s(&mut self) -> Option<Vec<i32>> {
+        self.array("i", Self::i32)
+    }
+
+    /// The start of a structure, whose members follow.
+    pub fn structure(&mut self) -> &mut Self {
+        self.at = self.at.next_multiple_of(8);
+        self
+    }
+
+    /// Begin an array: where it ends.
+    fn open(&mut self, of: &str) -> Option<usize> {
+        let len = self.u32()? as usize;
+        self.at = self.at.next_multiple_of(alignment(of));
+        let end = self.at.checked_add(len)?;
+        (end <= self.bytes.len()).then_some(end)
     }
 
     /// A value that says its own kind: none where it's of another than
     /// [`Value`] has.
     pub fn value(&mut self) -> Option<Value<'a>> {
-        Some(match self.signature()? {
+        let kind = self.kind()?;
+        self.value_of(kind)
+    }
+
+    fn value_of(&mut self, kind: &str) -> Option<Value<'a>> {
+        Some(match kind {
             "u" => Value::U32(self.u32()?),
             "i" => Value::I32(self.i32()?),
-            "b" => Value::Bool(self.u32()? != 0),
+            "b" => Value::Bool(self.bool()?),
             "s" => Value::Text(self.string()?),
             "o" => Value::Path(self.string()?),
-            "d" => {
-                let at = self.at.next_multiple_of(8);
-                let bytes = self.bytes.get(at..at + 8)?;
-                self.at = at + 8;
-                Value::F64(f64::from_le_bytes(bytes.try_into().ok()?))
-            }
+            "d" => Value::F64(self.f64()?),
             _ => return None,
         })
     }
 
-    /// A dictionary from words to values, up to the first of a kind that
-    /// [`Value`] hasn't.
+    /// A dictionary from words to values, without those of a kind that
+    /// [`Value`] hasn't. Where the body holds none, there is nothing in it.
     pub fn dictionary(&mut self) -> Vec<(&'a str, Value<'a>)> {
         let mut entries = Vec::new();
-        let Some(len) = self.u32() else {
+        let Some(end) = self.open("{") else {
             return entries;
         };
-        self.at = self.at.next_multiple_of(8);
-        let end = self.at.saturating_add(len as usize).min(self.bytes.len());
         while self.at < end {
-            self.at = self.at.next_multiple_of(8);
-            let (Some(key), Some(value)) = (self.string(), self.value()) else {
+            let (Some(key), Some(kind)) = (self.structure().string(), self.kind()) else {
                 break;
             };
-            entries.push((key, value));
+            match self.value_of(kind) {
+                Some(value) => entries.push((key, value)),
+                None if self.skip(kind, 0).is_some() => {}
+                None => break,
+            }
         }
+        // What follows it is there, whatever was in it.
+        self.at = end;
         entries
     }
 
-    fn signature(&mut self) -> Option<&'a str> {
+    /// Pass over a value of this kind.
+    pub fn pass_over(&mut self, kind: &str) -> Option<()> {
+        self.skip(kind, 0).map(drop)
+    }
+
+    /// Pass over a value of the first kind in `signature`: the kinds after it.
+    fn skip<'s>(&mut self, signature: &'s str, depth: u32) -> Option<&'s str> {
+        // The bus takes no deeper ones either.
+        if depth > 64 {
+            return None;
+        }
+        let (kind, rest) = signature.split_at_checked(1)?;
+        match kind {
+            "y" => self.pass(1, 1)?,
+            "n" | "q" => self.pass(2, 2)?,
+            "b" | "i" | "u" | "h" => self.pass(4, 4)?,
+            "x" | "t" | "d" => self.pass(8, 8)?,
+            "s" | "o" => drop(self.string()?),
+            "g" => drop(self.kind()?),
+            "v" => {
+                let within = self.kind()?;
+                self.skip(within, depth + 1)?;
+            }
+            "a" => {
+                self.at = self.open(rest)?;
+                return after(rest);
+            }
+            "(" | "{" => {
+                self.structure();
+                let mut left = rest;
+                while !left.starts_with([')', '}']) {
+                    left = self.skip(left, depth + 1)?;
+                }
+                return left.get(1..);
+            }
+            _ => return None,
+        }
+        Some(rest)
+    }
+
+    /// Pass over `size` bytes, aligned to `to`.
+    fn pass(&mut self, size: usize, to: usize) -> Option<()> {
+        let end = self.at.next_multiple_of(to).checked_add(size)?;
+        self.at = (end <= self.bytes.len()).then_some(end)?;
+        Some(())
+    }
+
+    /// The kind of a value that says it itself, which comes next.
+    pub fn kind(&mut self) -> Option<&'a str> {
         let len = *self.bytes.get(self.at)?;
         self.at += 1;
         self.text(len.into())
@@ -781,7 +919,7 @@ impl<'a> In<'a> {
         self.at = self.at.next_multiple_of(8);
         let code = *self.bytes.get(self.at)?;
         self.at += 1;
-        Some((code, self.signature()?))
+        Some((code, self.kind()?))
     }
 }
 
@@ -883,7 +1021,7 @@ mod tests {
             ("scale", Value::F64(1.5)),
             ("name", Value::Text("DP-1")),
         ];
-        assert_eq!(read.dictionary(), expected, "up to what it can't read");
+        assert_eq!(read.dictionary(), expected, "without what it can't read");
 
         let mut body = Out::default();
         body.structure(|out| {
@@ -905,6 +1043,72 @@ mod tests {
         assert_eq!(read.value(), Some(Value::Path("/a")));
     }
 
+    /// As a compositor's state is: structures in arrays in structures, and
+    /// values of many kinds in dictionaries, which are read past.
+    #[test]
+    fn reads_on_after_what_it_does_not_know() {
+        let mut body = Out::default();
+        body.array("(sada{sv})", |out| {
+            for (name, scales) in [("a", &[1.0, 1.25][..]), ("bcd", &[])] {
+                out.structure(|out| {
+                    out.string(name);
+                    out.array("d", |out| {
+                        for scale in scales {
+                            out.f64(*scale);
+                        }
+                    });
+                    out.array("{sv}", |out| {
+                        out.entry(|out| {
+                            out.string("odd").variant("(ya{s(nv)}g)", |out| {
+                                out.structure(|out| {
+                                    out.raw.0.push(7);
+                                    out.signature.push('y');
+                                    out.array("{s(nv)}", |out| {
+                                        out.entry(|out| {
+                                            out.string("x").structure(|out| {
+                                                out.raw.pad(2);
+                                                out.raw.0.extend([1, 0]);
+                                                out.signature.push('n');
+                                                out.value(Value::F64(2.0));
+                                            });
+                                        });
+                                    });
+                                    out.raw.signature("as");
+                                    out.signature.push('g');
+                                });
+                            });
+                        });
+                        out.entry(|out| {
+                            out.string("known").value(Value::Bool(true));
+                        });
+                    });
+                });
+            }
+        });
+        body.u32(9);
+        let mut read = In::new(&body.raw.0);
+        let list = read.array("(", |read| {
+            let name = read.structure().string()?;
+            let scales = read.array("d", In::f64)?;
+            Some((name, scales, read.dictionary()))
+        });
+        let known = vec![("known", Value::Bool(true))];
+        let expected = [
+            ("a", vec![1.0, 1.25], known.clone()),
+            ("bcd", vec![], known),
+        ];
+        assert_eq!(list.as_deref(), Some(&expected[..]));
+        assert_eq!(read.u32(), Some(9), "what comes after them");
+        let mut read = In::new(&body.raw.0);
+        read.pass_over("a(sada{sv})").unwrap();
+        assert_eq!(read.u32(), Some(9), "the same without a look");
+        // Cut short, there is no such list.
+        let mut cut = In::new(&body.raw.0[..40]);
+        assert_eq!(cut.array("(", |read| read.structure().string()), None);
+        assert_eq!(after("a{s(nv)}gu"), Some("gu"));
+        assert_eq!(after("(a"), None);
+    }
+
     #[test]
     fn refuses_what_no_bus_of_ours_sends() {
         let mut other = CALL_BYTES.to_vec();
@@ -913,6 +1117,31 @@ mod tests {
         other[0] = b'l';
         other[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(size(&other).is_err(), "too large");
+    }
+
+    #[test]
+    fn talks_to_another_end_without_a_bus() {
+        let (mut near, mut far) = Bus::pair().unwrap();
+        let answering = std::thread::spawn(move || {
+            crate::wait([far.as_fd()], None).unwrap();
+            far.read().unwrap();
+            let call = far.take().unwrap().unwrap();
+            assert!(call.is("test.Echo", "Go"));
+            far.signal("/a", "test.Echo", "Gone", &Out::default())
+                .unwrap();
+            far.answer(&call, Out::default().f64(0.5)).unwrap();
+        });
+        let peer = Peer {
+            name: "test.Echo",
+            path: "/a",
+            interface: "test.Echo",
+        };
+        let body = near.call(peer, "Go", &Out::default(), Duration::from_secs(5));
+        assert_eq!(In::new(&body.unwrap()).f64(), Some(0.5));
+        let signal = near.take().unwrap().unwrap();
+        assert!(signal.is("test.Echo", "Gone") && !signal.is_call());
+        answering.join().unwrap();
+        assert!(near.read().is_err(), "the other end is gone");
     }
 
     #[test]
