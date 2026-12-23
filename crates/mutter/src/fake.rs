@@ -189,10 +189,10 @@ impl Fake {
     }
 
     pub fn connect(&self) -> Mutter {
-        self.try_connect().unwrap()
+        self.try_connect().unwrap().unwrap()
     }
 
-    pub fn try_connect(&self) -> Result<Mutter, Fault> {
+    pub fn try_connect(&self) -> Result<Option<Mutter>, Fault> {
         let (near, far) = Bus::pair().unwrap();
         self.serve(far, false);
         Mutter::over(near)

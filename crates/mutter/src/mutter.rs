@@ -82,13 +82,14 @@ pub struct Mutter {
 }
 
 impl Mutter {
-    /// Connect to the GNOME of this session.
-    pub fn connect() -> Result<Self, Fault> {
+    /// Connect to the GNOME of this session. None where the desktop is
+    /// another.
+    pub fn connect() -> Result<Option<Self>, Fault> {
         Self::over(Bus::open().map_err(|fault| Fault::Lost(fault.to_string()))?)
     }
 
     /// The same over a connection to its bus.
-    pub(crate) fn over(bus: Bus) -> Result<Self, Fault> {
+    pub(crate) fn over(bus: Bus) -> Result<Option<Self>, Fault> {
         let mut mutter = Self {
             bus,
             version: String::new(),
@@ -102,7 +103,7 @@ impl Mutter {
         let there = mutter.bus.owned(CONFIG.name).map_err(lost)?;
         let version = if there { mutter.ask_version()? } else { None };
         let Some(version) = version else {
-            return Err(Fault::Refused("This desktop is not GNOME.".into()));
+            return Ok(None);
         };
         let major = version.split('.').next().and_then(|text| text.parse().ok());
         if major.is_none_or(|major: u32| major < OLDEST) {
@@ -127,7 +128,7 @@ impl Mutter {
         ] {
             mutter.bus.listen(&rule).map_err(lost)?;
         }
-        Ok(mutter)
+        Ok(Some(mutter))
     }
 
     fn ask_version(&mut self) -> Result<Option<String>, Fault> {

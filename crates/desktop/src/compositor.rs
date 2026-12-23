@@ -71,5 +71,12 @@ pub(crate) trait Compositor: AsFd + Debug + Send {
 
 /// Connect to the compositor of this session.
 pub(crate) fn connect(pace: Pace) -> Result<Box<dyn Compositor>, Fault> {
-    Ok(Box::new(Kde::over(KWin::connect()?, pace.seen)))
+    let kwin = KWin::connect()?.ok_or_else(|| {
+        Fault::Refused(
+            "This desktop is not KDE Plasma 6.3 or newer on Wayland, the only one with virtual \
+             displays for vdd so far."
+                .into(),
+        )
+    })?;
+    Ok(Box::new(Kde::over(kwin, pace.seen)))
 }

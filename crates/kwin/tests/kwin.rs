@@ -17,7 +17,7 @@ fn has_displays_as_the_made_up_one_does() {
         std::env::var_os("VDD_TEST_SESSION").is_some(),
         "this would be your own desktop: run scripts/test-linux.sh --kwin"
     );
-    let mut kwin = KWin::connect().unwrap();
+    let mut kwin = KWin::connect().unwrap().unwrap();
     assert!(kwin.may_add(), "it offers no screencast");
     let monitors = kwin.outputs().count();
     let stream = kwin.add("Test-1", "Test display", (1600, 900)).unwrap();

@@ -207,25 +207,23 @@ impl KWin {
     /// Connect to the KWin of this user's session: the one
     /// `$WAYLAND_DISPLAY` names, else the first found, as a shell over SSH
     /// lacks the variable.
-    pub fn connect() -> Result<Self, Fault> {
+    /// None where the desktop is another.
+    pub fn connect() -> Result<Option<Self>, Fault> {
         let mut others = false;
         for path in sockets() {
             let Ok(stream) = UnixStream::connect(path) else {
                 continue;
             };
             match Self::over(stream) {
-                Ok(kwin) if kwin.management.is_some() => return Ok(kwin),
+                Ok(kwin) if kwin.management.is_some() => return Ok(Some(kwin)),
                 _ => others = true,
             }
         }
+        if others {
+            return Ok(None);
+        }
         Err(Fault::Lost(
-            if others {
-                "This desktop is not KDE Plasma 6.3 or newer on Wayland, the only one with \
-                 virtual displays for vdd so far."
-            } else {
-                "No desktop on Wayland is running for this user."
-            }
-            .into(),
+            "No desktop on Wayland is running for this user.".into(),
         ))
     }
 

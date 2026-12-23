@@ -23,7 +23,7 @@ fn has_monitors_as_the_made_up_one_does() {
         std::env::var_os("VDD_TEST_SESSION").is_some(),
         "this would be your own desktop: run scripts/test-linux.sh --gnome"
     );
-    let mut mutter = Mutter::connect().unwrap();
+    let mut mutter = Mutter::connect().unwrap().unwrap();
     let before = mutter.state().unwrap();
     let first = before.monitors[0].connector.clone();
     let (phone, usual) = (mode(1284, 2778, 120), mode(1920, 1080, 60));
