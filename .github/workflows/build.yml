@@ -1,9 +1,10 @@
 name: Build
 
-# Every push and pull request: formatting, lints, tests, the release build and the display
-# driver's package, unsigned, uploaded as the app's files (ParsecDisplay.exe, vdd.exe and
-# driver\). The publish workflow calls it for a release, without the cache, and signs what
-# it uploads.
+# Every push and pull request, on Windows: formatting, lints, tests, the release build and
+# the display driver's package, unsigned, uploaded as the app's files (ParsecDisplay.exe,
+# vdd.exe and driver\). On Linux: lints, tests, the release build and its packages, uploaded
+# too. The publish workflow calls it for a release, without the cache, and signs Windows'
+# files.
 on:
   push:
   pull_request:
@@ -16,7 +17,7 @@ on:
         default: false
     outputs:
       artifact-id:
-        description: The uploaded files' artifact, for SignPath
+        description: The artifact with Windows' files, for SignPath
         value: ${{ jobs.build.outputs.artifact-id }}
 
 jobs:
@@ -94,3 +95,51 @@ jobs:
         with:
           name: ParsecDisplay-${{ github.sha }}
           path: out/files/
+
+  # The programs ask for the C library they were built with, or a later one: this one is
+  # older than that of any system whose desktop they work on.
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
+
+      # rust-toolchain.toml names it; rustup takes it from there.
+      - name: Install the toolchain
+        run: |
+          rustup toolchain install
+          cargo --version
+
+      # Not for a release.
+      - name: Cache the build
+        if: ${{ !inputs.release }}
+        uses: Swatinem/rust-cache@v2
+
+      # A message bus for the tests; Arch's packaging tool, with what it packs by.
+      - name: Install what the tests and the packages need
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dbus-daemon file libarchive-tools makepkg \
+            pacman-package-manager zstd
+
+      # The crates that run on Linux: those of scripts/test-linux.sh.
+      - name: Lints
+        run: >-
+          cargo clippy --all-targets --locked
+          -p vdd-core -p vdd-session -p vdd-kwin -p vdd-mutter -p vdd-pipewire -p vdd-desktop
+          -p vdd -p parsec-display -- -D warnings
+
+      - name: Tests
+        run: scripts/test-linux.sh
+
+      - name: Release build
+        run: cargo build --release --locked -p parsec-display -p vdd
+
+      - name: Packages
+        run: scripts/package-linux.sh tar deb arch
+
+      - name: Upload the packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: ParsecDisplay-linux-${{ github.sha }}
+          path: target/packages/
