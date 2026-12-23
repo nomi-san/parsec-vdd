@@ -6,7 +6,7 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::time::{Duration, Instant, SystemTime};
 
 use log::{info, warn};
-use vdd_core::{Error, Mode};
+use vdd_core::{Error, Mode, Orientation};
 use vdd_session::Fault;
 
 use crate::compositor::Compositor;
@@ -208,6 +208,26 @@ impl Keeper {
             Ok(false) => self.plug_again(number, name, mode),
             Err(fault) => Err(self.failed(fault)),
         }
+    }
+
+    pub fn turn(&mut self, number: u32, to: Orientation) -> Result<(), Error> {
+        self.change(number, |desktop| desktop.turn(number, to))
+    }
+
+    pub fn make_primary(&mut self, number: u32) -> Result<(), Error> {
+        self.change(number, |desktop| desktop.make_primary(number))
+    }
+
+    fn change(
+        &mut self,
+        number: u32,
+        change: impl FnOnce(&mut dyn Compositor) -> Result<(), Fault>,
+    ) -> Result<(), Error> {
+        self.refresh()?;
+        if !self.held.contains_key(&number) {
+            return Err(Error::NotFound(number));
+        }
+        change(self.desktop.as_mut()).map_err(|fault| self.failed(fault))
     }
 
     /// Bring back recorded displays.

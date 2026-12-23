@@ -16,7 +16,7 @@ use vdd_session::{Fault, Picture};
 use crate::compositor::{Compositor, connect};
 use crate::keeper::Pace;
 use crate::modes;
-use crate::service::{self, ADD, EVERY, REMOVE, RENAME, SERVICE, SET_MODE};
+use crate::service::{self, ADD, EVERY, MAKE_PRIMARY, REMOVE, RENAME, SERVICE, SET_MODE, TURN};
 
 /// How long a request may take: a first one also waits for the desktop to let
 /// `vdd` in.
@@ -79,16 +79,6 @@ impl Desktop {
         offer.ok_or(Error::NotFound(display.index))
     }
 
-    pub fn turn(&self, display: &VirtualDisplay, to: Orientation) -> Result<(), Error> {
-        let mut desktop = self.connect()?;
-        desktop.turn(&display.device_name, to).map_err(failed)
-    }
-
-    pub fn make_primary(&self, display: &VirtualDisplay) -> Result<(), Error> {
-        let mut desktop = self.connect()?;
-        desktop.make_primary(&display.device_name).map_err(failed)
-    }
-
     /// A picture of what a display shows, without the pointer.
     pub fn capture(&self, display: &VirtualDisplay) -> Result<Picture, Error> {
         let mut desktop = self.connect()?;
@@ -133,6 +123,17 @@ impl Desktop {
             .u32(mode.height)
             .u32(mode.hz);
         ask(SET_MODE, &body, display.index, false).map(drop)
+    }
+
+    pub fn turn(&self, display: &VirtualDisplay, to: Orientation) -> Result<(), Error> {
+        let mut body = Out::default();
+        body.u32(display.index).u32(to as u32);
+        ask(TURN, &body, display.index, false).map(drop)
+    }
+
+    pub fn make_primary(&self, display: &VirtualDisplay) -> Result<(), Error> {
+        let number = display.index;
+        ask(MAKE_PRIMARY, Out::default().u32(number), number, false).map(drop)
     }
 
     /// Give a display a name the desktop shows, or its own again with none.

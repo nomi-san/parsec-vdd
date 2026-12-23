@@ -12,8 +12,7 @@ use crate::keeper::Pace;
 use crate::{About, Offer};
 
 /// A compositor with its virtual displays. What keeps them has them by their
-/// numbers, what shows them by their outputs' names; those need no `vdd` in
-/// the background, as any program may change an output.
+/// numbers, what only looks at them by their outputs' names.
 pub(crate) trait Compositor: AsFd + Debug + Send {
     fn about(&self) -> About;
 
@@ -22,10 +21,6 @@ pub(crate) trait Compositor: AsFd + Debug + Send {
 
     /// The modes to pick from for a display: none where it's gone.
     fn offer(&self, output: &str) -> Option<Offer>;
-
-    fn turn(&mut self, output: &str, to: Orientation) -> Result<(), Fault>;
-
-    fn make_primary(&mut self, output: &str) -> Result<(), Fault>;
 
     /// A picture of what a display shows, without the pointer.
     fn capture(&mut self, output: &str) -> Result<Picture, Fault>;
@@ -55,6 +50,10 @@ pub(crate) trait Compositor: AsFd + Debug + Send {
 
     /// Set a display to a mode: false where only a new one could have it.
     fn set_mode(&mut self, number: u32, mode: Mode) -> Result<bool, Fault>;
+
+    fn turn(&mut self, number: u32, to: Orientation) -> Result<(), Fault>;
+
+    fn make_primary(&mut self, number: u32) -> Result<(), Fault>;
 
     /// Hear what others changed, before acting on it.
     fn refresh(&mut self) -> Result<(), Fault>;

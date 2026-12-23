@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use log::{info, warn};
 use vdd_core::settings::{self, Settings};
-use vdd_core::{Error, Mode};
+use vdd_core::{Error, Mode, Orientation};
 use vdd_kwin::permission::{self, Grant};
 use vdd_session::bus::{self, Bus, In, Message, Out, Peer};
 use vdd_session::{Fault, folders};
@@ -38,6 +38,10 @@ pub(crate) const REMOVE: &str = "Remove";
 pub(crate) const RENAME: &str = "Rename";
 /// A number, a width, a height and a rate.
 pub(crate) const SET_MODE: &str = "SetMode";
+/// A number, and how many quarters it's to be turned.
+pub(crate) const TURN: &str = "Turn";
+/// A number.
+pub(crate) const MAKE_PRIMARY: &str = "MakePrimary";
 
 /// The number that stands for every display.
 pub(crate) const EVERY: u32 = 0;
@@ -324,6 +328,20 @@ impl Service {
             let mode = Mode { width, height, hz };
             let set = self.keeper.set_mode(number, mode);
             set.inspect(|()| info!("Set display {number} to {mode}"))
+        } else if call.is(SERVICE.interface, TURN) {
+            let (Some(number), Some(quarters)) = (args.u32(), args.u32()) else {
+                let due = "A number and a turn are due.";
+                return self.bus.refuse(call, bus::INVALID_ARGS, due);
+            };
+            let to = Orientation::from_raw(quarters);
+            let turned = self.keeper.turn(number, to);
+            turned.inspect(|()| info!("Turned display {number} to {}", to.name()))
+        } else if call.is(SERVICE.interface, MAKE_PRIMARY) {
+            let Some(number) = args.u32() else {
+                return self.bus.refuse(call, bus::INVALID_ARGS, "A number is due.");
+            };
+            let made = self.keeper.make_primary(number);
+            made.inspect(|()| info!("Made display {number} the primary one"))
         } else {
             let why = "This vdd has no such method.";
             return self.bus.refuse(call, bus::UNKNOWN_METHOD, why);
@@ -431,6 +449,12 @@ mod tests {
         let display = Desktop.displays().unwrap().remove(1);
         assert_eq!(display.monitor_name.as_deref(), Some("Desk"));
         assert_eq!(display.mode, Some(mode(1280, 800, 60)));
+
+        Desktop.turn(&display, Orientation::Portrait).unwrap();
+        Desktop.make_primary(&display).unwrap();
+        let display = Desktop.displays().unwrap().remove(1);
+        assert_eq!(display.orientation, Orientation::Portrait);
+        assert!(display.primary);
 
         // What it can't, it says as the errors those have here.
         let fast = Desktop.set_mode(&display, ModeChange::parse("@144").unwrap());

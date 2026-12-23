@@ -110,14 +110,6 @@ impl Compositor for Kde {
         Some(Offer::new(modes, (!takes_modes).then_some(ONLY_RATE)))
     }
 
-    fn turn(&mut self, output: &str, to: Orientation) -> Result<(), Fault> {
-        self.kwin.turn(output, to)
-    }
-
-    fn make_primary(&mut self, output: &str) -> Result<(), Fault> {
-        self.kwin.make_primary(output)
-    }
-
     fn capture(&mut self, output: &str) -> Result<Picture, Fault> {
         vdd_kwin::capture(output).map_err(|fault| Fault::Refused(fault.to_string()))
     }
@@ -196,6 +188,14 @@ impl Compositor for Kde {
         }
         self.kwin.set_mode(&name, mode)?;
         Ok(true)
+    }
+
+    fn turn(&mut self, number: u32, to: Orientation) -> Result<(), Fault> {
+        self.kwin.turn(&output_name(&own_name(number)), to)
+    }
+
+    fn make_primary(&mut self, number: u32) -> Result<(), Fault> {
+        self.kwin.make_primary(&output_name(&own_name(number)))
     }
 
     fn refresh(&mut self) -> Result<(), Fault> {
