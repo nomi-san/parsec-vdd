@@ -70,7 +70,9 @@ impl Ask {
             .desired_width(FIELD.width() - 8.0)
             .interactive(!self.busy);
         let response = ui.put(FIELD.shrink2(vec2(4.0, 2.0)), edit);
-        if !self.focused {
+        // Enter, and a click beside the box, would take the keyboard from it.
+        let free = ui.memory(|memory| memory.focused().is_none());
+        if !self.focused || (free && !self.busy) {
             response.request_focus();
             self.focused = true;
         }
