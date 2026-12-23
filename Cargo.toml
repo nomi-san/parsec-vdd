@@ -33,6 +33,8 @@ vdd-session = { path = "crates/session" }
 log = "0.4"
 egui = "0.38"
 egui-winit = { version = "0.38", default-features = false }
+egui_glow = { version = "0.38", default-features = false }
+glutin = { version = "0.32", default-features = false, features = ["egl", "wayland"] }
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 egui-directx11 = { path = "crates/egui-directx11" }
 tray-icon = { version = "0.28", default-features = false }

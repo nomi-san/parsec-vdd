@@ -1,6 +1,6 @@
 [package]
 name = "parsec-display"
-description = "ParsecDisplay: the tray and window for Parsec VDD and parsec-idd"
+description = "ParsecDisplay: the tray and window for virtual displays"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -49,6 +49,18 @@ windows-sys = { workspace = true, features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+egui.workspace = true
+egui-winit = { workspace = true, features = ["wayland"] }
+egui_glow.workspace = true
+glutin.workspace = true
+log.workspace = true
+png.workspace = true
+vdd-core.workspace = true
+vdd-kwin.workspace = true
+vdd-session.workspace = true
+winit = { workspace = true, features = ["wayland", "wayland-dlopen"] }
 
 [build-dependencies]
 embed-resource.workspace = true
