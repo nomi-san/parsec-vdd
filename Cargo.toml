@@ -13,6 +13,7 @@ default-members = [
     "crates/mutter",
     "crates/parsec-idd",
     "crates/parsec-vdd",
+    "crates/pipewire",
     "crates/session",
     "crates/vdd",
 ]
@@ -46,6 +47,8 @@ embed-resource = "3"
 png = "0.18"
 # Raw deflate, for Parsec VDD's installer; png brings it already.
 miniz_oxide = "0.9"
+# What winit and glutin open the system's libraries with.
+libloading = "0.8"
 rustix = { version = "1.1", features = ["event", "net", "pipe", "process"] }
 wayland-backend = { version = "0.3", default-features = false, features = ["client_system"] }
 wayland-client = { version = "0.31", default-features = false }

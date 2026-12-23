@@ -1,0 +1,16 @@
+[package]
+name = "vdd-pipewire"
+description = "Pictures from PipeWire, where Linux desktops show what is on a display"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libloading.workspace = true
+vdd-session.workspace = true
+
+[lints]
+workspace = true
