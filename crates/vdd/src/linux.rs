@@ -26,13 +26,13 @@ vdd command [args...]
             all      - Remove all the virtual displays
     -l|list          - Show all the virtual displays and specs
     -n|name X NAME   - Give the virtual display at index X a name, which System
-                        Settings shows
+                        Settings shows; on KDE Plasma alone
             X        - Give it back its own name
     -s|set  X WxH    - Set resolution for a virtual display
                         where X is index number, WxH is size, e.g 1920x1080
             X @R     - Set only the refresh rate R, e.g @60, @120 (hz)
             X WxH@R  - Set full display mode as above, e.g 1920x1080@144
-    -v|version       - Show KWin's version, and whether vdd works with it
+    -v|version       - Show the desktop's version, and whether vdd works with it
     -h|help          - Show this help
     service install  - Start vdd at each sign-in, to bring back the displays there
                         were at the last sign-out and to run the fallback display
@@ -72,18 +72,21 @@ pub fn run(args: Vec<String>) -> i32 {
 /// Why there's no such command here, where Windows has it.
 fn for_windows(command: &str) -> Option<&'static str> {
     Some(match command {
-        "hdr" => "KWin's virtual displays have no HDR.",
-        "-c" | "custom" => "KWin takes any mode as it is: see 'vdd set'.",
-        "-g" | "gpu" => "KWin draws the virtual displays on its own GPU.",
+        "hdr" => "Virtual displays have no HDR here.",
+        "-c" | "custom" => "The desktop takes any mode as it is: see 'vdd set'.",
+        "-g" | "gpu" => "The desktop draws the virtual displays on its own GPU.",
         "frames" => "Here every program of yours can stream them, through PipeWire.",
-        "driver" => "KWin makes the displays by itself.",
+        "driver" => "The desktop makes the displays by itself.",
         "--driver" => "There is one way to add displays here.",
         _ => return None,
     })
 }
 
 fn text(error: Error) -> String {
-    error.to_string()
+    match error {
+        Error::Unnamed => "This desktop has no names for virtual displays.".into(),
+        error => error.to_string(),
+    }
 }
 
 /// The words after the command's first `skip`, as one name: none when there
@@ -112,8 +115,8 @@ fn add(args: &[String]) -> Result<(), String> {
     let displays = Desktop.displays().map_err(text)?;
     if displays.iter().any(|one| one.index == index && !one.active) {
         say!(
-            "KWin could not turn it on, as when another session is on the screen. Turn it on in \
-             System Settings later."
+            "The desktop could not turn it on, as when another session is on the screen. Turn it \
+             on in its display settings later."
         );
     }
     Ok(())
