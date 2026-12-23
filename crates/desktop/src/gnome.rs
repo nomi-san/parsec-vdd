@@ -422,8 +422,10 @@ mod tests {
         same("added again");
         // And at the next sign-in, by what was kept.
         drop(first);
-        std::thread::sleep(Duration::from_millis(30));
-        assert_eq!(fake.state().monitors.len(), 1);
+        let late = Instant::now() + Duration::from_secs(5);
+        while fake.state().monitors.len() > 1 {
+            assert!(Instant::now() < late, "ours outlived us");
+        }
         let mut second = keeper(&fake, &folder.0);
         second.restore(&entries);
         same("brought back");

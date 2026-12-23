@@ -66,6 +66,8 @@ pub struct Lease {
     /// The session that is there for it.
     pub session: String,
     pub connector: String,
+    /// The next one may have the same connector, but not this too.
+    pub(crate) serial: String,
 }
 
 /// A recording of a monitor.
@@ -83,6 +85,10 @@ pub struct Mutter {
     events: Vec<Event>,
     /// A session that was begun and isn't used yet.
     spare: Option<String>,
+    /// Our virtual monitors.
+    ours: Vec<Lease>,
+    /// Those that ended, while Mutter may still list them.
+    ended: Vec<Lease>,
     /// The primary monitor, and those that said they were it, when the state
     /// was last read.
     primary: Option<String>,
@@ -107,6 +113,8 @@ impl Mutter {
             version: String::new(),
             events: Vec::new(),
             spare: None,
+            ours: Vec::new(),
+            ended: Vec::new(),
             primary: None,
             claimed: Vec::new(),
             nodes: Vec::new(),
@@ -160,15 +168,23 @@ impl Mutter {
         &self.version
     }
 
-    /// The monitors there are, and how they are arranged.
+    /// The monitors there are, and how they are arranged. This waits for those
+    /// of ours that ended to be gone from it.
     pub fn state(&mut self) -> Result<State, Fault> {
-        let answer = self.call(CONFIG, "GetCurrentState", &Out::default())?;
-        let mut state = State::read(&answer).ok_or_else(|| {
-            let version = &self.version;
-            Fault::Refused(format!(
-                "GNOME {version} says something else of its monitors."
-            ))
-        })?;
+        let deadline = Instant::now() + self.patience;
+        let mut state = loop {
+            let state = self.listed()?;
+            // What ended before Mutter answered, it said before that.
+            self.catch_up()?;
+            self.ended.retain(|lease| state.has(lease));
+            if self.ended.is_empty() {
+                break state;
+            }
+            if Instant::now() >= deadline {
+                return Err(no_answer());
+            }
+            self.wait(deadline)?;
+        };
         let claim = state.areas.iter().filter(|area| area.primary);
         let claim: Vec<_> = claim.filter_map(Area::first).map(str::to_string).collect();
         if claim.len() > 1 {
@@ -181,6 +197,18 @@ impl Mutter {
         }
         self.claimed = claim;
         Ok(state)
+    }
+
+    /// The monitors as Mutter lists them. A virtual one that ended is freed at
+    /// once, and stays on the list until Mutter has nothing else to do.
+    fn listed(&mut self) -> Result<State, Fault> {
+        let answer = self.call(CONFIG, "GetCurrentState", &Out::default())?;
+        State::read(&answer).ok_or_else(|| {
+            let version = &self.version;
+            Fault::Refused(format!(
+                "GNOME {version} says something else of its monitors."
+            ))
+        })
     }
 
     /// Which of these monitors is the primary one. Mutter 50 goes on saying it
@@ -229,6 +257,13 @@ impl Mutter {
     /// Arrange the monitors as `areas` say. A monitor that none of them has is
     /// off. It lasts until the next change, be it that a monitor comes.
     pub fn apply(&mut self, state: &State, areas: &[Area]) -> Result<(), Fault> {
+        // Told to show a virtual monitor that ended, Mutter crashes, and the
+        // person's session is over.
+        self.read()?;
+        self.catch_up()?;
+        if self.ended.iter().any(|lease| state.has(lease)) {
+            return Err(Fault::Refused("The monitors changed just now.".into()));
+        }
         self.call(CONFIG, "ApplyMonitorsConfig", &state.write(areas))
             .map(drop)
     }
@@ -333,15 +368,19 @@ impl Mutter {
         // Mutter doesn't say which it is; a real one may come just then.
         let new = |state: &State| {
             let new = state.monitors.iter();
-            new.filter(|one| before.monitor(&one.connector).is_none())
+            new.filter(|one| !before.monitors.iter().any(|was| was.is(one)))
                 .max_by_key(|one| one.vendor == VENDOR)
-                .map(|one| one.connector.clone())
+                .map(|one| Lease {
+                    session: session.clone(),
+                    connector: one.connector.clone(),
+                    serial: one.serial.clone(),
+                })
         };
-        match self.until(|state| new(state).is_some()) {
-            Ok(state) => Ok(Lease {
-                session: session.clone(),
-                connector: new(&state).unwrap_or_default(),
-            }),
+        match self.until(new) {
+            Ok(lease) => {
+                self.ours.push(lease.clone());
+                Ok(lease)
+            }
             Err(fault) => {
                 let _ = self.call(of, "Stop", &Out::default());
                 Err(fault)
@@ -357,8 +396,14 @@ impl Mutter {
             interface: SESSION,
         };
         self.call(of, "Stop", &Out::default())?;
-        self.until(|state| state.monitor(&lease.connector).is_none())
-            .map(drop)
+        self.end(&lease.session);
+        self.state().map(drop)
+    }
+
+    /// A session ended, and with it what it was there for.
+    fn end(&mut self, session: &str) {
+        let ended = self.ours.extract_if(.., |lease| lease.session == session);
+        self.ended.extend(ended);
     }
 
     /// Have what a monitor shows recorded, without the pointer, until
@@ -434,19 +479,17 @@ impl Mutter {
         path.ok_or_else(|| Fault::Refused("GNOME began no session.".into()))
     }
 
-    /// Wait until the monitors are as `is` wants them.
-    fn until(&mut self, is: impl Fn(&State) -> bool) -> Result<State, Fault> {
+    /// Wait until the monitors have what `find` looks for.
+    fn until<T>(&mut self, find: impl Fn(&State) -> Option<T>) -> Result<T, Fault> {
         let deadline = Instant::now() + self.patience;
         loop {
-            let state = self.state()?;
-            if is(&state) {
-                return Ok(state);
+            if let Some(found) = find(&self.state()?) {
+                return Ok(found);
             }
             if Instant::now() >= deadline {
                 return Err(no_answer());
             }
             self.wait(deadline)?;
-            self.catch_up()?;
         }
     }
 
@@ -508,6 +551,7 @@ impl Mutter {
             if message.path == self.spare {
                 self.spare = None;
             } else if let Some(session) = message.path.clone() {
+                self.end(&session);
                 self.events.push(Event::Closed(session));
             }
         } else if message.is(STREAM, "PipeWireStreamAdded") {
@@ -569,6 +613,8 @@ fn lost(fault: bus::Fault) -> Fault {
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
+
     use super::*;
     use crate::fake::{Fake, mode};
 
@@ -660,6 +706,62 @@ mod tests {
         fake.state().stubborn = true;
         let refused = mutter.turn("Meta-0", Orientation::Landscape);
         assert!(matches!(&refused, Err(Fault::Refused(why)) if why.contains("its taste")));
+    }
+
+    /// Mutter lists one that ended for a while, and crashes when it's told to
+    /// show it.
+    #[test]
+    fn shows_nothing_that_ended() {
+        let fake = Fake::new();
+        let mut mutter = fake.connect();
+        for _ in 0..2 {
+            mutter.add(&[mode(1920, 1080, 60)]).unwrap();
+        }
+        let before = mutter.state().unwrap();
+        assert_eq!(before.monitors.len(), 3);
+        // Whether we heard of it by then or not.
+        for wait in [Duration::from_millis(20), Duration::ZERO] {
+            fake.stop_sharing();
+            thread::sleep(wait);
+            assert_eq!(fake.state().monitors.len(), 3, "they are listed still");
+            assert_eq!(mutter.state().unwrap().monitors.len(), 1);
+            for _ in 0..2 {
+                mutter.add(&[mode(1920, 1080, 60)]).unwrap();
+            }
+            mutter.catch_up().unwrap();
+            mutter.take_events();
+        }
+        // By a list from before.
+        let known = mutter.state().unwrap();
+        fake.stop_sharing();
+        assert!(matches!(signal(&mut mutter)[0], Event::Closed(_)));
+        assert_eq!(fake.state().monitors.len(), 3);
+        let applied = fake.state().applied;
+        let refused = mutter.apply(&known, &known.areas);
+        assert!(matches!(refused, Err(Fault::Refused(_))), "{refused:?}");
+        assert_eq!(fake.state().applied, applied, "GNOME wasn't even asked");
+        let turned = mutter.turn("Meta-1", Orientation::Portrait);
+        assert!(matches!(turned, Err(Fault::Refused(_))), "{turned:?}");
+        mutter.make_primary("DP-1").unwrap();
+    }
+
+    /// Another program's may have had the same connector just before.
+    #[test]
+    fn tells_its_own_monitor_from_the_one_before() {
+        let fake = Fake::new();
+        let mut other = fake.connect();
+        other.add(&[mode(800, 600, 60)]).unwrap();
+        let mut mutter = fake.connect();
+        fake.state().busy = Duration::from_secs(60);
+        drop(other);
+        let late = Instant::now() + Duration::from_secs(5);
+        while !matches!(signal(&mut mutter)[0], Event::Closed(_)) {
+            assert!(Instant::now() < late, "it went on");
+        }
+        assert_eq!(fake.monitor("Meta-0").unwrap().mode, mode(800, 600, 60));
+        let lease = mutter.add(&[mode(1920, 1080, 60)]).unwrap();
+        assert_eq!(lease.connector, "Meta-0");
+        assert_eq!(fake.monitor("Meta-0").unwrap().mode, mode(1920, 1080, 60));
     }
 
     /// One that was the primary one goes on saying so.

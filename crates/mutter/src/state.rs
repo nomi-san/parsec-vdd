@@ -3,6 +3,8 @@
 use vdd_core::Mode;
 use vdd_session::bus::{In, Out, Value};
 
+use crate::mutter::Lease;
+
 /// The monitors there are, and the areas of the desktop they show.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct State {
@@ -83,6 +85,14 @@ impl Timing {
     }
 }
 
+impl Monitor {
+    /// Whether it's the same one: virtual ones come after each other at one
+    /// connector.
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        self.connector == other.connector && self.serial == other.serial
+    }
+}
+
 impl Area {
     /// The monitor it goes by, where more than one show it.
     pub fn first(&self) -> Option<&str> {
@@ -95,6 +105,12 @@ impl Area {
 }
 
 impl State {
+    /// Whether this virtual monitor is listed.
+    pub(crate) fn has(&self, lease: &Lease) -> bool {
+        self.monitor(&lease.connector)
+            .is_some_and(|one| one.serial == lease.serial)
+    }
+
     pub fn monitor(&self, connector: &str) -> Option<&Monitor> {
         self.monitors.iter().find(|one| one.connector == connector)
     }

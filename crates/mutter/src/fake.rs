@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::os::fd::AsFd;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use vdd_core::Mode;
 use vdd_session::Fault;
@@ -51,6 +51,8 @@ pub struct FakeMonitor {
     number: usize,
     /// 1 is HDR.
     pub color: u32,
+    /// Its session ended, and it with it: it's only listed still.
+    ended: bool,
 }
 
 #[derive(Debug)]
@@ -71,6 +73,11 @@ pub struct State {
     pub applied: usize,
     /// Why it takes no arrangement, if it doesn't.
     pub stubborn: bool,
+    /// How long it takes until it has nothing else to do: only then does it
+    /// look which of its virtual monitors ended.
+    pub busy: Duration,
+    /// When it does.
+    due: Option<Instant>,
     locked: bool,
     serial: u32,
     sessions: BTreeMap<String, Session>,
@@ -78,8 +85,8 @@ pub struct State {
     stored: BTreeMap<Vec<(String, String)>, Vec<FakeMonitor>>,
     counted: u32,
     connections: u32,
-    /// Every signal there was: its object, interface, name and body.
-    said: Vec<(String, &'static str, &'static str, Out)>,
+    /// Every signal there was.
+    said: Vec<Signal>,
 }
 
 /// The made-up GNOME; clones are the same one.
@@ -94,6 +101,8 @@ impl Fake {
             monitors: Vec::new(),
             applied: 0,
             stubborn: false,
+            busy: Duration::from_millis(40),
+            due: None,
             locked: false,
             serial: 1,
             sessions: BTreeMap::new(),
@@ -224,7 +233,13 @@ impl Fake {
         thread::spawn(move || {
             // Until the other end is gone.
             while turn(&mut bus, &state, shared, &own, &mut heard).is_some() {}
-            state.lock().unwrap().close(|session| session.owner == own);
+            let busy = {
+                let mut state = state.lock().unwrap();
+                state.close(|session| session.owner == own);
+                state.busy
+            };
+            thread::sleep(busy);
+            state.lock().unwrap().tidy_up();
         });
     }
 }
@@ -245,6 +260,8 @@ fn turn(
 ) -> Option<()> {
     while let Some(message) = bus.take().ok()? {
         let mut state = state.lock().unwrap();
+        // What happened before it's asked is said before the answer.
+        tell(bus, state.news(heard))?;
         if !message.is_call() {
             let mut args = In::new(&message.body);
             let (name, _was, now) = (args.string(), args.string(), args.string());
@@ -259,17 +276,25 @@ fn turn(
             Err((name, text)) => bus.refuse(&message, name, &text).ok()?,
         }
     }
-    let said = state.lock().unwrap().said.split_off(*heard).clone();
-    // Others have yet to hear it.
-    state.lock().unwrap().said.extend(said.iter().cloned());
-    *heard += said.len();
-    for (path, interface, member, body) in said {
-        bus.signal(&path, interface, member, &body).ok()?;
-    }
+    let news = {
+        let mut state = state.lock().unwrap();
+        state.tidy_up();
+        state.news(heard)
+    };
+    tell(bus, news)?;
     vdd_session::wait([bus.as_fd()], Some(Duration::from_millis(2))).ok()?;
     bus.read().ok()
 }
 
+fn tell(bus: &mut Bus, news: Vec<Signal>) -> Option<()> {
+    for (path, interface, member, body) in news {
+        bus.signal(&path, interface, member, &body).ok()?;
+    }
+    Some(())
+}
+
+/// Its object, interface, name and body.
+type Signal = (String, &'static str, &'static str, Out);
 type Answer = Result<Out, (&'static str, String)>;
 
 impl State {
@@ -283,6 +308,13 @@ impl State {
         let mut body = Out::default();
         write(&mut body);
         self.said.push((path.into(), interface, member, body));
+    }
+
+    /// What was said since the first `heard`.
+    fn news(&self, heard: &mut usize) -> Vec<Signal> {
+        let news = self.said[*heard..].to_vec();
+        *heard = self.said.len();
+        news
     }
 
     fn changed(&mut self) {
@@ -318,6 +350,7 @@ impl State {
             claims: false,
             number: 0,
             color: 0,
+            ended: false,
         });
         self.lay_out();
     }
@@ -325,6 +358,8 @@ impl State {
     /// The set of monitors is another: as it was stored for that, else side by
     /// side, each as it comes from its maker.
     fn lay_out(&mut self) {
+        self.monitors.retain(|one| !one.ended);
+        self.due = None;
         if let Some(stored) = self.stored.get(&self.set()) {
             return self.show(stored.clone());
         }
@@ -371,15 +406,25 @@ impl State {
         self.changed();
     }
 
-    /// End the sessions that `is` picks, and their monitors with them.
+    /// End the sessions that `is` picks, and their monitors with them, which
+    /// are listed until it finds the time.
     fn close(&mut self, is: impl Fn(&Session) -> bool) {
         let ended: Vec<_> = self.sessions.extract_if(.., |_, one| is(one)).collect();
         for (path, session) in ended {
             self.say(&path, SESSION, "Closed", |_| {});
-            if let Some(connector) = session.connector {
-                self.monitors.retain(|one| one.connector != connector);
-                self.lay_out();
+            for one in &mut self.monitors {
+                if session.connector.as_ref() == Some(&one.connector) {
+                    one.ended = true;
+                    self.due = self.due.or(Some(Instant::now() + self.busy));
+                }
             }
+        }
+    }
+
+    /// Drop the monitors that ended, once there's time for that.
+    fn tidy_up(&mut self) {
+        if self.due.is_some_and(|due| Instant::now() >= due) {
+            self.lay_out();
         }
     }
 
@@ -430,7 +475,8 @@ impl State {
                         let modes = session.modes.clone();
                         let there = |n: &u32| {
                             let name = format!("Meta-{n}");
-                            self.monitors.iter().all(|one| one.connector != name)
+                            let mut monitors = self.monitors.iter();
+                            monitors.all(|one| one.ended || one.connector != name)
                         };
                         let free = (0..).find(there).unwrap_or_default();
                         let connector = format!("Meta-{free}");
@@ -576,6 +622,10 @@ impl State {
             }
         }
         verify(&next).map_err(no)?;
+        let ended = next.iter().find(|one| one.on && one.ended);
+        if let Some(FakeMonitor { connector, .. }) = ended {
+            panic!("GNOME crashes: it's to show {connector}, which ended");
+        }
         self.show(next);
         Ok(())
     }
