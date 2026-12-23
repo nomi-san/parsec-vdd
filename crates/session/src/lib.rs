@@ -6,7 +6,9 @@
 
 pub mod bus;
 pub mod folders;
+pub mod menu;
 mod socket;
+pub mod tray;
 
 pub use socket::{Socket, wait};
 

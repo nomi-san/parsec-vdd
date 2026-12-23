@@ -1,6 +1,6 @@
 //! The session's message bus (D-Bus), as much of it as ParsecDisplay needs:
-//! calls and their answers, a name of our own, and answering the calls made
-//! to it.
+//! calls and their answers, a name of our own, answering the calls made to
+//! it, and signals.
 //!
 //! By hand: what's needed is a few calls on a few interfaces, where a client
 //! library brings an executor and a code generator. The tests hold the
@@ -42,6 +42,7 @@ const LARGEST: usize = 1 << 20;
 const CALL: u8 = 1;
 const RETURN: u8 = 2;
 const ERROR: u8 = 3;
+const SIGNAL: u8 = 4;
 
 /// The flag of a message that wants no answer.
 const NO_ANSWER: u8 = 1;
@@ -116,6 +117,11 @@ impl Message {
     pub fn is(&self, interface: &str, member: &str) -> bool {
         self.member.as_deref() == Some(member)
             && self.interface.as_deref().is_none_or(|i| i == interface)
+    }
+
+    /// Who sent it, by the bus' own name for the connection.
+    pub fn sender(&self) -> Option<&str> {
+        self.sender.as_deref()
     }
 }
 
@@ -285,6 +291,22 @@ impl Bus {
             .map(drop)
     }
 
+    /// Tell whoever listens that something happened to the object at `path`.
+    pub fn signal(
+        &mut self,
+        path: &str,
+        interface: &str,
+        member: &str,
+        body: &Out,
+    ) -> Result<(), Fault> {
+        let fields = [
+            (PATH, "o", path),
+            (INTERFACE, "s", interface),
+            (MEMBER, "s", member),
+        ];
+        self.send(SIGNAL, &fields, None, body).map(drop)
+    }
+
     fn send(
         &mut self,
         kind: u8,
@@ -437,6 +459,18 @@ fn length(len: usize) -> u32 {
     u32::try_from(len).unwrap_or(u32::MAX)
 }
 
+/// A value that says its own kind.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Value<'a> {
+    U32(u32),
+    I32(i32),
+    Bool(bool),
+    F64(f64),
+    Text(&'a str),
+    /// An object's path.
+    Path(&'a str),
+}
+
 /// A body being written, with the signature that goes with it: the bus hangs
 /// up on one that says something else than the body holds.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -452,10 +486,92 @@ impl Out {
         self
     }
 
+    pub fn i32(&mut self, value: i32) -> &mut Self {
+        self.signature.push('i');
+        self.raw.u32(value.cast_unsigned());
+        self
+    }
+
+    pub fn bool(&mut self, value: bool) -> &mut Self {
+        self.signature.push('b');
+        self.raw.u32(value.into());
+        self
+    }
+
     pub fn string(&mut self, text: &str) -> &mut Self {
         self.signature.push('s');
         self.raw.string(text);
         self
+    }
+
+    pub fn bytes(&mut self, bytes: &[u8]) -> &mut Self {
+        self.signature.push_str("ay");
+        self.raw.u32(length(bytes.len()));
+        self.raw.0.extend_from_slice(bytes);
+        self
+    }
+
+    /// A value with its kind.
+    pub fn value(&mut self, value: Value<'_>) -> &mut Self {
+        self.signature.push('v');
+        match value {
+            Value::U32(value) => self.raw.signature("u").u32(value),
+            Value::I32(value) => self.raw.signature("i").u32(value.cast_unsigned()),
+            Value::Bool(value) => self.raw.signature("b").u32(value.into()),
+            Value::F64(value) => self.raw.signature("d").f64(value),
+            Value::Text(text) => self.raw.signature("s").string(text),
+            Value::Path(path) => self.raw.signature("o").string(path),
+        };
+        self
+    }
+
+    /// The same for what is made of more than one: `write` writes what
+    /// `signature` says.
+    pub fn variant(&mut self, signature: &str, write: impl FnOnce(&mut Self)) -> &mut Self {
+        self.raw.signature(signature);
+        let written = self.within(write);
+        debug_assert_eq!(written, signature);
+        self.signature.push('v');
+        self
+    }
+
+    /// Any number of values, each of the kind `of`.
+    pub fn array(&mut self, of: &str, write: impl FnOnce(&mut Self)) -> &mut Self {
+        let element = match of.as_bytes().first() {
+            Some(b'(' | b'{' | b'd' | b't' | b'x') => 8,
+            Some(b'v' | b'y' | b'g') => 1,
+            _ => 4,
+        };
+        let open = self.raw.open(element);
+        let written = self.within(write);
+        self.raw.close(open);
+        debug_assert_eq!(written, of.repeat(written.len() / of.len()));
+        self.signature.push('a');
+        self.signature.push_str(of);
+        self
+    }
+
+    pub fn structure(&mut self, write: impl FnOnce(&mut Self)) -> &mut Self {
+        self.raw.pad(8);
+        let written = self.within(write);
+        self.signature.push_str(&format!("({written})"));
+        self
+    }
+
+    /// An entry of a dictionary, which is an array of them: its key, then its
+    /// value.
+    pub fn entry(&mut self, write: impl FnOnce(&mut Self)) -> &mut Self {
+        self.raw.pad(8);
+        let written = self.within(write);
+        self.signature.push_str(&format!("{{{written}}}"));
+        self
+    }
+
+    /// Write something inside another: the signature of that alone.
+    fn within(&mut self, write: impl FnOnce(&mut Self)) -> String {
+        let outer = std::mem::take(&mut self.signature);
+        write(self);
+        std::mem::replace(&mut self.signature, outer)
     }
 }
 
@@ -471,6 +587,12 @@ impl Raw {
 
     fn u32(&mut self, value: u32) -> &mut Self {
         self.pad(4);
+        self.0.extend_from_slice(&value.to_le_bytes());
+        self
+    }
+
+    fn f64(&mut self, value: f64) -> &mut Self {
+        self.pad(8);
         self.0.extend_from_slice(&value.to_le_bytes());
         self
     }
@@ -499,12 +621,21 @@ impl Raw {
 
     /// An array whose elements are aligned to `element`.
     fn array(&mut self, element: usize, write: impl FnOnce(&mut Self)) {
+        let open = self.open(element);
+        write(self);
+        self.close(open);
+    }
+
+    /// Begin an array: where its length goes, and where its elements start.
+    fn open(&mut self, element: usize) -> (usize, usize) {
         self.u32(0);
         let at = self.0.len() - 4;
         // Its length leaves out what pads its first element.
         self.pad(element);
-        let start = self.0.len();
-        write(self);
+        (at, self.0.len())
+    }
+
+    fn close(&mut self, (at, start): (usize, usize)) {
         let len = length(self.0.len() - start).to_le_bytes();
         self.0[at..at + 4].copy_from_slice(&len);
     }
@@ -530,9 +661,65 @@ impl<'a> In<'a> {
         Some(u32::from_le_bytes(bytes.try_into().ok()?))
     }
 
+    pub fn i32(&mut self) -> Option<i32> {
+        self.u32().map(u32::cast_signed)
+    }
+
     pub fn string(&mut self) -> Option<&'a str> {
         let len = self.u32()? as usize;
         self.text(len)
+    }
+
+    /// An array of numbers.
+    pub fn i32s(&mut self) -> Option<Vec<i32>> {
+        let end = self.u32()? as usize;
+        let end = self
+            .at
+            .checked_add(end)
+            .filter(|end| *end <= self.bytes.len())?;
+        let mut values = Vec::new();
+        while self.at < end {
+            values.push(self.i32()?);
+        }
+        Some(values)
+    }
+
+    /// A value that says its own kind: none where it's of another than
+    /// [`Value`] has.
+    pub fn value(&mut self) -> Option<Value<'a>> {
+        Some(match self.signature()? {
+            "u" => Value::U32(self.u32()?),
+            "i" => Value::I32(self.i32()?),
+            "b" => Value::Bool(self.u32()? != 0),
+            "s" => Value::Text(self.string()?),
+            "o" => Value::Path(self.string()?),
+            "d" => {
+                let at = self.at.next_multiple_of(8);
+                let bytes = self.bytes.get(at..at + 8)?;
+                self.at = at + 8;
+                Value::F64(f64::from_le_bytes(bytes.try_into().ok()?))
+            }
+            _ => return None,
+        })
+    }
+
+    /// A dictionary from words to values, up to the first of a kind that
+    /// [`Value`] hasn't.
+    pub fn dictionary(&mut self) -> Vec<(&'a str, Value<'a>)> {
+        let mut entries = Vec::new();
+        let Some(len) = self.u32() else {
+            return entries;
+        };
+        self.at = self.at.next_multiple_of(8);
+        let end = self.at.saturating_add(len as usize).min(self.bytes.len());
+        while self.at < end {
+            self.at = self.at.next_multiple_of(8);
+            let (Some(key), Some(value)) = (self.string(), self.value()) else {
+                break;
+            };
+            entries.push((key, value));
+        }
+        entries
     }
 
     fn signature(&mut self) -> Option<&'a str> {
@@ -625,6 +812,57 @@ mod tests {
         assert_eq!(read.u32(), None, "nothing left");
         // A length past the end is no string.
         assert_eq!(In::new(&[200, 0, 0, 0, b'x']).string(), None);
+    }
+
+    #[test]
+    fn writes_values_within_values_and_reads_them() {
+        let mut body = Out::default();
+        body.u32(1).array("{sv}", |out| {
+            out.entry(|out| {
+                out.string("width").value(Value::U32(1920));
+            });
+            out.entry(|out| {
+                out.string("scale").value(Value::F64(1.5));
+            });
+            out.entry(|out| {
+                out.string("name").value(Value::Text("DP-1"));
+            });
+            out.entry(|out| {
+                out.string("list").variant("ai", |out| {
+                    out.array("i", |out| {
+                        out.i32(-7).i32(8);
+                    });
+                });
+            });
+        });
+        assert_eq!(body.signature, "ua{sv}");
+        let mut read = In::new(&body.raw.0);
+        assert_eq!(read.u32(), Some(1));
+        let expected = [
+            ("width", Value::U32(1920)),
+            ("scale", Value::F64(1.5)),
+            ("name", Value::Text("DP-1")),
+        ];
+        assert_eq!(read.dictionary(), expected, "up to what it can't read");
+
+        let mut body = Out::default();
+        body.structure(|out| {
+            out.i32(-1).bytes(b"abc").bool(true);
+        })
+        .array("i", |out| {
+            out.i32(5).i32(-6);
+        })
+        .array("(ii)", |_| {})
+        .value(Value::Path("/a"));
+        assert_eq!(body.signature, "(iayb)aia(ii)v");
+        let mut read = In::new(&body.raw.0);
+        assert_eq!((read.i32(), read.u32()), (Some(-1), Some(3)));
+        read.at += 3;
+        assert_eq!(read.u32(), Some(1), "after what pads it");
+        assert_eq!(read.i32s(), Some(vec![5, -6]));
+        assert_eq!(read.u32(), Some(0));
+        read.at = read.at.next_multiple_of(8);
+        assert_eq!(read.value(), Some(Value::Path("/a")));
     }
 
     #[test]
