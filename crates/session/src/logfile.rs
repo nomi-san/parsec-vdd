@@ -1,6 +1,6 @@
-//! The background service's log: a line an event, its time first, in UTC. It
-//! goes to the error output, which systemd keeps in the journal, and to a
-//! file, for a service that something else started.
+//! A program's log: a line an event, its time first, in UTC. It goes to the
+//! error output, which systemd keeps in the journal, and to a file, for a
+//! program that something else started.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -8,22 +8,23 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::folders;
 use log::{Level, LevelFilter, Log, Metadata, Record};
-use vdd_session::folders;
 
 /// The size past which a start moves the file aside and begins another.
 const LIMIT: u64 = 1 << 20;
 
-/// `vdd.log` in the state folder.
-pub fn path() -> Option<PathBuf> {
-    folders::state().map(|folder| folder.join("vdd.log"))
+/// The log of this name, in the state folder.
+pub fn path(name: &str) -> Option<PathBuf> {
+    folders::state().map(|folder| folder.join(name))
 }
 
 struct Lines(Option<Mutex<File>>);
 
-/// Log from `Info` up, for as long as the program runs.
-pub fn install() {
-    let file = path().and_then(|path| open(&path));
+/// Log from `Info` up to the file of this name, for as long as the program
+/// runs.
+pub fn install(name: &str) {
+    let file = path(name).and_then(|path| open(&path));
     let lines = Box::leak(Box::new(Lines(file.map(Mutex::new))));
     if log::set_logger(lines).is_ok() {
         log::set_max_level(LevelFilter::Info);

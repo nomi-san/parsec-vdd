@@ -6,6 +6,7 @@
 
 pub mod bus;
 pub mod folders;
+pub mod logfile;
 pub mod menu;
 mod socket;
 pub mod tray;

@@ -13,7 +13,6 @@ macro_rules! say {
     }};
 }
 
-mod log;
 mod service;
 
 use vdd_core::{Driver, Error, ModeChange, VirtualDisplay};

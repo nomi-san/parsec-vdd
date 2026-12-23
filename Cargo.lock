@@ -1858,6 +1858,7 @@ dependencies = [
 name = "vdd-session"
 version = "2.0.0-beta.1"
 dependencies = [
+ "log",
  "rustix 1.1.6",
 ]
 

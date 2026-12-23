@@ -10,11 +10,10 @@ use vdd_core::{Driver, settings};
 use vdd_kwin::Kwin;
 use vdd_kwin::service::{self, SERVICE};
 use vdd_session::bus::{self, Bus, Out};
-use vdd_session::folders;
-
-use super::log;
+use vdd_session::{folders, logfile};
 
 const UNIT: &str = "parsec-display.service";
+const LOG: &str = "vdd.log";
 /// How many of the log's last lines the status shows.
 const LINES: usize = 10;
 
@@ -48,12 +47,12 @@ pub fn main(args: &[String]) -> Result<(), String> {
 fn run(restore: bool) -> Result<(), String> {
     // Whatever becomes of the terminal it was started from.
     vdd_session::detach();
-    log::install();
-    ::log::info!("vdd {} begins", env!("CARGO_PKG_VERSION"));
+    logfile::install(LOG);
+    log::info!("vdd {} begins", env!("CARGO_PKG_VERSION"));
     let ended = service::run(restore);
     match &ended {
-        Ok(()) => ::log::info!("vdd ends"),
-        Err(why) => ::log::error!("vdd ends: {why}"),
+        Ok(()) => log::info!("vdd ends"),
+        Err(why) => log::error!("vdd ends: {why}"),
     }
     ended
 }
@@ -144,7 +143,7 @@ fn status() -> Result<(), String> {
     if let Some(file) = settings::file() {
         say!("Settings: {}", file.display());
     }
-    let Some(path) = log::path() else {
+    let Some(path) = logfile::path(LOG) else {
         return Ok(());
     };
     say!("Log: {}", path.display());
