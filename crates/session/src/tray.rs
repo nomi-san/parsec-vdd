@@ -8,6 +8,7 @@
 
 use std::time::Duration;
 
+use crate::Picture;
 use crate::bus::{self, Bus, DAEMON, Fault, In, Message, Out, Peer, Value};
 use crate::menu::Entry;
 
@@ -32,14 +33,6 @@ const WITHIN: Duration = Duration::from_secs(5);
 const ROOT: i32 = 0;
 const PLACES: i32 = 1 << 20;
 
-/// The icon at one size, its pixels as RGBA.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Picture {
-    pub width: u32,
-    pub height: u32,
-    pub rgba: Vec<u8>,
-}
-
 /// What a message to the tray comes to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Heard<P> {
@@ -59,6 +52,7 @@ pub struct Tray<P> {
     /// The app's, by which a panel remembers what a person set for it.
     id: String,
     title: String,
+    /// At each size there is.
     icon: Vec<Picture>,
     menu: Vec<Entry<P>>,
     /// What was ever in the menu; its place here, from 1, is its number.

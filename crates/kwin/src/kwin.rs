@@ -87,8 +87,10 @@ mod op {
     // kde_output_configuration_v2
     pub const ENABLE: u16 = 0;
     pub const SET_MODE: u16 = 1;
+    pub const SET_TRANSFORM: u16 = 2;
     pub const APPLY: u16 = 5;
     pub const DESTROY_CONFIGURATION: u16 = 6;
+    pub const SET_PRIORITY: u16 = 11;
     pub const SET_CUSTOM_MODES: u16 = 28;
     pub const APPLIED: u16 = 0;
     pub const FAILED: u16 = 1;
@@ -367,7 +369,7 @@ impl KWin {
             self.wire.send(list, op::ADD_MODE, &Args::default())?;
         }
         let args = Args::default().u32(device).u32(list);
-        let answer = self.configure(op::SET_CUSTOM_MODES, &args);
+        let answer = self.configure(&[(op::SET_CUSTOM_MODES, args)]);
         self.wire
             .send(list, op::DESTROY_MODE_LIST, &Args::default())?;
         answer?;
@@ -382,7 +384,39 @@ impl KWin {
             .find(mode)
             .ok_or_else(|| Fault::Refused(format!("{output} has no mode of {mode}.")))?;
         let args = Args::default().u32(device).u32(wanted);
-        self.configure(op::SET_MODE, &args)?;
+        self.configure(&[(op::SET_MODE, args)])?;
+        self.settle()
+    }
+
+    /// Turn an output.
+    pub fn turn(&mut self, output: &str, orientation: Orientation) -> Result<(), Fault> {
+        let args = Args::default()
+            .u32(self.device(output)?)
+            .i32(orientation as i32);
+        self.configure(&[(op::SET_TRANSFORM, args)])?;
+        self.settle()
+    }
+
+    /// Make an output the primary one; the others keep their order after it.
+    pub fn make_primary(&mut self, output: &str) -> Result<(), Fault> {
+        let first = self.device(output)?;
+        let place = |name: &str| self.order.iter().position(|one| one == name);
+        let mut others: Vec<(usize, u32)> = self
+            .outputs
+            .iter()
+            .filter(|(device, one)| **device != first && one.whole && one.enabled)
+            .map(|(device, one)| (place(&one.name).unwrap_or(usize::MAX), *device))
+            .collect();
+        others.sort_unstable();
+        let priorities = std::iter::once(first).chain(others.into_iter().map(|(_, device)| device));
+        let changes: Vec<_> = priorities
+            .zip(1..)
+            .map(|(device, priority)| {
+                let args = Args::default().u32(device).u32(priority);
+                (op::SET_PRIORITY, args)
+            })
+            .collect();
+        self.configure(&changes)?;
         self.settle()
     }
 
@@ -390,7 +424,7 @@ impl KWin {
     /// its name so.
     pub fn enable(&mut self, output: &str) -> Result<(), Fault> {
         let args = Args::default().u32(self.device(output)?).i32(1);
-        self.configure(op::ENABLE, &args)?;
+        self.configure(&[(op::ENABLE, args)])?;
         self.settle()
     }
 
@@ -429,15 +463,18 @@ impl KWin {
             .ok_or_else(|| Fault::Refused(format!("KWin has no {output}.")))
     }
 
-    /// Change one thing of the outputs, and wait for KWin's word on it.
-    fn configure(&mut self, request: u16, args: &Args) -> Result<(), Fault> {
+    /// Change something of the outputs, all of it or nothing, and wait for
+    /// KWin's word on it.
+    fn configure(&mut self, changes: &[(u16, Args)]) -> Result<(), Fault> {
         let Some((management, _)) = self.management else {
             return Err(Fault::Refused("KWin sets no modes.".into()));
         };
         let configuration = self.object(Kind::Configuration(None));
         let new = Args::default().u32(configuration);
         self.wire.send(management, op::CREATE_CONFIGURATION, &new)?;
-        self.wire.send(configuration, request, args)?;
+        for (request, args) in changes {
+            self.wire.send(configuration, *request, args)?;
+        }
         self.wire.send(configuration, op::APPLY, &Args::default())?;
         let waited = self.until(|kwin| {
             !matches!(
@@ -788,6 +825,26 @@ mod tests {
             let output = kwin.output("Virtual-One").unwrap();
             assert_eq!(output.modes().count(), 3);
             assert_eq!(output.mode(), Some(phone));
+        }
+    }
+
+    #[test]
+    fn turns_a_display_and_makes_it_the_primary_one() {
+        for plasma in Plasma::ALL {
+            let fake = Fake::new(plasma);
+            fake.plug("DP-2");
+            let mut kwin = fake.connect();
+            kwin.add("One", "One", (1920, 1080)).unwrap();
+            kwin.turn("Virtual-One", Orientation::Portrait).unwrap();
+            let one = kwin.output("Virtual-One").unwrap();
+            assert_eq!(one.orientation, Orientation::Portrait);
+            assert_eq!(fake.output("Virtual-One").unwrap().transform, 1);
+
+            kwin.make_primary("Virtual-One").unwrap();
+            assert_eq!(kwin.order, ["Virtual-One", "DP-1", "DP-2"], "{plasma:?}");
+            kwin.make_primary("DP-2").unwrap();
+            assert_eq!(kwin.order, ["DP-2", "Virtual-One", "DP-1"]);
+            assert!(kwin.make_primary("DP-3").is_err());
         }
     }
 

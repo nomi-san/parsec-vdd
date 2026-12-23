@@ -56,6 +56,7 @@ const REPLY_SERIAL: u8 = 5;
 const DESTINATION: u8 = 6;
 const SENDER: u8 = 7;
 const SIGNATURE: u8 = 8;
+const FILES: u8 = 9;
 
 /// Whom a call goes to: the name, its object, and the interface there.
 #[derive(Debug, Clone, Copy)]
@@ -132,6 +133,8 @@ pub struct Bus {
     serial: u32,
     /// What came while an answer was waited for.
     waiting: VecDeque<Message>,
+    /// The bus passes files on.
+    files: bool,
 }
 
 impl Bus {
@@ -155,6 +158,7 @@ impl Bus {
             socket: Socket::new(stream).map_err(lost)?,
             serial: 0,
             waiting: VecDeque::new(),
+            files: false,
         };
         bus.authenticate()?;
         // The bus takes no other call before this one.
@@ -167,23 +171,28 @@ impl Bus {
     fn authenticate(&mut self) -> Result<(), Fault> {
         let uid = rustix::process::getuid().as_raw().to_string();
         let hex: String = uid.bytes().map(|byte| format!("{byte:02x}")).collect();
-        self.socket
-            .write(format!("\0AUTH EXTERNAL {hex}\r\n").as_bytes())
-            .map_err(lost)?;
+        let line = self.handshake(&format!("\0AUTH EXTERNAL {hex}\r\n"))?;
+        if !line.starts_with("OK ") {
+            return Err(Fault::Lost(format!("it refused us: {}", line.trim())));
+        }
+        let line = self.handshake("NEGOTIATE_UNIX_FD\r\n")?;
+        self.files = line.starts_with("AGREE_UNIX_FD");
+        self.socket.write(b"BEGIN\r\n").map_err(lost)
+    }
+
+    /// Say a line, and hear the one that answers it.
+    fn handshake(&mut self, line: &str) -> Result<String, Fault> {
+        self.socket.write(line.as_bytes()).map_err(lost)?;
         let deadline = Instant::now() + DAEMON_WITHIN;
-        let line = loop {
+        loop {
             if let Some(end) = self.socket.pending().iter().position(|b| *b == b'\n') {
-                break self.socket.take(end + 1);
+                let line = self.socket.take(end + 1);
+                return Ok(String::from_utf8_lossy(&line).into_owned());
             }
             if !self.socket.read(deadline).map_err(lost)? {
                 return Err(Fault::Lost("no answer to the handshake".into()));
             }
-        };
-        if !line.starts_with(b"OK ") {
-            let line = String::from_utf8_lossy(&line);
-            return Err(Fault::Lost(format!("it refused us: {}", line.trim())));
         }
-        self.socket.write(b"BEGIN\r\n").map_err(lost)
     }
 
     /// Call a method and wait for its answer, at most `within`: its body. What
@@ -195,6 +204,22 @@ impl Bus {
         body: &Out,
         within: Duration,
     ) -> Result<Vec<u8>, Fault> {
+        self.call_with(to, member, body, None, within)
+    }
+
+    /// The same, giving the other end `file`, which `body` has as its
+    /// [`Out::file`].
+    pub fn call_with(
+        &mut self,
+        to: Peer<'_>,
+        member: &str,
+        body: &Out,
+        file: Option<BorrowedFd<'_>>,
+        within: Duration,
+    ) -> Result<Vec<u8>, Fault> {
+        if file.is_some() && !self.files {
+            return Err(Fault::Lost("it passes no files on".into()));
+        }
         let deadline = Instant::now() + within;
         let fields = [
             (PATH, "o", to.path),
@@ -202,7 +227,7 @@ impl Bus {
             (MEMBER, "s", member),
             (DESTINATION, "s", to.name),
         ];
-        let serial = self.send(CALL, &fields, None, body)?;
+        let serial = self.send(CALL, &fields, None, body, file)?;
         loop {
             while let Some(message) = self.parse()? {
                 if message.reply_to != Some(serial) {
@@ -274,7 +299,7 @@ impl Bus {
         }
         let to = call.sender.clone().unwrap_or_default();
         let fields = [(DESTINATION, "s", to.as_str())];
-        self.send(RETURN, &fields, Some(call.serial), body)
+        self.send(RETURN, &fields, Some(call.serial), body, None)
             .map(drop)
     }
 
@@ -287,7 +312,7 @@ impl Bus {
         let fields = [(DESTINATION, "s", to.as_str()), (ERROR_NAME, "s", name)];
         let mut body = Out::default();
         body.string(text);
-        self.send(ERROR, &fields, Some(call.serial), &body)
+        self.send(ERROR, &fields, Some(call.serial), &body, None)
             .map(drop)
     }
 
@@ -304,7 +329,7 @@ impl Bus {
             (INTERFACE, "s", interface),
             (MEMBER, "s", member),
         ];
-        self.send(SIGNAL, &fields, None, body).map(drop)
+        self.send(SIGNAL, &fields, None, body, None).map(drop)
     }
 
     fn send(
@@ -313,12 +338,17 @@ impl Bus {
         fields: &[(u8, &str, &str)],
         reply_to: Option<u32>,
         body: &Out,
+        file: Option<BorrowedFd<'_>>,
     ) -> Result<u32, Fault> {
         // Zero is no serial.
         self.serial = self.serial.checked_add(1).unwrap_or(1);
         let flags = if kind == CALL { 0 } else { NO_ANSWER };
         let message = marshal(kind, flags, self.serial, fields, reply_to, body);
-        self.socket.write(&message).map_err(lost)?;
+        match file {
+            Some(file) => self.socket.write_with(&message, file),
+            None => self.socket.write(&message),
+        }
+        .map_err(lost)?;
         Ok(self.serial)
     }
 
@@ -380,6 +410,9 @@ fn marshal(
             // A signature's length is one byte, where a string's is four. As a
             // string the bus hangs up on it, saying nothing.
             out.field(SIGNATURE, "g").signature(&body.signature);
+        }
+        if body.signature.contains('h') {
+            out.field(FILES, "u").u32(1);
         }
     });
     out.pad(8);
@@ -495,6 +528,13 @@ impl Out {
     pub fn bool(&mut self, value: bool) -> &mut Self {
         self.signature.push('b');
         self.raw.u32(value.into());
+        self
+    }
+
+    /// The file that goes with the call, of which there is one.
+    pub fn file(&mut self) -> &mut Self {
+        self.signature.push('h');
+        self.raw.u32(0);
         self
     }
 

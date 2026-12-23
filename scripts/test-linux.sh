@@ -63,8 +63,8 @@ session fake cargo test --locked -p vdd-session -p vdd-kwin --lib -- --ignored -
 
 mkdir -p "$own/kwin/run"
 ln -s "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pipewire-0" "$own/kwin/run/pipewire-0"
-# Up to Plasma 6.7 this stands in for the .desktop file KWin wants.
-export KWIN_WAYLAND_NO_PERMISSION_CHECKS=1
+# Up to Plasma 6.7 these stand in for the .desktop file KWin wants.
+export KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1
 # shellcheck disable=SC2016
 session kwin bash -c '
     kwin_wayland --virtual --no-lockscreen --no-global-shortcuts --no-kactivities \

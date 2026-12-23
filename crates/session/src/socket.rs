@@ -1,13 +1,15 @@
 //! A socket read in pieces. What has come and isn't taken yet stays, so a
 //! message that a time-out cuts in two is whole once its rest comes.
 
-use std::io::{self, Read, Write};
+use std::io::{self, IoSlice, Read, Write};
+use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
+use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
 
 /// How long the other end may take nothing before a write gives up.
 const WRITE_WITHIN: Duration = Duration::from_secs(5);
@@ -29,6 +31,19 @@ impl Socket {
 
     pub fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.stream.write_all(bytes)
+    }
+
+    /// The same, and give the other end `file`, which it gets as one of its
+    /// own.
+    pub fn write_with(&mut self, bytes: &[u8], file: BorrowedFd<'_>) -> io::Result<()> {
+        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+        let mut beside = SendAncillaryBuffer::new(&mut space);
+        let files = [file];
+        beside.push(SendAncillaryMessage::ScmRights(&files));
+        let bytes_first = [IoSlice::new(bytes)];
+        // It goes with the first of the bytes.
+        let sent = sendmsg(&self.stream, &bytes_first, &mut beside, SendFlags::empty())?;
+        self.stream.write_all(&bytes[sent..])
     }
 
     /// Wait until `deadline` for more to come: false when nothing did, an

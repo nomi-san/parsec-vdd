@@ -7,8 +7,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use vdd_core::{
-    DeviceState, Driver, DriverKind, DriverStatus, Error, Gpu, GpuApplied, GpuTarget, ModeChange,
-    VirtualDisplay,
+    DeviceState, Driver, DriverKind, DriverStatus, Error, Gpu, GpuApplied, GpuTarget, Mode,
+    ModeChange, Orientation, VirtualDisplay,
 };
 use vdd_session::bus::{self, Bus, In, Out, Peer};
 use vdd_session::folders;
@@ -16,7 +16,7 @@ use vdd_session::folders;
 use crate::kwin::{Fault, KWin, Output};
 use crate::record::Entry;
 use crate::service::{self, ADD, REMOVE, RENAME, SERVICE, SET_MODE};
-use crate::{MOST, number_of, record, shown_name};
+use crate::{MOST, modes, number_of, record, shown_name};
 
 /// How long a request may take: a first one also waits for KWin to let `vdd`
 /// in.
@@ -27,6 +27,52 @@ const START_WITHIN: Duration = Duration::from_secs(10);
 /// KWin.
 #[derive(Debug, Clone, Copy)]
 pub struct Kwin;
+
+/// The modes to pick from for a display.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Offer {
+    pub modes: Vec<Mode>,
+    /// The one rate it has, where KWin gives it no other.
+    pub only_rate: Option<u32>,
+}
+
+/// What needs no `vdd` in the background: any program may change an output.
+impl Kwin {
+    /// The modes to pick from for a display. [`Driver::set_mode`] takes others
+    /// too.
+    pub fn offer(&self, display: &VirtualDisplay) -> Result<Offer, Error> {
+        let kwin = KWin::connect().map_err(failed)?;
+        let output = kwin
+            .output(&display.device_name)
+            .ok_or(Error::NotFound(display.index))?;
+        let takes_modes = output.takes_modes();
+        let mut modes: Vec<Mode> = if takes_modes {
+            output.modes().collect()
+        } else {
+            modes::offered(output.mode())
+                .into_iter()
+                .filter(|mode| mode.hz == modes::ONLY_RATE)
+                .collect()
+        };
+        // The largest first, and each once.
+        modes.sort_by_key(|mode| std::cmp::Reverse((mode.width, mode.height, mode.hz)));
+        modes.dedup();
+        Ok(Offer {
+            modes,
+            only_rate: (!takes_modes).then_some(modes::ONLY_RATE),
+        })
+    }
+
+    pub fn turn(&self, display: &VirtualDisplay, to: Orientation) -> Result<(), Error> {
+        let mut kwin = KWin::connect().map_err(failed)?;
+        kwin.turn(&display.device_name, to).map_err(failed)
+    }
+
+    pub fn make_primary(&self, display: &VirtualDisplay) -> Result<(), Error> {
+        let mut kwin = KWin::connect().map_err(failed)?;
+        kwin.make_primary(&display.device_name).map_err(failed)
+    }
+}
 
 impl Driver for Kwin {
     fn kind(&self) -> DriverKind {
@@ -92,7 +138,7 @@ impl Driver for Kwin {
     }
 
     fn set_mode(&self, display: &VirtualDisplay, change: ModeChange) -> Result<(), Error> {
-        let mode = change.apply(display.mode.unwrap_or(crate::modes::FIRST));
+        let mode = change.apply(display.mode.unwrap_or(modes::FIRST));
         let mut body = Out::default();
         body.u32(display.index)
             .u32(mode.width)
@@ -244,7 +290,7 @@ mod tests {
     fn names_a_display_kwin_has_no_name_for() {
         let named = |number, name: Option<&str>| Entry {
             number,
-            mode: crate::modes::FIRST,
+            mode: modes::FIRST,
             name: name.map(str::to_string),
         };
         let recorded = [named(1, Some("Living room")), named(2, None)];

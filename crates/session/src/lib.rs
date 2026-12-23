@@ -12,6 +12,14 @@ pub mod tray;
 
 pub use socket::{Socket, wait};
 
+/// A picture, its pixels as RGBA, row by row from the top.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
 /// Leave the terminal this program was started from, so that it outlives it.
 /// Nothing to do for one that systemd started.
 pub fn detach() {

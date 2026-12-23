@@ -63,6 +63,8 @@ pub struct FakeOutput {
     pub scale: f64,
     pub modes: Vec<FakeMode>,
     pub current: usize,
+    /// Its place in the order, once it was given one.
+    priority: u32,
     /// The connection whose screencast it lives with.
     owner: Option<u32>,
 }
@@ -219,6 +221,7 @@ impl State {
             scale: 1.0,
             modes,
             current: 0,
+            priority: u32::MAX,
             owner,
         };
         if let Some(kept) = self.memory.get(name) {
@@ -233,6 +236,11 @@ impl State {
             }
         }
         self.outputs.push(output);
+    }
+
+    /// The primary one first.
+    fn order(&mut self) {
+        self.outputs.sort_by_key(|output| output.priority);
     }
 
     fn keep(&mut self, number: u32) {
@@ -250,7 +258,7 @@ enum Obj {
     Device(u32),
     ModeOf(u32, FakeMode),
     Stream(u32),
-    Configuration(Option<Change>),
+    Configuration(Vec<Change>),
     ModeList {
         size: (u32, u32),
         rate: u32,
@@ -261,6 +269,9 @@ enum Obj {
 #[derive(Debug, Clone, PartialEq)]
 enum Change {
     On(u32, bool),
+    Turn(u32, u32),
+    /// 1 is the primary one's.
+    Priority(u32, u32),
     Mode(u32, FakeMode),
     CustomModes(u32, Vec<FakeMode>),
 }
@@ -332,7 +343,8 @@ impl Server {
         let object = self.objects.get(&request.object)?.clone();
         match (object, request.opcode) {
             (Obj::Management, 0) => {
-                self.objects.insert(args.u32()?, Obj::Configuration(None));
+                self.objects
+                    .insert(args.u32()?, Obj::Configuration(Vec::new()));
             }
             (Obj::Management, _) => {
                 let list = Obj::ModeList {
@@ -351,38 +363,48 @@ impl Server {
                 let mut state = self.state.lock().unwrap();
                 state.outputs.retain(|o| o.number != output);
             }
-            (Obj::Configuration(_), 0) => {
+            (Obj::Configuration(changes), opcode @ (0 | 2 | 11)) => {
                 let Obj::Device(output) = self.objects.get(&args.u32()?)?.clone() else {
-                    panic!("a device is turned on or off");
+                    panic!("a device is turned, on, off or round");
                 };
-                let change = Obj::Configuration(Some(Change::On(output, args.i32()? != 0)));
-                self.objects.insert(request.object, change);
+                let value = args.u32()?;
+                self.add(
+                    request.object,
+                    changes,
+                    match opcode {
+                        0 => Change::On(output, value != 0),
+                        2 => Change::Turn(output, value),
+                        _ => Change::Priority(output, value),
+                    },
+                );
             }
-            (Obj::Configuration(_), 1) => {
+            (Obj::Configuration(changes), 1) => {
                 let (Obj::Device(output), Obj::ModeOf(_, mode)) = (
                     self.objects.get(&args.u32()?)?.clone(),
                     self.objects.get(&args.u32()?)?.clone(),
                 ) else {
                     panic!("a mode is set of a device and its mode");
                 };
-                let change = Obj::Configuration(Some(Change::Mode(output, mode)));
-                self.objects.insert(request.object, change);
+                self.add(request.object, changes, Change::Mode(output, mode));
             }
-            (Obj::Configuration(_), 28) => {
+            (Obj::Configuration(changes), 28) => {
                 let (Obj::Device(output), Obj::ModeList { modes, .. }) = (
                     self.objects.get(&args.u32()?)?.clone(),
                     self.objects.get(&args.u32()?)?.clone(),
                 ) else {
                     panic!("a list is set of a device");
                 };
-                let change = Obj::Configuration(Some(Change::CustomModes(output, modes)));
-                self.objects.insert(request.object, change);
+                self.add(request.object, changes, Change::CustomModes(output, modes));
             }
             (Obj::Configuration(_), 5) if self.state.lock().unwrap().away => {
                 self.say(request.object, 1, Args::default())?;
             }
-            (Obj::Configuration(change), 5) => {
-                self.apply(&change?);
+            (Obj::Configuration(changes), 5) => {
+                assert!(!changes.is_empty(), "there is something to apply");
+                for change in &changes {
+                    self.apply(change);
+                }
+                self.state.lock().unwrap().order();
                 self.tell()?;
                 self.say(request.object, 0, Args::default())?;
             }
@@ -479,14 +501,25 @@ impl Server {
         }
     }
 
+    fn add(&mut self, configuration: u32, mut changes: Vec<Change>, change: Change) {
+        changes.push(change);
+        self.objects
+            .insert(configuration, Obj::Configuration(changes));
+    }
+
     fn apply(&mut self, change: &Change) {
         let mut state = self.state.lock().unwrap();
-        let (Change::On(number, _) | Change::Mode(number, _) | Change::CustomModes(number, _)) =
-            change;
+        let (Change::On(number, _)
+        | Change::Turn(number, _)
+        | Change::Priority(number, _)
+        | Change::Mode(number, _)
+        | Change::CustomModes(number, _)) = change;
         let output = state.outputs.iter_mut().find(|o| o.number == *number);
         let output = output.unwrap();
         match change {
             Change::On(_, on) => output.on = *on,
+            Change::Turn(_, transform) => output.transform = *transform,
+            Change::Priority(_, priority) => output.priority = *priority,
             Change::Mode(_, mode) => {
                 output.current = output.modes.iter().position(|m| m == mode).unwrap();
             }

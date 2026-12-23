@@ -11,13 +11,15 @@ pub mod modes;
 mod permission;
 mod record;
 pub mod service;
+mod shot;
 mod wire;
 
 #[cfg(test)]
 mod fake;
 
-pub use client::Kwin;
+pub use client::{Kwin, Offer};
 pub use kwin::{Fault, KWin, Output, output_name};
+pub use shot::capture;
 
 /// How many displays a person may have, numbered from 1.
 pub const MOST: u32 = 16;

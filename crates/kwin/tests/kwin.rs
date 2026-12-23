@@ -3,8 +3,8 @@
 
 #![cfg(target_os = "linux")]
 
-use vdd_core::Mode;
-use vdd_kwin::KWin;
+use vdd_core::{Mode, Orientation};
+use vdd_kwin::{KWin, capture};
 
 const fn mode(width: u32, height: u32, hz: u32) -> Mode {
     Mode { width, height, hz }
@@ -35,6 +35,23 @@ fn has_displays_as_the_made_up_one_does() {
         assert_eq!(kwin.output(NAME).unwrap().mode(), Some(phone));
         assert_eq!(kwin.output(NAME).unwrap().modes().count(), 3);
     }
+    // Turned, primary, and pictured as a person would see it.
+    let size = kwin.output(NAME).unwrap().mode().unwrap();
+    kwin.turn(NAME, Orientation::Portrait).unwrap();
+    assert_eq!(
+        kwin.output(NAME).unwrap().orientation,
+        Orientation::Portrait
+    );
+    let first = kwin.primary().unwrap().to_string();
+    kwin.make_primary(NAME).unwrap();
+    assert_eq!(kwin.primary(), Some(NAME));
+    let picture = capture(NAME).unwrap().expect("it lets us take one");
+    assert_eq!((picture.width, picture.height), (size.height, size.width));
+    let pixels = picture.width as usize * picture.height as usize;
+    assert_eq!(picture.rgba.len(), pixels * 4);
+    assert!(picture.rgba.chunks(4).all(|pixel| pixel[3] == 255));
+    kwin.make_primary(&first).unwrap();
+    kwin.turn(NAME, Orientation::Landscape).unwrap();
     kwin.remove("Test-1", stream).unwrap();
     assert!(kwin.output(NAME).is_none());
 
