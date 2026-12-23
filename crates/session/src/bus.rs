@@ -240,28 +240,70 @@ impl Bus {
             (DESTINATION, "s", to.name),
         ];
         let serial = self.send(CALL, &fields, None, body, file)?;
-        loop {
-            while let Some(message) = self.parse()? {
-                if message.reply_to != Some(serial) {
-                    self.waiting.push_back(message);
-                    continue;
-                }
-                return if message.kind == RETURN {
-                    Ok(message.body)
-                } else {
-                    Err(Fault::Refused {
-                        text: In::new(&message.body).string().unwrap_or_default().into(),
-                        name: message.error.unwrap_or_default(),
-                    })
-                };
-            }
-            if !self.socket.read(deadline).map_err(lost)? {
-                return Err(Fault::Refused {
-                    name: NO_REPLY.into(),
-                    text: format!("{} gave no answer", to.name),
-                });
+        self.answer_to(serial, to.name, deadline)
+    }
+
+    /// Make calls that say nothing more, all in one go: the other end has the
+    /// last of them before it turns to anything but calls. Their answers, in
+    /// the same order.
+    pub fn call_at_once(
+        &mut self,
+        calls: &[(Peer<'_>, &str)],
+        within: Duration,
+    ) -> Result<Vec<Result<Vec<u8>, Fault>>, Fault> {
+        let deadline = Instant::now() + within;
+        let mut messages = Vec::new();
+        let mut serials = Vec::new();
+        for (to, member) in calls {
+            let fields = [
+                (PATH, "o", to.path),
+                (INTERFACE, "s", to.interface),
+                (MEMBER, "s", member),
+                (DESTINATION, "s", to.name),
+            ];
+            let serial = self.next_serial();
+            messages.extend(marshal(CALL, 0, serial, &fields, None, &Out::default()));
+            serials.push(serial);
+        }
+        self.socket.write(&messages).map_err(lost)?;
+        let mut answers = Vec::new();
+        for (serial, (to, _)) in serials.into_iter().zip(calls) {
+            match self.answer_to(serial, to.name, deadline) {
+                Err(Fault::Lost(why)) => return Err(Fault::Lost(why)),
+                answer => answers.push(answer),
             }
         }
+        Ok(answers)
+    }
+
+    /// Wait for the answer to the call with this number.
+    fn answer_to(&mut self, serial: u32, name: &str, deadline: Instant) -> Result<Vec<u8>, Fault> {
+        let is = |message: &Message| message.reply_to == Some(serial);
+        // It may have come while the answer to another was waited for.
+        let came = self.waiting.iter().position(is);
+        let message = match came.and_then(|at| self.waiting.remove(at)) {
+            Some(message) => message,
+            None => loop {
+                match self.parse()? {
+                    Some(message) if is(&message) => break message,
+                    Some(message) => self.waiting.push_back(message),
+                    None if self.socket.read(deadline).map_err(lost)? => {}
+                    None => {
+                        return Err(Fault::Refused {
+                            name: NO_REPLY.into(),
+                            text: format!("{name} gave no answer"),
+                        });
+                    }
+                }
+            },
+        };
+        if message.kind == RETURN {
+            return Ok(message.body);
+        }
+        Err(Fault::Refused {
+            text: In::new(&message.body).string().unwrap_or_default().into(),
+            name: message.error.unwrap_or_default(),
+        })
     }
 
     /// Take `name` on the bus: false when another program has it.
@@ -361,16 +403,21 @@ impl Bus {
         body: &Out,
         file: Option<BorrowedFd<'_>>,
     ) -> Result<u32, Fault> {
-        // Zero is no serial.
-        self.serial = self.serial.checked_add(1).unwrap_or(1);
+        let serial = self.next_serial();
         let flags = if kind == CALL { 0 } else { NO_ANSWER };
-        let message = marshal(kind, flags, self.serial, fields, reply_to, body);
+        let message = marshal(kind, flags, serial, fields, reply_to, body);
         match file {
             Some(file) => self.socket.write_with(&message, file),
             None => self.socket.write(&message),
         }
         .map_err(lost)?;
-        Ok(self.serial)
+        Ok(serial)
+    }
+
+    fn next_serial(&mut self) -> u32 {
+        // Zero is no serial.
+        self.serial = self.serial.checked_add(1).unwrap_or(1);
+        self.serial
     }
 
     /// The first whole message of what has come and isn't taken yet.
@@ -1142,6 +1189,50 @@ mod tests {
         assert!(signal.is("test.Echo", "Gone") && !signal.is_call());
         answering.join().unwrap();
         assert!(near.read().is_err(), "the other end is gone");
+    }
+
+    /// They are all there before the first is answered, and an answer finds
+    /// its call.
+    #[test]
+    fn makes_calls_at_once() {
+        const CALLS: [&str; 3] = ["One", "Two", "Three"];
+        let (mut near, mut far) = Bus::pair().unwrap();
+        let answering = std::thread::spawn(move || {
+            crate::wait([far.as_fd()], None).unwrap();
+            far.read().unwrap();
+            let calls = CALLS.map(|name| {
+                let call = far.take().unwrap().unwrap();
+                assert!(call.is("test.Echo", name));
+                call
+            });
+            far.signal("/a", "test.Echo", "Heard", &Out::default())
+                .unwrap();
+            // In another order than they were asked in.
+            for (at, call) in calls.iter().enumerate().rev() {
+                match at {
+                    1 => far.refuse(call, "test.No", "not that").unwrap(),
+                    at => far.answer(call, Out::default().f64(at as f64)).unwrap(),
+                }
+            }
+        });
+        let peer = Peer {
+            name: "test.Echo",
+            path: "/a",
+            interface: "test.Echo",
+        };
+        let answers = near.call_at_once(&CALLS.map(|name| (peer, name)), Duration::from_secs(5));
+        let answers = answers.unwrap();
+        assert_eq!(answers.len(), 3);
+        for at in [0, 2] {
+            let body = answers[at].as_ref().unwrap();
+            assert_eq!(In::new(body).f64(), Some(at as f64));
+        }
+        assert!(matches!(&answers[1], Err(Fault::Refused { name, .. }) if name == "test.No"));
+        assert!(near.take().unwrap().unwrap().is("test.Echo", "Heard"));
+        assert_eq!(near.take().unwrap(), None, "nothing is left over");
+        answering.join().unwrap();
+        let gone = near.call_at_once(&[(peer, "One")], Duration::from_secs(5));
+        assert!(matches!(gone, Err(Fault::Lost(_))));
     }
 
     #[test]
