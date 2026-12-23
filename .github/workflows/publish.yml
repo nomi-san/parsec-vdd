@@ -135,7 +135,7 @@ jobs:
         if: ${{ !inputs.sign }}
         uses: actions/download-artifact@v8
         with:
-          name: ParsecDisplay-${{ github.sha }}
+          name: ${{ needs.build.outputs.files }}
           path: out/signed
 
       # Each file signed by SignPath Foundation, and the catalogue still names the library
@@ -220,7 +220,7 @@ jobs:
       - name: Take the Linux packages
         uses: actions/download-artifact@v8
         with:
-          name: ParsecDisplay-linux-${{ github.sha }}
+          name: ${{ needs.build.outputs.packages }}
           path: out/release
 
       # The setup, the portable zip, which installs no service, and the Linux packages, with

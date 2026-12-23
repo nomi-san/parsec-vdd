@@ -19,12 +19,19 @@ on:
       artifact-id:
         description: The artifact with Windows' files, for SignPath
         value: ${{ jobs.build.outputs.artifact-id }}
+      files:
+        description: Its name
+        value: ${{ jobs.build.outputs.files }}
+      packages:
+        description: The name of the one with the Linux packages
+        value: ${{ jobs.linux.outputs.packages }}
 
 jobs:
   build:
     runs-on: windows-2025
     outputs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      files: ${{ steps.name.outputs.name }}
     steps:
       # The whole history: the driver's version is the time of its last change.
       - name: Checkout repo
@@ -89,17 +96,25 @@ jobs:
           Copy-Item target\release\ParsecDisplay.exe, target\release\vdd.exe out\files\
           Copy-Item target\idd-package\* out\files\driver\
 
+      # By the commit's short SHA, as GitHub shows it.
+      - name: Name the files
+        id: name
+        shell: bash
+        run: echo "name=ParsecDisplay-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
       - name: Upload the files
         id: upload
         uses: actions/upload-artifact@v7
         with:
-          name: ParsecDisplay-${{ github.sha }}
+          name: ${{ steps.name.outputs.name }}
           path: out/files/
 
   # The programs ask for the C library they were built with, or a later one: this one is
   # older than that of any system whose desktop they work on.
   linux:
     runs-on: ubuntu-24.04
+    outputs:
+      packages: ${{ steps.name.outputs.name }}
     steps:
       - name: Checkout repo
         uses: actions/checkout@v7
@@ -138,8 +153,13 @@ jobs:
       - name: Packages
         run: scripts/package-linux.sh tar deb arch
 
+      # As Windows' files are.
+      - name: Name the packages
+        id: name
+        run: echo "name=ParsecDisplay-linux-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
       - name: Upload the packages
         uses: actions/upload-artifact@v7
         with:
-          name: ParsecDisplay-linux-${{ github.sha }}
+          name: ${{ steps.name.outputs.name }}
           path: target/packages/
