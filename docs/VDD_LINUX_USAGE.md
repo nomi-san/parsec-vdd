@@ -61,6 +61,16 @@ GNOME treats a virtual display as sharing your screen:
 Whenever a display comes or goes, GNOME also arranges all your monitors anew. `vdd` then
 puts them back at once: resolution, refresh rate, scale, orientation, position and HDR.
 
+On Ubuntu, GNOME can crash and end your session when monitors come and go in quick
+succession. That is [a bug GNOME knows of](https://gitlab.gnome.org/GNOME/mutter/-/issues/5144),
+in how it handles the windows of Ubuntu's desktop icons. To stay clear of it, `vdd` adds or
+removes several displays in one step, and waits a second before it changes their number
+again. If you don't need the icons, you can also turn them off:
+
+```sh
+gnome-extensions disable ding@rastersoft.com
+```
+
 ## Building
 
 You need [rustup](https://rustup.rs), which fetches the right Rust, and a C compiler
