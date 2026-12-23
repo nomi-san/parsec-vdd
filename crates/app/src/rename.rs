@@ -25,7 +25,7 @@ impl Rename {
             target,
             number,
             shown: shown.to_string(),
-            ask: Ask::new(shown, parsec_idd::MAX_NAME),
+            ask: Ask::new(shown, parsec_idd::MAX_NAME, false),
         }
     }
 

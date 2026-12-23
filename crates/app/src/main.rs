@@ -5,7 +5,7 @@
 
 #[cfg(windows)]
 mod app;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod ask;
 #[cfg(any(windows, target_os = "linux"))]
 mod assets;

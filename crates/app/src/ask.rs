@@ -2,6 +2,8 @@
 //! of words: what it starts with, and under it what it takes or why this
 //! won't do.
 
+use egui::text::{CCursor, CCursorRange};
+use egui::text_edit::TextEditState;
 use egui::{
     Align2, Color32, FontId, Key, Pos2, Rect, Stroke, StrokeKind, TextEdit, Ui, pos2, vec2,
 };
@@ -24,6 +26,8 @@ pub struct Ask {
     pub busy: bool,
     /// The box has taken the keyboard once.
     focused: bool,
+    /// What it starts with is selected, so that typing replaces it.
+    replace: bool,
 }
 
 /// What it says beside what is typed.
@@ -44,12 +48,13 @@ pub enum AskAction {
 }
 
 impl Ask {
-    pub fn new(text: &str, limit: usize) -> Self {
+    pub fn new(text: &str, limit: usize, replace: bool) -> Self {
         Self {
             text: text.to_string(),
             limit,
             busy: false,
             focused: false,
+            replace,
         }
     }
 
@@ -74,7 +79,16 @@ impl Ask {
         let free = ui.memory(|memory| memory.focused().is_none());
         if !self.focused || (free && !self.busy) {
             response.request_focus();
+        }
+        if !self.focused {
             self.focused = true;
+            if self.replace {
+                let mut state = TextEditState::load(ui.ctx(), id).unwrap_or_default();
+                let end = CCursor::new(self.text.chars().count());
+                let all = CCursorRange::two(CCursor::new(0), end);
+                state.cursor.set_char_range(Some(all));
+                state.store(ui.ctx(), id);
+            }
         }
         let border = if response.has_focus() {
             BOX_FOCUS

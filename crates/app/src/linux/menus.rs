@@ -8,16 +8,21 @@ use vdd_session::menu::Entry;
 
 use crate::i18n::t;
 
-/// The most sizes a display's menu lists: as many as the window has room for.
+/// The most sizes a display's menu lists: as many as the window has room for,
+/// beside [`Pick::Custom`].
 const MOST_SIZES: usize = 16;
 
 /// What a pick in a display's menu asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pick {
     Size(u32, u32),
+    /// Open the box that takes any mode.
+    Custom,
     Rate(u32),
     Turn(Orientation),
     Primary,
+    /// Open the box that gives the display a name.
+    Rename,
     Remove,
 }
 
@@ -25,13 +30,14 @@ pub fn display(display: &VirtualDisplay, offer: &Offer) -> Vec<Entry<Pick>> {
     let on = display.active;
     let now = display.mode.unwrap_or_default();
     let name = display.monitor_name.as_deref().unwrap_or_default();
-    let resolution = sizes(&offer.modes, now)
+    let mut resolution: Vec<_> = sizes(&offer.modes, now)
         .into_iter()
         .map(|(width, height)| {
             Entry::pick(format!("{width} x {height}"), Pick::Size(width, height))
                 .ticked((width, height) == (now.width, now.height))
         })
         .collect();
+    resolution.extend([Entry::Line, Entry::pick(t("t_custom"), Pick::Custom)]);
     let rates = rates(&offer.modes, now)
         .into_iter()
         .map(|hz| Entry::pick(format!("{hz} Hz"), Pick::Rate(hz)).ticked(hz == now.hz))
@@ -55,6 +61,7 @@ pub fn display(display: &VirtualDisplay, offer: &Offer) -> Vec<Entry<Pick>> {
         Entry::below(t("t_orientation"), turns).enabled(on),
         Entry::Line,
         Entry::pick(t("t_set_primary"), Pick::Primary).enabled(on && !display.primary),
+        Entry::pick(t("t_rename"), Pick::Rename),
         Entry::Line,
         Entry::pick(t("t_remove"), Pick::Remove),
     ]
@@ -160,12 +167,12 @@ mod tests {
         let menu = display(&one, &offer);
         assert_eq!(menu[0], Entry::title("Desk"));
         assert!(!enabled(&menu, Pick::Primary), "it is already");
-        // Turned off, it can still be removed.
+        // Turned off, it can still be renamed and removed.
         one.active = false;
         one.primary = false;
         let menu = display(&one, &offer);
         assert!(!enabled(&menu, Pick::Primary));
-        assert!(enabled(&menu, Pick::Remove));
+        assert!(enabled(&menu, Pick::Rename) && enabled(&menu, Pick::Remove));
         assert!(matches!(menu[3], Entry::Below { enabled: false, .. }));
     }
 }

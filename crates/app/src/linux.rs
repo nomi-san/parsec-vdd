@@ -15,7 +15,7 @@ use std::time::Instant;
 
 use log::{info, warn};
 use vdd_core::{Driver, Error, ModeChange, VirtualDisplay};
-use vdd_kwin::Kwin;
+use vdd_kwin::{Kwin, LONGEST_NAME, modes, valid_name};
 use vdd_session::logfile;
 use winit::application::ApplicationHandler;
 use winit::event::{StartCause, WindowEvent};
@@ -23,6 +23,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::platform::startup_notify::{EventLoopExtStartupNotify, reset_activation_token_env};
 use winit::window::WindowId;
 
+use crate::ask::{Ask, AskAction, Words};
 use crate::home::{self, Action, Adder, Model};
 use crate::i18n::{self, t, t1};
 use menus::Pick;
@@ -33,6 +34,8 @@ const TITLE: &str = concat!("ParsecDisplay v", env!("CARGO_PKG_VERSION"));
 /// The app's name to the desktop: that of its `.desktop` file.
 const APP: &str = "io.github.nomi_san.ParsecDisplay";
 const REPOSITORY: &str = "https://github.com/nomi-san/parsec-vdd";
+/// The most characters a mode has: `7680x4320@480`, and some spaces.
+const LONGEST_MODE: usize = 20;
 
 #[derive(Debug)]
 enum UserEvent {
@@ -45,7 +48,10 @@ enum UserEvent {
 enum What {
     Added,
     Removed,
+    /// From a menu.
     Changed,
+    /// From the box, which closes when it's done.
+    Asked,
 }
 
 pub fn run() -> i32 {
@@ -79,8 +85,20 @@ struct App {
     view: Option<View>,
     /// A display's menu, while it's open.
     popup: Option<(VirtualDisplay, Popup<Pick>)>,
+    /// A box that asks for a name or a mode, likewise.
+    asking: Option<(VirtualDisplay, Asked, Ask)>,
     /// A message, until it's read.
     notice: Option<String>,
+}
+
+/// What the box asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    Name,
+    /// With the display's one rate, where it has no other.
+    Mode {
+        only_rate: Option<u32>,
+    },
 }
 
 impl App {
@@ -92,6 +110,7 @@ impl App {
             busy: false,
             view: None,
             popup: None,
+            asking: None,
             notice: None,
         }
     }
@@ -154,6 +173,9 @@ impl App {
             if self.popup.as_ref().is_some_and(|(one, _)| !there(one)) {
                 self.popup = None;
             }
+            if self.asking.as_ref().is_some_and(|(one, ..)| !there(one)) {
+                self.asking = None;
+            }
             self.redraw();
         }
     }
@@ -171,12 +193,20 @@ impl App {
         if what == What::Added {
             self.busy = false;
         }
+        if what == What::Asked
+            && let Some((_, _, ask)) = &mut self.asking
+        {
+            ask.busy = false;
+            if ended.is_ok() {
+                self.asking = None;
+            }
+        }
         if let Err(why) = ended {
             warn!("{what:?}: {why}");
             let key = match what {
                 What::Added => "t_msg_failed_to_add_display",
                 What::Removed => "t_msg_failed_to_remove_display",
-                What::Changed => "t_msg_not_changed",
+                What::Changed | What::Asked => "t_msg_not_changed",
             };
             let words = t1(key, &why);
             // Some say what failed, and not why.
@@ -212,7 +242,8 @@ impl App {
         match action {
             // What lies over the page first, then the window.
             Action::Close => {
-                if self.notice.take().is_some() {
+                let over = self.notice.take().is_some() || self.asking.take().is_some();
+                if over {
                     self.redraw();
                 } else {
                     self.view = None;
@@ -272,6 +303,22 @@ impl App {
             Pick::Remove => self.work(What::Removed, move || {
                 Kwin.remove(display.index).map_err(words)
             }),
+            Pick::Rename => {
+                let name = display.monitor_name.clone().unwrap_or_default();
+                let ask = Ask::new(&name, LONGEST_NAME, true);
+                self.asking = Some((display, Asked::Name, ask));
+            }
+            Pick::Custom => {
+                let only_rate = Kwin.offer(&display).ok().and_then(|offer| offer.only_rate);
+                let mode = display.mode.unwrap_or(modes::FIRST);
+                let size = format!("{}x{}", mode.width, mode.height);
+                let text = match only_rate {
+                    Some(_) => size,
+                    None => format!("{size}@{}", mode.hz),
+                };
+                let ask = Ask::new(&text, LONGEST_MODE, true);
+                self.asking = Some((display, Asked::Mode { only_rate }, ask));
+            }
         }
         self.redraw();
     }
@@ -282,17 +329,51 @@ impl App {
         });
     }
 
+    /// Do what the box asked for.
+    fn apply(&mut self) {
+        let Some((display, asked, ask)) = &mut self.asking else {
+            return;
+        };
+        if ask.busy {
+            return;
+        }
+        let display = display.clone();
+        let job: Box<dyn FnOnce() -> Result<(), Error> + Send> = match asked {
+            Asked::Name => {
+                let Ok(name) = typed_name(&ask.text) else {
+                    return;
+                };
+                Box::new(move || Kwin.rename(&display, name.as_deref()))
+            }
+            Asked::Mode { only_rate } => {
+                let Some(change) = typed_mode(&ask.text, &display, *only_rate) else {
+                    return;
+                };
+                Box::new(move || Kwin.set_mode(&display, change))
+            }
+        };
+        ask.busy = true;
+        self.work(What::Asked, move || job().map_err(words));
+        self.redraw();
+    }
+
     fn draw(&mut self) {
         let Some(mut view) = self.view.take() else {
             return;
         };
         let mut actions = Vec::new();
+        let mut asked = Vec::new();
         let mut picked = Outcome::Open;
         let mut read = false;
         let (model, popup) = (&self.model, &mut self.popup);
-        let notice = &self.notice;
+        let (asking, notice) = (&mut self.asking, &self.notice);
         view.draw(|ui, textures| {
-            home::show(ui, textures, model, notice.is_some(), &mut actions);
+            let covered = asking.is_some() || notice.is_some();
+            home::show(ui, textures, model, covered, &mut actions);
+            if let Some((display, what, ask)) = asking {
+                let words = what.words(display, &ask.text);
+                ask.show(ui, words, &mut asked);
+            }
             if let Some((_, popup)) = popup {
                 picked = popup.show(ui);
             }
@@ -318,10 +399,60 @@ impl App {
                 }
             }
         }
+        for action in asked {
+            match action {
+                AskAction::Apply => self.apply(),
+                AskAction::Cancel => {
+                    self.asking = None;
+                    self.redraw();
+                }
+            }
+        }
         for action in actions {
             self.on_action(action);
         }
     }
+}
+
+impl Asked {
+    fn words(self, display: &VirtualDisplay, typed: &str) -> Words {
+        let number = display.number;
+        match self {
+            Self::Name => Words {
+                title: t1("t_rename_title", number),
+                hint: t("t_rename_hint_kde"),
+                wrong: typed_name(typed).is_err().then(|| t("t_name_invalid_kde")),
+            },
+            Self::Mode { only_rate } => Words {
+                title: t1("t_mode_title", number),
+                hint: t(match only_rate {
+                    Some(_) => "t_mode_hint_60",
+                    None => "t_mode_hint",
+                }),
+                wrong: typed_mode(typed, display, only_rate)
+                    .is_none()
+                    .then(|| t("t_mode_invalid")),
+            },
+        }
+    }
+}
+
+/// The name typed, spaces around it dropped: none for the display's own.
+fn typed_name(text: &str) -> Result<Option<String>, ()> {
+    let text = text.trim();
+    match text {
+        "" => Ok(None),
+        name if valid_name(name) => Ok(Some(name.to_string())),
+        _ => Err(()),
+    }
+}
+
+/// The mode typed: a size, a rate or both, as `vdd set` takes them.
+fn typed_mode(text: &str, display: &VirtualDisplay, only_rate: Option<u32>) -> Option<ModeChange> {
+    let change = ModeChange::parse(text)?;
+    let mode = change.apply(display.mode.unwrap_or(modes::FIRST));
+    let rate = only_rate.is_none_or(|rate| mode.hz == rate);
+    (rate && modes::valid(mode)).then_some(change)
 }
 
 fn words(error: Error) -> String {
@@ -381,5 +512,66 @@ fn open(what: &Path) {
     let mut open = Command::new("xdg-open");
     if let Err(error) = open.arg(what).stdin(Stdio::null()).spawn() {
         warn!("Can't open {} ({error})", what.display());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vdd_core::{DriverKind, Mode, Orientation};
+
+    fn display() -> VirtualDisplay {
+        VirtualDisplay {
+            driver: DriverKind::Kwin,
+            index: 1,
+            device_name: "Virtual-ParsecDisplay-1".into(),
+            number: 1,
+            monitor_id: String::new(),
+            active: true,
+            primary: false,
+            mode: Some(Mode {
+                width: 1920,
+                height: 1080,
+                hz: 60,
+            }),
+            orientation: Orientation::Landscape,
+            hdr: None,
+            restore: None,
+            monitor_name: None,
+        }
+    }
+
+    #[test]
+    fn reads_what_is_typed_as_a_name() {
+        assert_eq!(typed_name("  "), Ok(None), "its own");
+        assert_eq!(
+            typed_name(" Ph\u{f2}ng kh\u{e1}ch "),
+            Ok(Some("Ph\u{f2}ng kh\u{e1}ch".into()))
+        );
+        assert_eq!(typed_name(&"x".repeat(LONGEST_NAME + 1)), Err(()));
+    }
+
+    #[test]
+    fn reads_what_is_typed_as_a_mode() {
+        let one = display();
+        let mode = |text: &str, only| {
+            typed_mode(text, &one, only).map(|change| change.apply(one.mode.unwrap()).to_string())
+        };
+        assert_eq!(
+            mode("1284x2778@120", None).as_deref(),
+            Some("1284 x 2778 @ 120 Hz")
+        );
+        assert_eq!(mode("@144", None).as_deref(), Some("1920 x 1080 @ 144 Hz"));
+        assert_eq!(
+            mode("2560x1440", None).as_deref(),
+            Some("2560 x 1440 @ 60 Hz")
+        );
+        for odd in ["", "wide", "100x100", "1920x1080@9999", "1920x"] {
+            assert_eq!(mode(odd, None), None, "{odd:?}");
+        }
+        // Where there's one rate, no other is taken.
+        assert!(mode("2560x1440", Some(60)).is_some());
+        assert!(mode("2560x1440@60", Some(60)).is_some());
+        assert_eq!(mode("2560x1440@120", Some(60)), None);
     }
 }
