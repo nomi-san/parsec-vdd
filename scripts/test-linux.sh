@@ -3,25 +3,47 @@
 # too: on a bus of their own and in folders of their own, so that the desktop
 # you are at sees nothing of them.
 #
-#   scripts/test-linux.sh          over a made-up KWin; any Linux will do
+#   scripts/test-linux.sh          over a made-up KWin and a made-up GNOME; any
+#                                  Linux will do
 #   scripts/test-linux.sh --kwin   and over the KWin that is installed, run
 #                                  beside your desktop, without a screen
+#   scripts/test-linux.sh --gnome  the same over the GNOME Shell
 #
-# Needs dbus-run-session; for --kwin also KWin 6.5.4 or later, which is the first
-# to have virtual displays without a screen, and a session with PipeWire.
+# Needs dbus-run-session. For --kwin also KWin 6.5.4 or later, the first to have
+# virtual displays without a screen; for --gnome also GNOME 50 or later; and a
+# session with PipeWire for either.
 
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
-if [ "${1:-}" = --kwin ]; then
+# Whether version $2 is $1 or later.
+since() {
+    [ "$(printf '%s\n' "$1" "$2" | sort -V | head -n 1)" = "$1" ]
+}
+
+case "${1:-}" in
+"") ;;
+--kwin)
     version="$(kwin_wayland --version | tr -cd '0-9.')"
-    if [ "$(printf '%s\n' 6.5.4 "$version" | sort -V | head -n 1)" != 6.5.4 ]; then
+    if ! since 6.5.4 "$version"; then
         echo "KWin $version has no virtual displays without a screen; 6.5.4 has" >&2
         exit 1
     fi
-fi
+    ;;
+--gnome)
+    version="$(gnome-shell --version | tr -cd '0-9.')"
+    if ! since 50 "$version"; then
+        echo "GNOME $version makes no virtual displays for vdd; 50 does" >&2
+        exit 1
+    fi
+    ;;
+*)
+    echo "usage: scripts/test-linux.sh [--kwin | --gnome]" >&2
+    exit 2
+    ;;
+esac
 
 own="$(mktemp -d)"
 trap 'rm -rf "$own"' EXIT
@@ -59,19 +81,41 @@ session() {
 }
 
 session fake cargo test --locked -p vdd-session -p vdd-desktop --lib -- --ignored --test-threads=1
-[ "${1:-}" = --kwin ] || exit 0
+[ -n "${1:-}" ] || exit 0
 
-mkdir -p "$own/kwin/run"
-ln -s "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pipewire-0" "$own/kwin/run/pipewire-0"
-# Up to Plasma 6.7 these stand in for the .desktop file KWin wants.
-export KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1
-# shellcheck disable=SC2016
-session kwin bash -c '
-    kwin_wayland --virtual --no-lockscreen --no-global-shortcuts --no-kactivities \
-        --socket wayland-0 > "$XDG_RUNTIME_DIR/kwin.log" 2>&1 &
-    kwin=$!
-    # It still writes some files as it ends.
-    trap "kill $kwin; wait $kwin" EXIT
-    for _ in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/wayland-0" ] && break; sleep 0.1; done
-    cargo test --locked -p vdd-kwin --test kwin -- --ignored
-'
+name="${1#--}"
+mkdir -p "$own/$name/run"
+ln -s "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pipewire-0" "$own/$name/run/pipewire-0"
+
+if [ "$name" = kwin ]; then
+    # Up to Plasma 6.7 these stand in for the .desktop file KWin wants.
+    export KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1
+    # shellcheck disable=SC2016
+    session kwin bash -c '
+        kwin_wayland --virtual --no-lockscreen --no-global-shortcuts --no-kactivities \
+            --socket wayland-0 > "$XDG_RUNTIME_DIR/kwin.log" 2>&1 &
+        kwin=$!
+        # It still writes some files as it ends.
+        trap "kill $kwin; wait $kwin" EXIT
+        for _ in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/wayland-0" ] && break; sleep 0.1; done
+        cargo test --locked -p vdd-kwin --test kwin -- --ignored
+    '
+else
+    # Its settings are nobody's, and end with it.
+    export GSETTINGS_BACKEND=memory
+    # shellcheck disable=SC2016
+    session gnome bash -c '
+        gnome-shell --headless --wayland --no-x11 --wayland-display wayland-0 \
+            --virtual-monitor 2560x1440 > "$XDG_RUNTIME_DIR/shell.log" 2>&1 &
+        shell=$!
+        trap "kill $shell; wait $shell" EXIT
+        # The last of its names to be there.
+        for _ in $(seq 100); do
+            gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
+                --method org.freedesktop.DBus.Properties.Get org.gnome.Shell ShellVersion \
+                > /dev/null 2>&1 && break
+            sleep 0.1
+        done
+        cargo test --locked -p vdd-mutter --test mutter -- --ignored
+    '
+fi
