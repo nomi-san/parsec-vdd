@@ -100,6 +100,9 @@ starts at 1920x1080 and 60 Hz. KWin remembers each number's scale, position and
 orientation, and from Plasma 6.6.1 on its mode: a display you add again comes back as
 it was.
 
+On a laptop, KDE asks the first time what to do with the new display, as it does for any
+second monitor. Esc closes that and leaves the display beside the laptop's screen.
+
 ### Setting a mode
 
 ```sh
