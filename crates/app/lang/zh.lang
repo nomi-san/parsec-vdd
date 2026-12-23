@@ -88,5 +88,6 @@ t_mode_hint = 分辨率和刷新率，例如 2560x1440@120：从 640x480 到 768
 t_mode_hint_60 = 分辨率，例如 2560x1440：从 640x480 到 7680x4320。Plasma 6.6.1 之前刷新率始终为 60 Hz。
 t_mode_invalid = 显示器无法使用此模式。
 t_msg_not_changed = 无法更改显示器：{0}
+t_msg_no_screenshot = 无法截图：{0}
 t_status = 状态
 t_ok = 确定

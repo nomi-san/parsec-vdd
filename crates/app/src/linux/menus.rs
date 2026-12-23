@@ -20,6 +20,7 @@ pub enum Pick {
     Custom,
     Rate(u32),
     Turn(Orientation),
+    Screenshot,
     Primary,
     /// Open the box that gives the display a name.
     Rename,
@@ -60,6 +61,7 @@ pub fn display(display: &VirtualDisplay, offer: &Offer) -> Vec<Entry<Pick>> {
         Entry::below(t("t_refresh_rate"), rates).enabled(on),
         Entry::below(t("t_orientation"), turns).enabled(on),
         Entry::Line,
+        Entry::pick(t("t_take_screenshot"), Pick::Screenshot).enabled(on),
         Entry::pick(t("t_set_primary"), Pick::Primary).enabled(on && !display.primary),
         Entry::pick(t("t_rename"), Pick::Rename),
         Entry::Line,
@@ -222,11 +224,12 @@ mod tests {
         let menu = display(&one, &offer);
         assert_eq!(menu[0], Entry::title("Desk"));
         assert!(!enabled(&menu, Pick::Primary), "it is already");
+        assert!(enabled(&menu, Pick::Screenshot));
         // Turned off, it can still be renamed and removed.
         one.active = false;
         one.primary = false;
         let menu = display(&one, &offer);
-        assert!(!enabled(&menu, Pick::Primary));
+        assert!(!enabled(&menu, Pick::Primary) && !enabled(&menu, Pick::Screenshot));
         assert!(enabled(&menu, Pick::Rename) && enabled(&menu, Pick::Remove));
         assert!(matches!(menu[3], Entry::Below { enabled: false, .. }));
     }

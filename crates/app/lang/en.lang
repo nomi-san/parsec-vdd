@@ -88,5 +88,6 @@ t_mode_hint = A resolution and a refresh rate, such as 2560x1440@120: from 640x4
 t_mode_hint_60 = A resolution, such as 2560x1440: from 640x480 to 7680x4320. The refresh rate is always 60 Hz before Plasma 6.6.1.
 t_mode_invalid = The display can't have this mode.
 t_msg_not_changed = Could not change the display: {0}
+t_msg_no_screenshot = Could not take the screenshot: {0}
 t_status = Status
 t_ok = OK

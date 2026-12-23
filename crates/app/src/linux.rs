@@ -9,6 +9,7 @@ mod menus;
 mod notice;
 mod popup;
 mod prefs;
+mod shot;
 mod view;
 
 use std::path::Path;
@@ -60,6 +61,7 @@ enum What {
     Changed,
     /// From the box, which closes when it's done.
     Asked,
+    Pictured,
 }
 
 pub fn run() -> i32 {
@@ -298,6 +300,7 @@ impl App {
                 What::Added => "t_msg_failed_to_add_display",
                 What::Removed => "t_msg_failed_to_remove_display",
                 What::Changed | What::Asked => "t_msg_not_changed",
+                What::Pictured => "t_msg_no_screenshot",
             };
             let words = t1(key, &why);
             // Some say what failed, and not why.
@@ -405,6 +408,11 @@ impl App {
             }),
             Pick::Primary => self.work(What::Changed, move || {
                 Kwin.make_primary(&display).map_err(words)
+            }),
+            Pick::Screenshot => self.work(What::Pictured, move || {
+                let path = shot::take(&display)?;
+                info!("Saved {}", path.display());
+                Ok(())
             }),
             Pick::Remove => self.work(What::Removed, move || {
                 Kwin.remove(display.index).map_err(words)

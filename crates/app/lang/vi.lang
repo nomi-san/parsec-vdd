@@ -88,5 +88,6 @@ t_mode_hint = Độ phân giải và tần số quét, ví dụ 2560x1440@120: t
 t_mode_hint_60 = Độ phân giải, ví dụ 2560x1440: từ 640x480 đến 7680x4320. Tần số quét luôn là 60 Hz trước Plasma 6.6.1.
 t_mode_invalid = Màn hình không dùng được chế độ này.
 t_msg_not_changed = Không thể thay đổi màn hình: {0}
+t_msg_no_screenshot = Không thể chụp màn hình: {0}
 t_status = Trạng thái
 t_ok = OK
