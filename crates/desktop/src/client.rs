@@ -5,13 +5,13 @@
 
 use std::fmt;
 use std::os::fd::{AsFd, BorrowedFd};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use vdd_core::{DriverKind, Error, Mode, ModeChange, Orientation, VirtualDisplay};
 use vdd_session::bus::{self, Bus, In, Out};
-use vdd_session::{Fault, Picture};
+use vdd_session::{Fault, Picture, folders};
 
 use crate::compositor::{Compositor, connect};
 use crate::keeper::Pace;
@@ -238,13 +238,14 @@ fn ask(member: &str, body: &Out, number: u32, start: bool) -> Result<Vec<u8>, Er
 /// and wait until it's there.
 fn launch(bus: &mut Bus) -> Result<(), Error> {
     let program = program().map_err(|error| Error::Failed(format!("Can't find vdd: {error}.")))?;
-    Command::new(&program)
-        .args(["service", "run"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| Error::Failed(format!("Can't start {}: {error}.", program.display())))?;
+    if !launch_with_session(&program) {
+        quiet(&mut Command::new(&program))
+            .args(RUN)
+            .spawn()
+            .map_err(|error| {
+                Error::Failed(format!("Can't start {}: {error}.", program.display()))
+            })?;
+    }
     let deadline = Instant::now() + START_WITHIN;
     while Instant::now() < deadline {
         match bus.owned(SERVICE.name) {
@@ -256,6 +257,49 @@ fn launch(bus: &mut Bus) -> Result<(), Error> {
     Err(Error::Failed(
         "The vdd in the background didn't start: see 'vdd service status'.".into(),
     ))
+}
+
+/// What `vdd` is told to stay in the background.
+const RUN: [&str; 2] = ["service", "run"];
+
+/// Have systemd start `vdd` as a part of the desktop's session, which it ends
+/// before the desktop itself. GNOME Shell may crash over a display that is
+/// still there as it shuts down. False where systemd can't.
+fn launch_with_session(program: &Path) -> bool {
+    // What it finds the desktop, its bus and its own files by.
+    const KNOWS: [&str; 6] = [
+        "DBUS_SESSION_BUS_ADDRESS",
+        "WAYLAND_DISPLAY",
+        "XDG_RUNTIME_DIR",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+    ];
+    let known = KNOWS
+        .iter()
+        .filter(|name| std::env::var_os(name).is_some())
+        .map(|name| format!("--setenv={name}"));
+    let started = quiet(&mut Command::new("systemd-run"))
+        .args(["--user", "--quiet", "--collect"])
+        .arg("--description=ParsecDisplay's virtual displays")
+        .arg("--property=PartOf=graphical-session.target")
+        .arg("--property=After=graphical-session.target")
+        .args(known)
+        // A shell over SSH may lack it.
+        .envs(folders::runtime().map(|folder| ("XDG_RUNTIME_DIR", folder)))
+        .arg("--")
+        .arg(program)
+        .args(RUN)
+        .status();
+    started.is_ok_and(|status| status.success())
+}
+
+/// Have a program say and ask nothing.
+fn quiet(command: &mut Command) -> &mut Command {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
 }
 
 /// The `vdd` to start: this program, or the one beside it.
