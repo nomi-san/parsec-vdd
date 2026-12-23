@@ -10,6 +10,7 @@ default-members = [
     "crates/idd-header",
     "crates/idd-proto",
     "crates/kwin",
+    "crates/mutter",
     "crates/parsec-idd",
     "crates/parsec-vdd",
     "crates/session",

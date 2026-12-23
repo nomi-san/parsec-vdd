@@ -2252,6 +2252,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "vdd-mutter"
+version = "2.0.0-beta.1"
+dependencies = [
+ "vdd-core",
+ "vdd-session",
+]
+
+[[package]]
 name = "vdd-session"
 version = "2.0.0-beta.1"
 dependencies = [
