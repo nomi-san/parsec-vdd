@@ -48,6 +48,9 @@ processor. Version 2.0 is in beta, so pick the newest pre-release there.
 | Arch Linux or CachyOS | `x86_64.pkg.tar.zst`    | `sudo pacman -U ParsecDisplay-*-x86_64.pkg.tar.zst`      |
 | Any other             | `linux-x86_64.tar.gz`   | Extract it, and start `ParsecDisplay` in the folder made |
 
+The packages are not signed. To check a download, compare what `sha256sum` says of it with
+the list in the release's notes.
+
 The first two put ParsecDisplay in your app menu. The third installs nothing, so leave
 its folder where it is: `vdd` starts from there at sign-in. On GNOME the app then adds
 itself to the menu, because GNOME shows a program's name and icon only from there.

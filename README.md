@@ -201,7 +201,9 @@ Releases are built from this repository by its
 each is signed only once approved. Signed are `ParsecDisplay.exe`, `vdd.exe`,
 the display driver's library and catalogue (`parsec_idd.dll`, `parsec-idd.cat`)
 and the setup. Parsec VDD is Parsec's, signed by Microsoft: the setup downloads
-it from Parsec when it is picked, and none of its files are in ours.
+it from Parsec when it is picked, and none of its files are in ours. The Linux
+packages are not signed. The release's notes have the SHA-256 of every file, to
+check a download against.
 
 ### Privacy policy
 
