@@ -4,6 +4,7 @@
 //! `vdd`'s to keep, never the app's.
 
 mod desk;
+mod desktop_file;
 mod fonts;
 mod icon;
 mod link;
@@ -82,6 +83,7 @@ pub fn run() -> i32 {
     info!("{TITLE}");
     i18n::set(prefs::language());
     prefs::refresh_run_on_startup();
+    thread::spawn(introduce);
 
     let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
         Ok(event_loop) => event_loop,
@@ -114,6 +116,16 @@ pub fn run() -> i32 {
     let open = app.view.is_some();
     drop(app);
     again(open)
+}
+
+/// Have GNOME know the app's name and icon. KDE has them from the window.
+fn introduce() {
+    let gnome = Desktop
+        .about()
+        .is_ok_and(|about| about.driver == DriverKind::Mutter);
+    if gnome && let Err(error) = desktop_file::settle() {
+        warn!("GNOME won't know the app's name and icon ({error})");
+    }
 }
 
 /// Start this program anew once there is a desktop again, its window too where
