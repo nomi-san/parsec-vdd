@@ -8,9 +8,16 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# A made-up Mutter, for the tests of what is built on this.
+fake = ["vdd-session/fake"]
+
 [target.'cfg(target_os = "linux")'.dependencies]
 vdd-core.workspace = true
 vdd-session.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+vdd-session = { workspace = true, features = ["fake"] }
 
 [lints]
 workspace = true

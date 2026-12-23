@@ -1,0 +1,656 @@
+//! Mutter as a program of its session asks it, over the session's bus: how
+//! the monitors are and are to be, and virtual ones.
+//!
+//! A virtual monitor is there for a recording of it, which nobody has to
+//! watch. It goes with the connection that asked for it.
+
+use std::os::fd::{AsFd, BorrowedFd};
+use std::time::{Duration, Instant};
+
+use vdd_core::{Mode, Orientation};
+use vdd_session::Fault;
+use vdd_session::bus::{self, Bus, DAEMON, In, Message, Out, Peer, Value};
+
+use crate::state::{Area, State};
+
+/// The first GNOME whose virtual monitors are given their modes. Before that,
+/// one is there only while its pictures are taken, in the size of who takes
+/// them.
+const OLDEST: u32 = 50;
+
+const CONFIG: Peer<'static> = Peer {
+    name: "org.gnome.Mutter.DisplayConfig",
+    path: "/org/gnome/Mutter/DisplayConfig",
+    interface: "org.gnome.Mutter.DisplayConfig",
+};
+const CAST: Peer<'static> = Peer {
+    name: "org.gnome.Mutter.ScreenCast",
+    path: "/org/gnome/Mutter/ScreenCast",
+    interface: "org.gnome.Mutter.ScreenCast",
+};
+/// One of its sessions' interface.
+const SESSION: &str = "org.gnome.Mutter.ScreenCast.Session";
+const SHELL: Peer<'static> = Peer {
+    name: "org.gnome.Shell",
+    path: "/org/gnome/Shell",
+    interface: "org.freedesktop.DBus.Properties",
+};
+/// The lock screen.
+const LOCK: &str = "org.gnome.ScreenSaver";
+
+/// How long Mutter may take to answer: the first virtual monitor of a session
+/// takes it half a second.
+const ANSWER: Duration = Duration::from_secs(10);
+/// How often to look for what a signal should have told.
+const LOOK: Duration = Duration::from_millis(50);
+/// How often to try a change that somebody else's comes before.
+const TRIES: usize = 3;
+
+/// What happened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// A monitor came, went or changed.
+    Changed,
+    /// This session ended, and its virtual monitor went with it. The person
+    /// stopped it, or the screen was locked ([`Mutter::lets_in`]).
+    Closed(String),
+    /// The lock screen went.
+    Unlocked,
+}
+
+/// A virtual monitor of ours.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lease {
+    /// The session that is there for it.
+    pub session: String,
+    pub connector: String,
+}
+
+#[derive(Debug)]
+pub struct Mutter {
+    bus: Bus,
+    version: String,
+    events: Vec<Event>,
+    /// A session that was begun and isn't used yet.
+    spare: Option<String>,
+    /// The primary monitor, and those that said they were it, when the state
+    /// was last read.
+    primary: Option<String>,
+    claimed: Vec<String>,
+    /// How long to wait for an answer.
+    pub(crate) patience: Duration,
+}
+
+impl Mutter {
+    /// Connect to the GNOME of this session.
+    pub fn connect() -> Result<Self, Fault> {
+        Self::over(Bus::open().map_err(|fault| Fault::Lost(fault.to_string()))?)
+    }
+
+    /// The same over a connection to its bus.
+    pub(crate) fn over(bus: Bus) -> Result<Self, Fault> {
+        let mut mutter = Self {
+            bus,
+            version: String::new(),
+            events: Vec::new(),
+            spare: None,
+            primary: None,
+            claimed: Vec::new(),
+            patience: ANSWER,
+        };
+        // Asked of the bus alone: a call to GNOME might start one.
+        let there = mutter.bus.owned(CONFIG.name).map_err(lost)?;
+        let version = if there { mutter.ask_version()? } else { None };
+        let Some(version) = version else {
+            return Err(Fault::Refused("This desktop is not GNOME.".into()));
+        };
+        let major = version.split('.').next().and_then(|text| text.parse().ok());
+        if major.is_none_or(|major: u32| major < OLDEST) {
+            return Err(Fault::Refused(format!(
+                "GNOME {version} makes no virtual displays for vdd: it takes GNOME {OLDEST} or \
+                 newer."
+            )));
+        }
+        mutter.version = version;
+        let from = |name: &str, member: &str| {
+            format!("type='signal',sender='{name}',interface='{name}',member='{member}'")
+        };
+        let gone = from(DAEMON.name, "NameOwnerChanged");
+        for rule in [
+            from(CONFIG.name, "MonitorsChanged"),
+            from(LOCK, "ActiveChanged"),
+            format!(
+                "type='signal',sender='{}',interface='{SESSION}',member='Closed'",
+                CAST.name
+            ),
+            format!("{gone},arg0='{}'", CONFIG.name),
+        ] {
+            mutter.bus.listen(&rule).map_err(lost)?;
+        }
+        Ok(mutter)
+    }
+
+    fn ask_version(&mut self) -> Result<Option<String>, Fault> {
+        let mut body = Out::default();
+        body.string(SHELL.name).string("ShellVersion");
+        match self.bus.call(SHELL, "Get", &body, self.patience) {
+            Ok(answer) => Ok(match In::new(&answer).value() {
+                Some(Value::Text(version)) => Some(version.to_string()),
+                _ => None,
+            }),
+            // Another desktop's on the same compositor.
+            Err(bus::Fault::Refused { .. }) => Ok(None),
+            Err(fault) => Err(lost(fault)),
+        }
+    }
+
+    /// GNOME's version, such as `50.1`.
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
+    /// The monitors there are, and how they are arranged.
+    pub fn state(&mut self) -> Result<State, Fault> {
+        let answer = self.call(CONFIG, "GetCurrentState", &Out::default())?;
+        let mut state = State::read(&answer).ok_or_else(|| {
+            let version = &self.version;
+            Fault::Refused(format!(
+                "GNOME {version} says something else of its monitors."
+            ))
+        })?;
+        let claim = state.areas.iter().filter(|area| area.primary);
+        let claim: Vec<_> = claim.filter_map(Area::first).map(str::to_string).collect();
+        if claim.len() > 1 {
+            self.primary = Some(self.primary(&claim)?);
+            for area in &mut state.areas {
+                area.primary = area.first() == self.primary.as_deref();
+            }
+        } else {
+            self.primary = claim.first().cloned();
+        }
+        self.claimed = claim;
+        Ok(state)
+    }
+
+    /// Which of these monitors is the primary one. Mutter 50 goes on saying it
+    /// of one that was for as long as its area stays the same.
+    fn primary(&mut self, claim: &[String]) -> Result<String, Fault> {
+        // Of real ones, their outputs say what is so.
+        let real = self.outputs()?;
+        if let Some((name, _)) = real.iter().find(|(_, primary)| *primary) {
+            return Ok(name.clone());
+        }
+        let is_real = |name: &&String| real.iter().any(|(other, _)| other == *name);
+        let virtual_ones: Vec<_> = claim.iter().filter(|name| !is_real(name)).collect();
+        // Of virtual ones, it's the one that didn't say so before.
+        let mut them = virtual_ones.iter().copied();
+        let new = them.find(|name| !self.claimed.contains(name));
+        let last = self
+            .primary
+            .as_ref()
+            .filter(|name| virtual_ones.contains(name));
+        let one = new.or(last).or(virtual_ones.first().copied());
+        Ok(one.unwrap_or(&claim[0]).clone())
+    }
+
+    /// The connectors of the real monitors, and which is the primary one.
+    fn outputs(&mut self) -> Result<Vec<(String, bool)>, Fault> {
+        let answer = self.call(CONFIG, "GetResources", &Out::default())?;
+        let mut read = In::new(&answer);
+        let mut outputs = || {
+            read.u32()?;
+            read.pass_over("a(uxiiiiiuaua{sv})")?;
+            read.array("(", |read| {
+                read.structure();
+                for kind in ["u", "x", "i", "au"] {
+                    read.pass_over(kind)?;
+                }
+                let name = read.string()?.to_string();
+                read.pass_over("au")?;
+                read.pass_over("au")?;
+                let primary = ("primary", Value::Bool(true));
+                Some((name, read.dictionary().contains(&primary)))
+            })
+        };
+        Ok(outputs().unwrap_or_default())
+    }
+
+    /// Arrange the monitors as `areas` say. A monitor that none of them has is
+    /// off. It lasts until the next change, be it that a monitor comes.
+    pub fn apply(&mut self, state: &State, areas: &[Area]) -> Result<(), Fault> {
+        self.call(CONFIG, "ApplyMonitorsConfig", &state.write(areas))
+            .map(drop)
+    }
+
+    /// Set a monitor to a mode: false where it has no such.
+    pub fn set_mode(&mut self, connector: &str, mode: Mode) -> Result<bool, Fault> {
+        let mut has = true;
+        self.change(connector, |state| {
+            let modes = &state.monitor(connector)?.modes;
+            let Some(timing) = modes.iter().find(|timing| timing.mode() == mode) else {
+                has = false;
+                return Some(state.areas.clone());
+            };
+            state.changed(connector, |area| {
+                for shown in &mut area.monitors {
+                    shown.mode.clone_from(&timing.id);
+                }
+            })
+        })?;
+        Ok(has)
+    }
+
+    pub fn turn(&mut self, connector: &str, to: Orientation) -> Result<(), Fault> {
+        self.change(connector, |state| {
+            state.changed(connector, |area| area.transform = to as u32)
+        })
+    }
+
+    pub fn make_primary(&mut self, connector: &str) -> Result<(), Fault> {
+        self.change(connector, |state| {
+            state.area(connector)?;
+            let mut areas = state.areas.clone();
+            for area in &mut areas {
+                area.primary = area.shows(connector);
+            }
+            Some(areas)
+        })
+    }
+
+    /// Have the monitors as `to` makes them of how they are: none where it
+    /// can't, as `connector` is gone or off.
+    fn change(
+        &mut self,
+        connector: &str,
+        mut to: impl FnMut(&State) -> Option<Vec<Area>>,
+    ) -> Result<(), Fault> {
+        let mut tries = 0;
+        loop {
+            let state = self.state()?;
+            let areas = to(&state)
+                .ok_or_else(|| Fault::Refused(format!("GNOME does not show {connector} now.")))?;
+            if state.is_arranged(&areas) {
+                return Ok(());
+            }
+            tries += 1;
+            match self.apply(&state, &areas) {
+                // Mutter takes nothing that is based on what was before
+                // somebody else's change.
+                Err(Fault::Refused(_)) if tries < TRIES && self.state()?.serial != state.serial => {
+                }
+                applied => return applied,
+            }
+        }
+    }
+
+    /// Add a virtual monitor that has `modes`, and shows the first of them.
+    pub fn add(&mut self, modes: &[Mode]) -> Result<Lease, Fault> {
+        let before = self.state()?;
+        // It may have been closed since.
+        self.catch_up()?;
+        let session = match self.spare.take() {
+            Some(session) => session,
+            None => self.create_session()?,
+        };
+        let mut options = Out::default();
+        options.array("{sv}", |out| {
+            // Whoever takes pictures of it asks for a recording of its own.
+            out.entry(|out| {
+                out.string("cursor-mode").value(Value::U32(HIDDEN));
+            });
+            // No recording to a person, but a monitor.
+            out.entry(|out| {
+                out.string("is-platform").value(Value::Bool(true));
+            });
+            out.entry(|out| {
+                out.string("modes").variant("aa{sv}", |out| {
+                    out.array("a{sv}", |out| {
+                        for (at, mode) in modes.iter().enumerate() {
+                            described(out, *mode, at == 0);
+                        }
+                    });
+                });
+            });
+        });
+        let of = Peer {
+            name: CAST.name,
+            path: &session,
+            interface: SESSION,
+        };
+        self.call(of, "RecordVirtual", &options)?;
+        self.call(of, "Start", &Out::default())?;
+        // Mutter doesn't say which it is; a real one may come just then.
+        let new = |state: &State| {
+            let new = state.monitors.iter();
+            new.filter(|one| before.monitor(&one.connector).is_none())
+                .max_by_key(|one| one.vendor == VENDOR)
+                .map(|one| one.connector.clone())
+        };
+        match self.until(|state| new(state).is_some()) {
+            Ok(state) => Ok(Lease {
+                session: session.clone(),
+                connector: new(&state).unwrap_or_default(),
+            }),
+            Err(fault) => {
+                let _ = self.call(of, "Stop", &Out::default());
+                Err(fault)
+            }
+        }
+    }
+
+    /// Remove a virtual monitor of ours.
+    pub fn remove(&mut self, lease: &Lease) -> Result<(), Fault> {
+        let of = Peer {
+            name: CAST.name,
+            path: &lease.session,
+            interface: SESSION,
+        };
+        self.call(of, "Stop", &Out::default())?;
+        self.until(|state| state.monitor(&lease.connector).is_none())
+            .map(drop)
+    }
+
+    /// Whether GNOME lets a program add monitors now: not while the screen is
+    /// locked.
+    pub fn lets_in(&mut self) -> Result<bool, Fault> {
+        match self.create_session() {
+            Ok(session) => {
+                self.spare = Some(session);
+                Ok(true)
+            }
+            Err(Fault::Refused(_)) => {
+                self.spare = None;
+                Ok(false)
+            }
+            Err(fault) => Err(fault),
+        }
+    }
+
+    fn create_session(&mut self) -> Result<String, Fault> {
+        let mut none = Out::default();
+        none.array("{sv}", |_| {});
+        let answer = self.call(CAST, "CreateSession", &none)?;
+        let path = In::new(&answer).string().map(str::to_string);
+        path.ok_or_else(|| Fault::Refused("GNOME began no session.".into()))
+    }
+
+    /// Wait until the monitors are as `is` wants them.
+    fn until(&mut self, is: impl Fn(&State) -> bool) -> Result<State, Fault> {
+        let deadline = Instant::now() + self.patience;
+        loop {
+            let state = self.state()?;
+            if is(&state) {
+                return Ok(state);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(no_answer());
+            }
+            vdd_session::wait([self.bus.as_fd()], Some(left.min(LOOK)))
+                .map_err(|error| Fault::Lost(format!("GNOME is gone ({error})")))?;
+            self.read()?;
+            self.catch_up()?;
+        }
+    }
+
+    fn call(&mut self, to: Peer<'_>, member: &str, body: &Out) -> Result<Vec<u8>, Fault> {
+        let answer = self.bus.call(to, member, body, self.patience);
+        answer.map_err(|fault| match fault {
+            bus::Fault::Refused { name, .. } if name == bus::NO_REPLY => no_answer(),
+            bus::Fault::Refused { name, .. } if name == bus::UNKNOWN_SERVICE => {
+                Fault::Lost("GNOME is gone.".into())
+            }
+            bus::Fault::Refused { text, .. } if text == LOCKED => {
+                Fault::Refused("GNOME adds no displays while the screen is locked.".into())
+            }
+            bus::Fault::Refused { text, .. } => Fault::Refused(format!("GNOME said no: {text}.")),
+            fault => lost(fault),
+        })
+    }
+
+    /// Read what it has to say, once [`vdd_session::wait`] says there is
+    /// something.
+    pub fn read(&mut self) -> Result<(), Fault> {
+        self.bus.read().map_err(lost)
+    }
+
+    /// Take in what came beside its answers.
+    pub fn catch_up(&mut self) -> Result<(), Fault> {
+        while let Some(message) = self.bus.take().map_err(lost)? {
+            self.hear(&message)?;
+        }
+        Ok(())
+    }
+
+    /// What happened since this was last asked, in its order.
+    pub fn take_events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.events)
+    }
+
+    fn hear(&mut self, message: &Message) -> Result<(), Fault> {
+        let mut args = In::new(&message.body);
+        if message.is_call() {
+            let why = "vdd answers nothing here.";
+            return self
+                .bus
+                .refuse(message, bus::UNKNOWN_METHOD, why)
+                .map_err(lost);
+        }
+        if message.is(CONFIG.interface, "MonitorsChanged") {
+            self.events.push(Event::Changed);
+        } else if message.is(SESSION, "Closed") {
+            if message.path == self.spare {
+                self.spare = None;
+            } else if let Some(session) = message.path.clone() {
+                self.events.push(Event::Closed(session));
+            }
+        } else if message.is(LOCK, "ActiveChanged") && args.bool() == Some(false) {
+            self.events.push(Event::Unlocked);
+        } else if message.is(DAEMON.interface, "NameOwnerChanged") {
+            let (_name, _was, now) = (args.string(), args.string(), args.string());
+            if now == Some("") {
+                return Err(Fault::Lost("GNOME is gone.".into()));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl AsFd for Mutter {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.bus.as_fd()
+    }
+}
+
+/// What Mutter says when the screen is locked.
+const LOCKED: &str = "Session creation inhibited";
+/// The maker of virtual monitors.
+pub(crate) const VENDOR: &str = "MetaVendor";
+/// The pointer is no part of the pictures.
+const HIDDEN: u32 = 0;
+
+/// Write a mode as Mutter takes it for a virtual monitor.
+fn described(out: &mut Out, mode: Mode, first: bool) {
+    out.array("{sv}", |out| {
+        out.entry(|out| {
+            out.string("size").variant("(uu)", |out| {
+                out.structure(|out| {
+                    out.u32(mode.width).u32(mode.height);
+                });
+            });
+        });
+        out.entry(|out| {
+            out.string("refresh-rate").value(Value::F64(mode.hz.into()));
+        });
+        if first {
+            out.entry(|out| {
+                out.string("is-preferred").value(Value::Bool(true));
+            });
+        }
+    });
+}
+
+fn no_answer() -> Fault {
+    Fault::Refused("GNOME gave no answer.".into())
+}
+
+fn lost(fault: bus::Fault) -> Fault {
+    Fault::Lost(fault.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::{Fake, mode};
+
+    fn signal(mutter: &mut Mutter) -> Vec<Event> {
+        let late = Instant::now() + Duration::from_secs(5);
+        loop {
+            mutter.read().unwrap();
+            mutter.catch_up().unwrap();
+            let events = mutter.take_events();
+            if !events.is_empty() {
+                return events;
+            }
+            assert!(Instant::now() < late, "nothing was said");
+        }
+    }
+
+    #[test]
+    fn tells_a_gnome_that_can_from_one_that_cannot() {
+        let fake = Fake::new();
+        assert_eq!(fake.connect().version(), "50.1");
+        for (version, works) in [("51.alpha", true), ("49.5", false), ("48.7", false)] {
+            fake.state().version = version.into();
+            let answer = fake.try_connect();
+            assert_eq!(answer.is_ok(), works, "{version}");
+            if let Err(fault) = answer {
+                assert!(fault.to_string().contains(version), "{fault}");
+            }
+        }
+    }
+
+    #[test]
+    fn adds_a_monitor_with_the_modes_it_is_given() {
+        let fake = Fake::new();
+        let mut mutter = fake.connect();
+        let modes = [
+            mode(1284, 2778, 120),
+            mode(1920, 1080, 60),
+            mode(640, 480, 60),
+        ];
+        let lease = mutter.add(&modes).unwrap();
+        assert_eq!(lease.connector, "Meta-0");
+        let state = mutter.state().unwrap();
+        let modes = &state.monitor("Meta-0").unwrap().modes;
+        let modes: Vec<_> = modes.iter().map(crate::Timing::mode).collect();
+        assert_eq!(modes, [mode(1284, 2778, 120), mode(1920, 1080, 60)]);
+        assert_eq!(fake.monitor("Meta-0").unwrap().mode, mode(1284, 2778, 120));
+        // It goes with its lease alone, or with the connection.
+        let other = mutter.add(&[mode(800, 600, 60)]).unwrap();
+        assert_eq!(other.connector, "Meta-1");
+        mutter.remove(&lease).unwrap();
+        assert_eq!(fake.monitor("Meta-0"), None);
+        assert!(fake.monitor("Meta-1").is_some());
+        drop(mutter);
+        let late = Instant::now() + Duration::from_secs(5);
+        while fake.monitor("Meta-1").is_some() {
+            assert!(Instant::now() < late, "it outlived us");
+        }
+    }
+
+    #[test]
+    fn changes_one_monitor_and_nothing_else() {
+        let fake = Fake::new();
+        let mut mutter = fake.connect();
+        fake.change("DP-1", |one| {
+            one.mode = mode(2560, 1440, 144);
+            one.color = 1;
+        });
+        mutter
+            .add(&[mode(1920, 1080, 60), mode(1280, 720, 60)])
+            .unwrap();
+        fake.change("DP-1", |one| {
+            one.mode = mode(2560, 1440, 144);
+            one.color = 1;
+        });
+        let before = fake.monitor("DP-1").unwrap();
+        assert_eq!(mutter.set_mode("Meta-0", mode(1280, 720, 60)), Ok(true));
+        assert_eq!(fake.monitor("Meta-0").unwrap().mode, mode(1280, 720, 60));
+        assert_eq!(mutter.set_mode("Meta-0", mode(1280, 720, 75)), Ok(false));
+        mutter.turn("Meta-0", Orientation::Portrait).unwrap();
+        assert_eq!(fake.monitor("Meta-0").unwrap().transform, 1);
+        assert_eq!(fake.monitor("DP-1").unwrap(), before, "HDR and all");
+        mutter.make_primary("Meta-0").unwrap();
+        assert!(fake.monitor("Meta-0").unwrap().primary);
+        assert!(!fake.monitor("DP-1").unwrap().primary);
+        // What is so already is no change.
+        let applied = fake.state().applied;
+        mutter.make_primary("Meta-0").unwrap();
+        assert_eq!(fake.state().applied, applied);
+        let gone = mutter.turn("Meta-7", Orientation::Portrait);
+        assert!(matches!(gone, Err(Fault::Refused(_))), "{gone:?}");
+        // It says why it takes none.
+        fake.state().stubborn = true;
+        let refused = mutter.turn("Meta-0", Orientation::Landscape);
+        assert!(matches!(&refused, Err(Fault::Refused(why)) if why.contains("its taste")));
+    }
+
+    /// One that was the primary one goes on saying so.
+    #[test]
+    fn tells_which_monitor_is_the_primary_one() {
+        let fake = Fake::new();
+        let mut mutter = fake.connect();
+        for _ in 0..2 {
+            mutter.add(&[mode(1920, 1080, 60)]).unwrap();
+        }
+        let now = |mutter: &mut Mutter| {
+            let areas = mutter.state().unwrap().areas;
+            let mut primary = areas.iter().filter(|area| area.primary);
+            let one = primary.next().and_then(Area::first).unwrap().to_string();
+            assert!(primary.next().is_none(), "there is one");
+            one
+        };
+        assert_eq!(now(&mut mutter), "DP-1");
+        // As a person makes one it, in Settings: that leaves what it said of
+        // the one before.
+        for name in ["Meta-0", "DP-1", "Meta-1", "DP-1"] {
+            fake.make_primary(name);
+            assert_eq!(now(&mut mutter), name);
+        }
+        assert_eq!(fake.claims(), ["DP-1", "Meta-0", "Meta-1"]);
+        // As we do, nothing is left.
+        mutter.make_primary("Meta-0").unwrap();
+        assert_eq!(fake.claims(), ["Meta-0"]);
+        assert_eq!(now(&mut mutter), "Meta-0");
+        fake.make_primary("Meta-1");
+        assert_eq!(fake.claims(), ["Meta-0", "Meta-1"]);
+        assert_eq!(now(&mut mutter), "Meta-1", "it did not say so before");
+    }
+
+    #[test]
+    fn hears_what_happens() {
+        let fake = Fake::new();
+        let mut mutter = fake.connect();
+        fake.plug("DP-2");
+        assert_eq!(signal(&mut mutter), [Event::Changed]);
+        let lease = mutter.add(&[mode(1920, 1080, 60)]).unwrap();
+        mutter.catch_up().unwrap();
+        mutter.take_events();
+        assert_eq!(mutter.lets_in(), Ok(true));
+
+        fake.lock();
+        let events = signal(&mut mutter);
+        assert_eq!(events[0], Event::Closed(lease.session));
+        assert_eq!(mutter.lets_in(), Ok(false));
+        let locked = mutter.add(&[mode(1920, 1080, 60)]);
+        assert!(matches!(&locked, Err(Fault::Refused(why)) if why.contains("locked")));
+        mutter.catch_up().unwrap();
+        mutter.take_events();
+        fake.unlock();
+        assert_eq!(signal(&mut mutter), [Event::Unlocked]);
+        // The session that was begun to see was closed by the lock.
+        mutter.add(&[mode(1920, 1080, 60)]).unwrap();
+        assert!(fake.monitor("Meta-0").is_some());
+    }
+}
