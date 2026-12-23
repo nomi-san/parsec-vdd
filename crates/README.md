@@ -17,6 +17,7 @@ make a change. Most modules say more in the comment at their top.
 | [desktop](./desktop)               | `vdd-desktop`       | library             | Linux's virtual displays, on whichever desktop runs: what keeps them in the background, and how `vdd` and the app ask for them                                                                         |
 | [kwin](./kwin)                     | `vdd-kwin`          | library             | KWin, KDE Plasma's compositor: its outputs, virtual ones of our own, and pictures of them                                                                                                              |
 | [mutter](./mutter)                 | `vdd-mutter`        | library             | Mutter, GNOME's compositor: its monitors, virtual ones of our own, and how they are arranged                                                                                                           |
+| [pipewire](./pipewire)             | `vdd-pipewire`      | library             | PipeWire, by which Linux programs hand pictures to each other: one picture of a display, for a screenshot on GNOME                                                                                     |
 | [session](./session)               | `vdd-session`       | library             | What a program in a Linux session needs: its message bus (D-Bus), a tray icon with a menu over it, its folders and a log                                                                               |
 | [egui-directx11](./egui-directx11) | `egui-directx11`    | library             | The window's renderer, a [vendored crate](./egui-directx11/README.md)                                                                                                                                  |
 
@@ -52,7 +53,8 @@ flowchart TD
   header -.-> proto
 ```
 
-On Linux, where all of these but `idd-proto` also use `core` and `session`:
+On Linux. Not drawn, to keep it readable: all of these but `idd-proto` also use
+`session`, and all but `idd-proto` and `pipewire` use `core`.
 
 ```mermaid
 flowchart TD
@@ -60,6 +62,7 @@ flowchart TD
   vdd --> desktop
   desktop --> kwin["kwin<br/>KDE Plasma"]
   desktop --> mutter["mutter<br/>GNOME"]
+  desktop --> pipewire
   desktop --> proto[idd-proto]
 ```
 
@@ -71,7 +74,7 @@ flowchart TD
 | The same on Linux                    | `vdd/src/linux.rs`, and its help in [docs/VDD_LINUX_USAGE.md](../docs/VDD_LINUX_USAGE.md)                                                                                                       |
 | Virtual displays on Linux            | `desktop/src/keeper.rs` (which ones there are to be), `service.rs` (the `vdd` in the background), `client.rs` (asking it)                                                                       |
 | The same on KDE Plasma               | `desktop/src/kde.rs`, and `kwin/src/kwin.rs` for what KWin is asked                                                                                                                             |
-| The same on GNOME                    | `desktop/src/gnome.rs` and `gnome/layout.rs` (where the monitors were, as GNOME forgets it), and `mutter/src/mutter.rs` for what Mutter is asked                                                |
+| The same on GNOME                    | `desktop/src/gnome.rs` and `gnome/layout.rs` (where the monitors were, as GNOME forgets it), `mutter/src/mutter.rs` for what Mutter is asked, and `pipewire/src/library.rs` for a picture       |
 | The same on one more desktop         | `desktop/src/compositor.rs`, the trait that `kde.rs` and `gnome.rs` are written to                                                                                                              |
 | How a driver is installed            | `vdd/src/driver.rs`; for Parsec's own installer, `vdd/src/parsec_installer.rs`                                                                                                                  |
 | Keeping Parsec VDD's displays        | `core/src/upkeep.rs`, which the service (`vdd/src/service.rs`) runs                                                                                                                             |
