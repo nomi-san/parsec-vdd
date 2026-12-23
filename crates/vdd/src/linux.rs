@@ -120,23 +120,18 @@ fn add(args: &[String]) -> Result<(), String> {
 }
 
 fn remove(args: &[String]) -> Result<(), String> {
-    let displays = Desktop.displays().map_err(text)?;
     let index = match args.get(1).map(String::as_str) {
         Some("all" | "*") => {
-            // Newest first, so that what is left keeps its place meanwhile.
-            for display in displays.iter().rev() {
-                Desktop.remove(display.index).map_err(text)?;
-            }
+            Desktop.remove_all().map_err(text)?;
             say!("Removed all added displays.");
             return Ok(());
         }
         Some(arg) => index(arg)?,
-        None => match displays.last() {
+        None => match Desktop.displays().map_err(text)?.last() {
             Some(display) => display.index,
             None => return Err("There are no virtual displays.".into()),
         },
     };
-    find(&displays, index)?;
     Desktop.remove(index).map_err(text)?;
     say!("Removed display at index {index}.");
     Ok(())

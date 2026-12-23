@@ -32,12 +32,15 @@ pub const SERVICE: Peer<'static> = Peer {
 // Its methods, and what each is given and answers.
 /// A name, empty for none; the new display's number.
 pub(crate) const ADD: &str = "Add";
-/// A number.
+/// A number, or [`EVERY`].
 pub(crate) const REMOVE: &str = "Remove";
 /// A number, and a name, empty for the display's own.
 pub(crate) const RENAME: &str = "Rename";
 /// A number, a width, a height and a rate.
 pub(crate) const SET_MODE: &str = "SetMode";
+
+/// The number that stands for every display.
+pub(crate) const EVERY: u32 = 0;
 
 // And the errors, beside the bus' own.
 const FULL: &str = "io.github.nomi_san.ParsecDisplay.Error.Full";
@@ -295,8 +298,13 @@ impl Service {
             let Some(number) = args.u32() else {
                 return self.bus.refuse(call, bus::INVALID_ARGS, "A number is due.");
             };
-            let removed = self.keeper.remove(number);
-            removed.inspect(|()| info!("Removed display {number}"))
+            if number == EVERY {
+                let removed = self.keeper.remove_all();
+                removed.inspect(|()| info!("Removed every display"))
+            } else {
+                let removed = self.keeper.remove(number);
+                removed.inspect(|()| info!("Removed display {number}"))
+            }
         } else if call.is(SERVICE.interface, RENAME) {
             let (Some(number), Some(name)) = (args.u32(), args.string()) else {
                 let due = "A number and a name are due.";
@@ -429,7 +437,9 @@ mod tests {
         assert!(matches!(&fast, Err(Error::Failed(why)) if why.contains("60 Hz")));
         let tiny = Desktop.set_mode(&display, ModeChange::parse("10x10").unwrap());
         assert_eq!(tiny, Err(Error::ModeRefused));
-        assert_eq!(Desktop.remove(7), Err(Error::NotFound(7)));
+        for number in [0, 7] {
+            assert_eq!(Desktop.remove(number), Err(Error::NotFound(number)));
+        }
         let mut bus = Bus::open().unwrap();
         let odd = bus.call(SERVICE, "Dance", &Out::default(), WITHIN);
         assert!(
@@ -498,16 +508,18 @@ mod tests {
         let service = std::thread::spawn(|| run_at(QUICK, true));
         std::thread::sleep(2 * QUICK.start);
         assert_eq!(record::read(&folder), entries, "for the next sign-in");
+        assert_eq!(Desktop.remove(1), Err(Error::NotFound(1)));
 
         fake.state().permitted = true;
         soon("the display", 3, || {
             Desktop.displays().is_ok_and(|displays| displays.len() == 1)
         });
         assert_eq!(record::read(&folder), entries);
-        Desktop.remove(2).unwrap();
+        assert_eq!(Desktop.remove_all(), Ok(()));
         assert!(record::read(&folder).is_empty());
         soon("its end", 5, || service.is_finished());
         assert_eq!(service.join().unwrap(), Ok(()));
+        assert_eq!(Desktop.remove_all(), Ok(()), "there is nothing left");
     }
 
     #[test]

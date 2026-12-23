@@ -16,7 +16,7 @@ use vdd_session::{Fault, Picture};
 use crate::compositor::{Compositor, connect};
 use crate::keeper::Pace;
 use crate::modes;
-use crate::service::{self, ADD, REMOVE, RENAME, SERVICE, SET_MODE};
+use crate::service::{self, ADD, EVERY, REMOVE, RENAME, SERVICE, SET_MODE};
 
 /// How long a request may take: a first one also waits for the desktop to let
 /// `vdd` in.
@@ -109,9 +109,20 @@ impl Desktop {
     }
 
     pub fn remove(&self, number: u32) -> Result<(), Error> {
-        let mut body = Out::default();
-        body.u32(number);
-        ask(REMOVE, &body, number, false).map(drop)
+        // Windows has a display 0, and here that is no word for all of them.
+        if number == EVERY {
+            return Err(Error::NotFound(number));
+        }
+        ask(REMOVE, Out::default().u32(number), number, false).map(drop)
+    }
+
+    /// Remove every display, with those that wait to come back.
+    pub fn remove_all(&self) -> Result<(), Error> {
+        match ask(REMOVE, Out::default().u32(EVERY), EVERY, false) {
+            // Nobody keeps any.
+            Err(Error::NotFound(_)) => Ok(()),
+            removed => removed.map(drop),
+        }
     }
 
     pub fn set_mode(&self, display: &VirtualDisplay, change: ModeChange) -> Result<(), Error> {

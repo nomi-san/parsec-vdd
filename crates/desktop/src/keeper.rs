@@ -166,6 +166,18 @@ impl Keeper {
         removed.map_err(|fault| self.failed(fault))
     }
 
+    /// Remove every display, with those that couldn't be brought back yet.
+    pub fn remove_all(&mut self) -> Result<(), Error> {
+        self.owed.clear();
+        // The newest first, so that what is left keeps its place meanwhile.
+        let numbers: Vec<_> = self.held.keys().rev().copied().collect();
+        let mut removed = Ok(());
+        for number in numbers {
+            removed = removed.and(self.remove(number));
+        }
+        removed
+    }
+
     /// Give a display a name, or its own again. A desktop takes one only with
     /// a new display, so it's added again, and comes back where it was.
     pub fn rename(&mut self, number: u32, name: Option<&str>) -> Result<(), Error> {
@@ -442,6 +454,15 @@ mod tests {
         Keeper::new(over(fake.connect()), Pace::USUAL)
     }
 
+    /// Wait for what the made-up KWin does in its own time.
+    fn soon(what: &str, mut is: impl FnMut() -> bool) {
+        let late = Instant::now() + Duration::from_secs(5);
+        while !is() {
+            assert!(Instant::now() < late, "{what}: never");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     fn at(fake: &Fake, name: &str) -> ((u32, u32), u32) {
         let output = fake.output(name).unwrap();
         let (size, rate, _) = output.modes[output.current];
@@ -607,14 +628,13 @@ mod tests {
             keeper.add(Some("Desk")).unwrap();
             keeper.set_mode(2, mode(1280, 720, 60)).unwrap();
             fake.hang_up();
-            let patience = Instant::now() + Duration::from_secs(5);
-            while !keeper.is_lost() {
-                assert!(Instant::now() < patience, "it never heard");
+            soon("it hears", || {
                 keeper.read();
-            }
-            while fake.output(ONE).is_some() || fake.output(TWO).is_some() {
-                assert!(Instant::now() < patience, "they never went");
-            }
+                keeper.is_lost()
+            });
+            soon("they go", || {
+                fake.output(ONE).or(fake.output(TWO)).is_none()
+            });
             keeper.reconnected(over(fake.connect()));
             assert!(!keeper.is_lost());
             assert_eq!(at(&fake, ONE), ((1920, 1080), 60_000));
@@ -646,6 +666,29 @@ mod tests {
     }
 
     #[test]
+    fn removes_every_display_and_what_waits_to_come_back() {
+        let fake = Fake::new(Plasma::V6_8);
+        let mut keeper = keeper(&fake);
+        keeper.add(None).unwrap();
+        fake.state().fails = Some("not now".into());
+        let waits = Entry {
+            number: 2,
+            mode: modes::FIRST,
+            name: None,
+        };
+        keeper.restore(&[waits]);
+        soon("it is taken back", || fake.output(TWO).is_none());
+        assert_eq!(keeper.entries().len(), 2);
+        assert_eq!(keeper.add(None), Ok(3), "its number stays its own");
+        // One that waits can be removed by itself, and all of them at once.
+        keeper.remove(2).unwrap();
+        assert_eq!(keeper.entries().len(), 2);
+        assert_eq!(keeper.remove_all(), Ok(()));
+        assert!(keeper.is_empty());
+        assert_eq!(fake.state().outputs.len(), 1, "the monitor");
+    }
+
+    #[test]
     fn asks_a_slow_kwin_once_to_remove_a_display() {
         let fake = Fake::new(Plasma::V6_8);
         let kwin = fake.connect_hasty(Duration::from_millis(200));
@@ -656,10 +699,7 @@ mod tests {
         assert!(matches!(keeper.remove(1), Err(Error::Failed(_))));
         assert_eq!(keeper.remove(1), Err(Error::NotFound(1)), "it is told");
         fake.state().busy = false;
-        let patience = Instant::now() + Duration::from_secs(5);
-        while fake.output(ONE).is_some() {
-            assert!(Instant::now() < patience, "it never went");
-        }
+        soon("it goes", || fake.output(ONE).is_none());
         assert_eq!(keeper.add(None), Ok(1));
         assert!(!keeper.is_lost());
         assert!(fake.output(TWO).is_some());
@@ -680,11 +720,10 @@ mod tests {
                     let fast = |m: &(_, _, _)| (m.0, m.1) == ((2560, 1440), 120_000);
                     output.current = output.modes.iter().position(fast).unwrap();
                 });
-                let patience = Instant::now() + Duration::from_secs(5);
-                while first.entries()[0].mode.hz != 120 {
-                    assert!(Instant::now() < patience, "it never heard");
+                soon("it hears", || {
                     first.read();
-                }
+                    first.entries()[0].mode.hz == 120
+                });
             }
             let entries = first.entries();
             drop(first);
