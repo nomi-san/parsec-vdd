@@ -190,7 +190,7 @@ impl Watch {
     /// Whether anything changed since this was last asked.
     pub fn changed(&mut self) -> Result<bool, Fault> {
         self.0.catch_up()?;
-        Ok(self.0.take_changed())
+        Ok(!self.0.take_events().is_empty())
     }
 }
 

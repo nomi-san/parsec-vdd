@@ -11,11 +11,11 @@ use std::path::PathBuf;
 
 use log::warn;
 use vdd_core::{DriverKind, Mode, Orientation, VirtualDisplay};
-use vdd_mutter::{Area, Event, Lease, Mutter, State, Timing};
+use vdd_mutter::{self as mutter, Area, Lease, Mutter, State, Timing};
 use vdd_session::{Fault, Picture};
 
 use self::layout::{Layout, Layouts};
-use crate::compositor::Compositor;
+use crate::compositor::{Compositor, Event};
 use crate::{Offer, modes, shown_name};
 
 /// How often to put the monitors back where they were, as somebody else may
@@ -34,7 +34,7 @@ pub(crate) struct Gnome {
     layouts: Layouts,
     /// Where the layouts are kept; nowhere without a home folder.
     folder: Option<PathBuf>,
-    changed: bool,
+    events: Vec<Event>,
 }
 
 impl Gnome {
@@ -49,7 +49,7 @@ impl Gnome {
             state,
             layouts: layouts.unwrap_or_default(),
             folder,
-            changed: false,
+            events: Vec::new(),
         })
     }
 
@@ -241,15 +241,35 @@ impl Compositor for Gnome {
 
     fn catch_up(&mut self) -> Result<(), Fault> {
         self.mutter.catch_up()?;
-        if self.mutter.take_events().contains(&Event::Changed) {
-            self.settle()?;
-            self.changed = true;
+        let said = self.mutter.take_events();
+        if said.is_empty() {
+            return Ok(());
         }
+        let ended = self.leases.extract_if(.., |_, lease| {
+            let mut said = said.iter();
+            said.any(|one| matches!(one, mutter::Event::Closed(it) if *it == lease.session))
+        });
+        let ended: Vec<u32> = ended.map(|(number, _)| number).collect();
+        let unlocked = said.contains(&mutter::Event::Unlocked);
+        if !ended.is_empty() {
+            // The lock screen ends them, and lets nobody add others. Where one
+            // may, a person ended them, with the button that stops sharing.
+            let locked = unlocked || !self.mutter.lets_in()?;
+            let what = if locked {
+                Event::TakenAway
+            } else {
+                Event::Ended
+            };
+            self.events.extend(ended.into_iter().map(what));
+        }
+        self.settle()?;
+        self.events.push(Event::Changed);
+        self.events.extend(unlocked.then_some(Event::Open));
         Ok(())
     }
 
-    fn take_changed(&mut self) -> bool {
-        std::mem::take(&mut self.changed)
+    fn take_events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.events)
     }
 }
 
@@ -263,7 +283,7 @@ impl AsFd for Gnome {
 mod tests {
     use super::*;
     use std::path::Path;
-    use std::time::Duration;
+    use std::time::{Duration, Instant, SystemTime};
 
     use vdd_core::Error;
     use vdd_mutter::fake::{Fake, FakeMonitor, mode};
@@ -458,6 +478,77 @@ mod tests {
         settled(&fake, "DP-1", (0, 0));
         keeper.add(None).unwrap();
         assert_eq!(fake.monitor("DP-1").unwrap().mode, mode(2560, 1440, 144));
+    }
+
+    /// While the screen is locked there is none, and none can be added.
+    #[test]
+    fn brings_displays_back_when_the_screen_is_unlocked() {
+        let folder = Folder::new("locked");
+        let fake = Fake::new();
+        settled(&fake, "DP-1", (0, 0));
+        let mut keeper = keeper(&fake, &folder.0);
+        keeper.add(None).unwrap();
+        keeper.add(None).unwrap();
+        keeper.set_mode(2, mode(1280, 720, 60)).unwrap();
+        keeper.make_primary(2).unwrap();
+        let (monitors, entries) = (fake.state().monitors.clone(), keeper.entries());
+        let same = || {
+            let now = fake.state().monitors.clone();
+            for (one, was) in now.iter().zip(&monitors) {
+                let of = |one: &FakeMonitor| (one.mode, one.place, one.primary, one.color);
+                assert_eq!(of(one), of(was));
+            }
+            now.len()
+        };
+        let mut now = Instant::now();
+        let mut look = |keeper: &mut Keeper, after: u64| {
+            hear(keeper);
+            now += Duration::from_secs(after);
+            keeper.tend(false, now, SystemTime::now());
+        };
+
+        fake.lock();
+        look(&mut keeper, 0);
+        assert_eq!(fake.state().monitors.len(), 1);
+        assert_eq!(keeper.entries(), entries, "they are to come back");
+        let refused = keeper.add(None);
+        assert!(matches!(&refused, Err(Error::Failed(why)) if why.contains("locked")));
+        look(&mut keeper, 60);
+        assert_eq!(fake.state().monitors.len(), 1, "not yet");
+        fake.unlock();
+        look(&mut keeper, 0);
+        assert_eq!(same(), 3);
+        assert_eq!(keeper.entries(), entries);
+
+        // All of it before it was heard.
+        fake.lock();
+        fake.unlock();
+        look(&mut keeper, 0);
+        assert_eq!(same(), 3);
+        // One that was removed meanwhile stays away.
+        fake.lock();
+        look(&mut keeper, 0);
+        keeper.remove(1).unwrap();
+        fake.unlock();
+        look(&mut keeper, 0);
+        assert_eq!(keeper.entries(), entries[1..]);
+    }
+
+    #[test]
+    fn takes_the_button_that_stops_sharing_for_a_removal() {
+        let folder = Folder::new("stopped");
+        let fake = Fake::new();
+        let main = settled(&fake, "DP-1", (0, 0));
+        let mut keeper = keeper(&fake, &folder.0);
+        keeper.add(None).unwrap();
+        keeper.add(None).unwrap();
+        fake.stop_sharing();
+        hear(&mut keeper);
+        assert!(keeper.is_empty());
+        assert_eq!(fake.monitor("DP-1").unwrap().mode, main.mode);
+        keeper.tend(false, Instant::now(), SystemTime::now());
+        assert_eq!(fake.state().monitors.len(), 1);
+        assert_eq!(keeper.add(None), Ok(1), "which is no reason to refuse one");
     }
 
     #[test]

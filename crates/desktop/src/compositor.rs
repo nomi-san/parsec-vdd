@@ -13,6 +13,19 @@ use crate::gnome::Gnome;
 use crate::kde::Kde;
 use crate::keeper::Pace;
 
+/// What happened on the desktop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Event {
+    /// A monitor or a display came, went or changed.
+    Changed,
+    /// A person ended this display with what the desktop has for that.
+    Ended(u32),
+    /// The desktop took this display away for a while.
+    TakenAway(u32),
+    /// It may take displays again, where it did not before.
+    Open,
+}
+
 /// A compositor with its virtual displays. What keeps them has them by their
 /// numbers, what only looks at them by their outputs' names.
 pub(crate) trait Compositor: AsFd + Debug + Send {
@@ -70,8 +83,8 @@ pub(crate) trait Compositor: AsFd + Debug + Send {
     /// Take in what it said beside its answers.
     fn catch_up(&mut self) -> Result<(), Fault>;
 
-    /// Whether anything changed since this was last asked.
-    fn take_changed(&mut self) -> bool;
+    /// What happened since this was last asked, in its order.
+    fn take_events(&mut self) -> Vec<Event>;
 }
 
 /// Connect to the compositor of this session.

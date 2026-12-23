@@ -119,7 +119,7 @@ impl Mutter {
         let gone = from(DAEMON.name, "NameOwnerChanged");
         for rule in [
             from(CONFIG.name, "MonitorsChanged"),
-            from(LOCK, "ActiveChanged"),
+            format!("type='signal',interface='{LOCK}',member='ActiveChanged'"),
             format!(
                 "type='signal',sender='{}',interface='{SESSION}',member='Closed'",
                 CAST.name

@@ -187,6 +187,10 @@ impl Service {
             if idle.is_some_and(|left| left.is_zero()) && self.leave()? {
                 return Ok(());
             }
+            // No wait tells of what came with the answers to all that.
+            if self.keeper.catch_up() {
+                continue;
+            }
             let fds = [self.keeper.as_fd(), self.bus.as_fd()];
             let look = self.pace.look;
             let mut within = idle.map_or(look, |left| left.min(look));

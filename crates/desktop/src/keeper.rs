@@ -9,7 +9,7 @@ use log::{info, warn};
 use vdd_core::{Error, Mode, Orientation, VirtualDisplay};
 use vdd_session::Fault;
 
-use crate::compositor::Compositor;
+use crate::compositor::{Compositor, Event};
 use crate::record::Entry;
 use crate::{LONGEST_NAME, MOST, modes, shown_name, valid_name};
 
@@ -307,20 +307,40 @@ impl Keeper {
         self.heard(read);
     }
 
-    /// Take in what it said beside its answers.
-    pub fn catch_up(&mut self) {
+    /// Take in what it said beside its answers: whether that was anything.
+    pub fn catch_up(&mut self) -> bool {
         let caught_up = self.desktop.catch_up();
-        self.heard(caught_up);
+        self.heard(caught_up)
     }
 
-    fn heard(&mut self, heard: Result<(), Fault>) {
+    fn heard(&mut self, heard: Result<(), Fault>) -> bool {
         if let Err(fault) = heard {
             warn!("{fault}");
             self.lost = true;
         }
-        if self.desktop.take_changed() {
-            self.note();
+        let events = self.desktop.take_events();
+        for event in &events {
+            match *event {
+                Event::Changed => self.note(),
+                Event::Ended(number) => {
+                    if self.held.remove(&number).is_some() {
+                        info!("Display {number} was ended on the desktop");
+                    }
+                }
+                Event::TakenAway(number) => {
+                    let Some(held) = self.held.remove(&number) else {
+                        continue;
+                    };
+                    info!("The desktop took display {number} away for now");
+                    if !held.fallback {
+                        self.owed.insert(number, held.entry(number));
+                    }
+                    self.again = Some(Instant::now() + self.pace.look);
+                }
+                Event::Open => self.again = None,
+            }
         }
+        !events.is_empty()
     }
 
     /// Try again what couldn't be brought back. Add the fallback display while
@@ -368,7 +388,8 @@ impl Keeper {
 
     /// When to [`Self::tend`] next, where that is before the next look.
     pub fn due(&self) -> Option<Instant> {
-        self.due
+        let again = self.again.filter(|_| !self.owed.is_empty());
+        [self.due, again].into_iter().flatten().min()
     }
 
     fn fallback(&self) -> Option<u32> {

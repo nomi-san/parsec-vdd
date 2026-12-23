@@ -11,7 +11,7 @@ use vdd_kwin::{KWin, ONLY_RATE, Output, output_name};
 use vdd_session::bus::{Bus, In, Out, Peer};
 use vdd_session::{Fault, Picture, folders};
 
-use crate::compositor::Compositor;
+use crate::compositor::{Compositor, Event};
 use crate::record::{self, Entry};
 use crate::{MOST, Offer, modes, shown_name};
 
@@ -212,8 +212,9 @@ impl Compositor for Kde {
         self.kwin.catch_up()
     }
 
-    fn take_changed(&mut self) -> bool {
-        self.kwin.take_changed()
+    fn take_events(&mut self) -> Vec<Event> {
+        let changed = self.kwin.take_changed();
+        changed.then_some(Event::Changed).into_iter().collect()
     }
 }
 
