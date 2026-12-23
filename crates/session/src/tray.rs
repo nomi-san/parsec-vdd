@@ -59,7 +59,19 @@ pub struct Tray<P> {
     known: Vec<P>,
     /// Counts the menu's changes.
     revision: u32,
+    panel: Panel,
     token: Option<String>,
+}
+
+/// What the panel that asked last has of the menu as it is now.
+#[derive(Debug, Default)]
+struct Panel {
+    /// Its name on the bus.
+    name: String,
+    /// The menus it has read.
+    read: Vec<i32>,
+    /// It was told of those it hasn't.
+    told: bool,
 }
 
 impl<P: Clone + PartialEq> Tray<P> {
@@ -71,6 +83,7 @@ impl<P: Clone + PartialEq> Tray<P> {
             menu: Vec::new(),
             known: Vec::new(),
             revision: 0,
+            panel: Panel::default(),
             token: None,
         }
     }
@@ -106,8 +119,14 @@ impl<P: Clone + PartialEq> Tray<P> {
         learn(&mut self.known, &menu);
         self.menu = menu;
         self.revision = self.revision.wrapping_add(1);
+        self.panel = Panel::default();
+        self.updated(bus, ROOT)
+    }
+
+    /// Tell panels that a menu is to be read again.
+    fn updated(&self, bus: &mut Bus, id: i32) -> Result<(), Fault> {
         let mut updated = Out::default();
-        updated.u32(self.revision).i32(ROOT);
+        updated.u32(self.revision).i32(id);
         bus.signal(MENU_PATH, MENU, "LayoutUpdated", &updated)
     }
 
@@ -129,6 +148,14 @@ impl<P: Clone + PartialEq> Tray<P> {
             return Ok(Heard::Other);
         }
         let own = if path == ITEM_PATH { ITEM } else { MENU };
+        let panel = message.sender().unwrap_or_default();
+        if path == MENU_PATH && self.panel.name != panel {
+            self.panel = Panel {
+                name: panel.into(),
+                ..Panel::default()
+            };
+        }
+        let mut unread = Vec::new();
         let mut answer = Out::default();
         let mut heard = Heard::Answered;
         let known = if message.is(PEER, "Ping") {
@@ -163,8 +190,13 @@ impl<P: Clone + PartialEq> Tray<P> {
             match message.member.as_deref() {
                 Some("GetLayout") => {
                     let parent = args.i32().unwrap_or(ROOT);
+                    let one_level = args.i32() == Some(1);
                     answer.u32(self.revision);
-                    self.layout(parent, &mut answer)
+                    let there = self.layout(parent, &mut answer);
+                    if there {
+                        unread = self.read(parent, one_level);
+                    }
+                    there
                 }
                 Some("GetGroupProperties") => {
                     let asked = args.i32s().unwrap_or_default();
@@ -180,9 +212,10 @@ impl<P: Clone + PartialEq> Tray<P> {
                     }
                     true
                 }
-                // Yes, ask again: it costs the panel one question.
+                // Whether to read it again first.
                 Some("AboutToShow") => {
-                    answer.bool(true);
+                    let id = args.i32().unwrap_or(ROOT);
+                    answer.bool(!self.panel.read.contains(&id));
                     true
                 }
                 Some("AboutToShowGroup") => {
@@ -197,7 +230,31 @@ impl<P: Clone + PartialEq> Tray<P> {
         } else {
             bus.refuse(message, bus::UNKNOWN_METHOD, "The tray has no such thing.")?;
         }
+        for id in unread {
+            self.updated(bus, id)?;
+        }
         Ok(heard)
+    }
+
+    /// The panel has read a menu, alone or with all below it: the menus to
+    /// tell it of. KDE's reads one below only once the pointer is on it, which
+    /// is too late for it to open then; told of it, it reads it at once.
+    fn read(&mut self, menu: i32, alone: bool) -> Vec<i32> {
+        let mut below = Vec::new();
+        self.each(&mut |id, entry, _| {
+            if matches!(entry, Some(Entry::Below { .. })) {
+                below.push(id);
+            }
+        });
+        let panel = &mut self.panel;
+        panel.read.push(menu);
+        if !alone {
+            panel.read.append(&mut below);
+        }
+        // Once, so that no panel is kept asking.
+        let tell = menu == ROOT && !std::mem::replace(&mut panel.told, true);
+        below.retain(|id| tell && !panel.read.contains(id));
+        below
     }
 
     /// What a number stands for: only what is in the menu now, and can be
@@ -648,6 +705,50 @@ mod tests {
             group,
             "a(ia{sv}) 2 1 1 \"label\" s \"Add display\" 4 1 \"label\" s \"Exit\""
         );
+
+        // KDE's panel reads one menu at a time: it's told of those below.
+        let panel = Peer {
+            name: &item,
+            path: MENU_PATH,
+            interface: MENU,
+        };
+        let mut rule = Out::default();
+        rule.string("type='signal',member='LayoutUpdated'");
+        watcher.call(DAEMON, "AddMatch", &rule, soon).unwrap();
+        let mut ask = |member: &str, id: i32| {
+            let mut args = Out::default();
+            args.i32(id);
+            if member == "GetLayout" {
+                args.i32(1).array("s", |_| {});
+            }
+            let answer = watcher.call(panel, member, &args, soon).unwrap();
+            let mut told = Vec::new();
+            loop {
+                while let Some(message) = watcher.take().unwrap() {
+                    if message.is(MENU, "LayoutUpdated") {
+                        let mut args = In::new(&message.body);
+                        assert_eq!(args.u32(), Some(1), "the menu is as it was");
+                        told.extend(args.i32());
+                    }
+                }
+                let more = crate::wait([watcher.as_fd()], Some(Duration::from_millis(50)));
+                if more.unwrap() == [false] {
+                    break;
+                }
+                watcher.read().unwrap();
+            }
+            (answer, told)
+        };
+        const YES: [u8; 4] = [1, 0, 0, 0];
+        const NO: [u8; 4] = [0; 4];
+        let options = PLACES + 3;
+        assert_eq!(ask("AboutToShow", ROOT), (YES.into(), vec![]));
+        assert_eq!(ask("GetLayout", ROOT).1, [options]);
+        assert_eq!(ask("AboutToShow", options), (YES.into(), vec![]));
+        assert_eq!(ask("GetLayout", options).1, []);
+        assert_eq!(ask("AboutToShow", options), (NO.into(), vec![]));
+        assert_eq!(ask("AboutToShow", ROOT), (NO.into(), vec![]));
+        assert_eq!(ask("GetLayout", ROOT).1, [], "it was told once");
 
         // Clicks, on the icon and in the menu.
         busctl(&[ITEM_PATH, ITEM, "ProvideXdgActivationToken", "s", "token-7"]);
