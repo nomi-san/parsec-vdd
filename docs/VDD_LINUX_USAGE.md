@@ -31,6 +31,10 @@ What a display can be depends on Plasma:
 "Any" is from 640x480 to 7680x4320, and from 24 to 480 Hz. KWin's virtual displays
 have no HDR.
 
+Up to 6.6.0, a display also stays for at least a second before `vdd` removes it, or
+KDE's panel could go down with it. So a script that adds a display and sets its size
+right away takes that second longer.
+
 Up to Plasma 6.7, KWin lets a program add displays only if a `.desktop` file says it
 may. `vdd` writes that file itself when it is needed, in
 `~/.local/share/applications`, so the first `vdd add` can take 2 seconds.
@@ -142,6 +146,8 @@ Index: 1
   - Primary: no
 ```
 
+`Mode` says `(turned off)` for a display that is off in System Settings.
+
 `Device` is KWin's own name for the display, and stays the same whatever the display
 shows. It is the one other programs take, such as `kscreen-doctor` and
 [Sunshine](#streaming-with-sunshine).
@@ -174,7 +180,7 @@ fallback = on
 ```
 
 The fallback display also needs `vdd service install`, so that a `vdd` runs to add it.
-It comes 5 to 10 seconds after the last monitor went, and goes as soon as one is back.
+It comes 5 seconds after the last monitor went, and goes as soon as one is back.
 
 `~/.local/state/parsec-display` holds the log, `vdd.log`, and the displays to bring
 back, `displays.conf`.
