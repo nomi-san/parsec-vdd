@@ -8,8 +8,7 @@ use std::process::{Command, Stdio};
 use vdd_core::settings;
 use vdd_core::settings::{Settings, write_aside};
 use vdd_desktop::Desktop;
-use vdd_desktop::service::{self, SERVICE};
-use vdd_session::bus::{self, Bus, Out};
+use vdd_desktop::service;
 use vdd_session::{folders, logfile};
 
 const UNIT: &str = "parsec-display.service";
@@ -57,33 +56,16 @@ fn run(restore: bool) -> Result<(), String> {
     ended
 }
 
-/// The files of one person's own service, where no package brought one.
-struct Files {
-    /// What systemd starts.
-    unit: PathBuf,
-    /// What has the bus start it, through systemd, for a command that comes
-    /// when it isn't running.
-    activation: PathBuf,
-}
-
-impl Files {
-    fn of_this_user() -> Result<Self, String> {
-        let (Some(config), Some(data)) = (folders::config(), folders::data()) else {
-            return Err("This user has no home folder.".into());
-        };
-        Ok(Self {
-            unit: config.join("systemd/user").join(UNIT),
-            activation: data
-                .join("dbus-1/services")
-                .join(format!("{}.service", SERVICE.name)),
-        })
-    }
+/// A person's own unit, where no package brought one.
+fn own_unit() -> Result<PathBuf, String> {
+    let config = folders::config().ok_or("This user has no home folder.")?;
+    Ok(config.join("systemd/user").join(UNIT))
 }
 
 fn install() -> Result<(), String> {
-    let files = Files::of_this_user()?;
+    let own = own_unit()?;
     // A package's own is as good, and is updated with it.
-    if !known_elsewhere(&files.unit) {
+    if !known_elsewhere(&own) {
         let program = std::env::current_exe().map_err(|error| error.to_string())?;
         let program = quoted(&program).ok_or_else(|| {
             format!(
@@ -91,18 +73,8 @@ fn install() -> Result<(), String> {
                 program.display()
             )
         })?;
-        write(&files.unit, &unit(&program))?;
-        write(&files.activation, &activation(&program))?;
+        write(&own, &unit(&program))?;
         systemctl(&["daemon-reload"])?;
-        // So that the bus knows it now. It reads the folder at its next start.
-        if let Ok(mut bus) = Bus::open() {
-            let _ = bus.call(
-                bus::DAEMON,
-                "ReloadConfig",
-                &Out::default(),
-                std::time::Duration::from_secs(5),
-            );
-        }
     }
     systemctl(&["enable", UNIT])?;
     // Until the next sign-in there is only the fallback display to run.
@@ -114,15 +86,13 @@ fn install() -> Result<(), String> {
 }
 
 fn remove() -> Result<(), String> {
-    let files = Files::of_this_user()?;
+    let own = own_unit()?;
     systemctl(&["disable", "--now", UNIT])?;
-    for path in [&files.unit, &files.activation] {
-        match std::fs::remove_file(path) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                return Err(format!("Can't remove {}: {error}.", path.display()));
-            }
-            _ => {}
+    match std::fs::remove_file(&own) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            return Err(format!("Can't remove {}: {error}.", own.display()));
         }
+        _ => {}
     }
     systemctl(&["daemon-reload"])?;
     say!("vdd no longer starts at sign-in.");
@@ -187,18 +157,8 @@ fn unit(program: &str) -> String {
     )
 }
 
-fn activation(program: &str) -> String {
-    format!(
-        "[D-BUS Service]\n\
-         Name={}\n\
-         Exec={program} service run --restore\n\
-         SystemdService={UNIT}\n",
-        SERVICE.name
-    )
-}
-
-/// A path as both kinds of file take it, in quotes where it has spaces: none
-/// where it holds what either reads as something else.
+/// A path as a unit takes it, in quotes where it has spaces: none where it
+/// holds what is read as something else there.
 fn quoted(path: &Path) -> Option<String> {
     let path = path.to_str()?;
     let read_otherwise = ['"', '\'', '\\', '$', '%', ';'];
@@ -253,7 +213,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn quotes_paths_as_systemd_and_the_bus_read_them() {
+    fn quotes_paths_as_systemd_reads_them() {
         let quoted = |path: &str| quoted(Path::new(path));
         assert_eq!(quoted("/usr/bin/vdd").as_deref(), Some("/usr/bin/vdd"));
         assert_eq!(quoted("/a b/vdd").as_deref(), Some("\"/a b/vdd\""));
@@ -262,7 +222,6 @@ mod tests {
         }
         let unit = unit("\"/a b/vdd\"");
         assert!(unit.contains("\nExecStart=\"/a b/vdd\" service run --restore\n"));
-        assert!(activation("/usr/bin/vdd").contains("\nSystemdService=parsec-display.service\n"));
     }
 
     #[test]
