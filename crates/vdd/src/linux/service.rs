@@ -106,7 +106,7 @@ fn install() -> Result<(), String> {
     }
     systemctl(&["enable", UNIT])?;
     // Until the next sign-in there is only the fallback display to run.
-    if Settings::load().fallback && !runs() {
+    if Settings::load().fallback && !service::runs() {
         systemctl(&["start", UNIT])?;
     }
     say!("From the next sign-in on, vdd starts by itself and brings back your displays.");
@@ -133,7 +133,7 @@ fn status() -> Result<(), String> {
     let enabled = systemctl(&["is-enabled", "--quiet", UNIT]).is_ok();
     let yes = |yes: bool| if yes { "yes" } else { "no" };
     say!("Starts at sign-in: {}", yes(enabled));
-    say!("Runs now: {}", yes(runs()));
+    say!("Runs now: {}", yes(service::runs()));
     if let Ok(displays) = Kwin.displays() {
         say!("Displays: {}", displays.len());
     }
@@ -153,11 +153,6 @@ fn status() -> Result<(), String> {
         say!("  {line}");
     }
     Ok(())
-}
-
-/// Whether some `vdd` keeps this session's displays.
-fn runs() -> bool {
-    Bus::open().is_ok_and(|mut bus| bus.owned(SERVICE.name) == Ok(true))
 }
 
 /// Whether systemd has the unit from another place than this person's folder,

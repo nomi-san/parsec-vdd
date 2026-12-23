@@ -45,6 +45,11 @@ const NOT_FOUND: &str = "io.github.nomi_san.ParsecDisplay.Error.NotFound";
 const MODE_REFUSED: &str = "io.github.nomi_san.ParsecDisplay.Error.ModeRefused";
 const FAILED: &str = "io.github.nomi_san.ParsecDisplay.Error.Failed";
 
+/// Whether some `vdd` keeps this session's displays.
+pub fn runs() -> bool {
+    Bus::open().is_ok_and(|mut bus| bus.owned(SERVICE.name) == Ok(true))
+}
+
 /// How often to try while KWin isn't there, or doesn't let us in.
 const TRY_EVERY: Duration = Duration::from_millis(250);
 /// How long to go on saying why, when nothing can be kept: whoever started us

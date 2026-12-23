@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 
 use log::{info, warn};
 use vdd_core::settings::{self, Settings, write_aside};
+use vdd_desktop::service;
 use vdd_session::{entry, folders};
 
 use super::APP;
@@ -117,7 +118,8 @@ fn startup(program: &Path) -> Option<String> {
 }
 
 /// Have `vdd` start at each sign-in, where a setting wants it to and it
-/// doesn't yet: to bring back displays, and for the fallback one.
+/// doesn't yet: to bring back displays, and for the fallback one, which it
+/// sees to from now on.
 pub fn serve() {
     let settings = Settings::load();
     if !settings.restore && !settings.fallback {
@@ -130,7 +132,10 @@ pub fn serve() {
     };
     let systemctl = ["--user", "is-enabled", "--quiet", UNIT];
     let there = quiet(Path::new("systemctl"), &systemctl);
-    if there.is_ok_and(|output| output.status.success()) {
+    let there = there.is_ok_and(|output| output.status.success());
+    // One that had nothing to keep has ended since the sign-in: installing it
+    // starts it again.
+    if there && (!settings.fallback || service::runs()) {
         return;
     }
     let installed = std::env::current_exe()
