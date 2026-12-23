@@ -6,7 +6,7 @@ make a change. Most modules say more in the comment at their top.
 
 | Folder                             | Package             | Makes               | What it is                                                                                                                                                                                        |
 | :--------------------------------- | :------------------ | :------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [app](./app)                       | `parsec-display`    | `ParsecDisplay.exe` | The app: the tray, the window and the mirrors                                                                                                                                                     |
+| [app](./app)                       | `parsec-display`    | `ParsecDisplay.exe` | The app: the tray, the window and the mirrors. On Linux, `ParsecDisplay`: the tray and the window for KDE Plasma's displays                                                                       |
 | [vdd](./vdd)                       | `vdd`               | `vdd.exe`           | The command line, and the Windows service that keeps Parsec VDD's displays. It also installs both drivers. On Linux, `vdd`: the command line and the background service for KDE Plasma's displays |
 | [core](./core)                     | `vdd-core`          | library             | What the two drivers have in common: the `Driver` trait, displays and modes, HDR, GPUs, the shared settings. Parsec VDD's side of the trait too                                                   |
 | [parsec-vdd](./parsec-vdd)         | `parsec-vdd`        | library             | Parsec VDD's requests, pings and registry values                                                                                                                                                  |
@@ -15,7 +15,7 @@ make a change. Most modules say more in the comment at their top.
 | [idd-proto](./idd-proto)           | `parsec-idd-proto`  | library             | What the driver and the programs share: identity, requests, modes, EDID, the settings file, the layout of direct frames. No Windows code                                                          |
 | [idd-header](./idd-header)         | `parsec-idd-header` | tests only          | [core/parsec-idd.h](../core/parsec-idd.h) compiled as C and as C++, and run against the driver's own code                                                                                         |
 | [kwin](./kwin)                     | `vdd-kwin`          | library             | KDE Plasma's side of the trait, for Linux: it asks KWin for displays, and keeps them                                                                                                              |
-| [session](./session)               | `vdd-session`       | library             | What a program in a Linux session needs: its message bus (D-Bus) and its folders                                                                                                                  |
+| [session](./session)               | `vdd-session`       | library             | What a program in a Linux session needs: its message bus (D-Bus), a tray icon with a menu over it, its folders and a log                                                                          |
 | [egui-directx11](./egui-directx11) | `egui-directx11`    | library             | The window's renderer, a [vendored crate](./egui-directx11/README.md)                                                                                                                             |
 
 Some names are easy to mix up:
@@ -44,6 +44,7 @@ flowchart TD
   core --> pvdd
   idd["idd<br/>parsec_idd.dll"] --> core
   idd --> proto
+  app -- on Linux --> kwin
   vdd -- on Linux --> kwin
   kwin --> session
   kwin --> core
@@ -62,6 +63,7 @@ flowchart TD
 | How a driver is installed            | `vdd/src/driver.rs`; for Parsec's own installer, `vdd/src/parsec_installer.rs`                                                                                                                  |
 | Keeping Parsec VDD's displays        | `core/src/upkeep.rs`, which the service (`vdd/src/service.rs`) runs                                                                                                                             |
 | The window, the tray, the menus      | `app/src/home.rs`, `page.rs` (settings), `tray.rs`, `menus.rs`                                                                                                                                  |
+| The same on Linux                    | `app/src/linux.rs` and the files in `app/src/linux`: `menus.rs` (what the menus hold), `popup.rs` (drawing a display's), `desk.rs` (the tray), `prefs.rs` (the options)                         |
 | What the app says                    | `app/lang/*.lang`. A test holds the three languages to the same texts                                                                                                                           |
 | The mirror                           | `app/src/mirror.rs`, `capture.rs` (where its pictures come from), `painter.rs`                                                                                                                  |
 | The modes Open Parsec Display offers | `idd-proto/src/modes.rs`                                                                                                                                                                        |
@@ -84,13 +86,13 @@ library, as that links only with Microsoft's driver kit, but runs what can be te
 of it. CI also runs `cargo fmt --all --check` and
 `cargo clippy --workspace --all-targets -- -D warnings`.
 
-On Linux, build `vdd` alone, with a C compiler to link with. The tests there have a
+On Linux you need a C compiler to link with, and nothing else. The tests there have a
 script, as some want a message bus of their own. They run over a made-up KWin, so any
 Linux will do; with `--kwin` they also run over the KWin installed there, without a
 screen and apart from your desktop:
 
 ```sh
-cargo build --release -p vdd
+cargo build --release -p parsec-display -p vdd
 scripts/test-linux.sh
 scripts/test-linux.sh --kwin
 ```
