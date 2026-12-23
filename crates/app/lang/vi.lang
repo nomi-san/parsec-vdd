@@ -81,5 +81,6 @@ t_not_available_now = hiện không dùng được
 t_direct_frames_for_all = Khung hình trực tiếp cho mọi chương trình
 t_msg_frames_for_all = Mọi chương trình bạn chạy, không chỉ những chương trình chạy với quyền quản trị viên, sẽ đọc được nội dung trên các màn hình ảo trực tiếp từ driver. Trong đó có màn hình khóa, các hộp thoại xin quyền của Windows và những cửa sổ chặn chụp màn hình.\n\nTiếp tục?
 t_msg_frames_may_linger = Đã lưu. Tuy nhiên, những chương trình đã đọc một màn hình ảo trước đó có thể vẫn thấy nó, cho đến khi bạn đổi chế độ hiển thị của nó hoặc tháo bỏ nó.
+t_msg_not_changed = Không thể thay đổi màn hình: {0}
 t_status = Trạng thái
 t_ok = OK

@@ -2,7 +2,9 @@
 //! background `vdd`'s to keep, never the app's: they stay when it's closed.
 
 mod fonts;
+mod menus;
 mod notice;
+mod popup;
 mod prefs;
 mod view;
 
@@ -12,7 +14,7 @@ use std::thread;
 use std::time::Instant;
 
 use log::{info, warn};
-use vdd_core::{Driver, Error};
+use vdd_core::{Driver, Error, ModeChange, VirtualDisplay};
 use vdd_kwin::Kwin;
 use vdd_session::logfile;
 use winit::application::ApplicationHandler;
@@ -23,6 +25,8 @@ use winit::window::WindowId;
 
 use crate::home::{self, Action, Adder, Model};
 use crate::i18n::{self, t, t1};
+use menus::Pick;
+use popup::{Outcome, Popup};
 use view::View;
 
 const TITLE: &str = concat!("ParsecDisplay v", env!("CARGO_PKG_VERSION"));
@@ -40,6 +44,8 @@ enum UserEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum What {
     Added,
+    Removed,
+    Changed,
 }
 
 pub fn run() -> i32 {
@@ -71,6 +77,8 @@ struct App {
     /// Adding a display: the first one takes a moment.
     busy: bool,
     view: Option<View>,
+    /// A display's menu, while it's open.
+    popup: Option<(VirtualDisplay, Popup<Pick>)>,
     /// A message, until it's read.
     notice: Option<String>,
 }
@@ -83,6 +91,7 @@ impl App {
             model: Model::default(),
             busy: false,
             view: None,
+            popup: None,
             notice: None,
         }
     }
@@ -137,6 +146,14 @@ impl App {
         };
         if self.model != model {
             self.model = model;
+            // What they are about may be gone.
+            let there = |display: &VirtualDisplay| {
+                let mut all = self.model.displays.iter();
+                all.any(|one| one.index == display.index)
+            };
+            if self.popup.as_ref().is_some_and(|(one, _)| !there(one)) {
+                self.popup = None;
+            }
             self.redraw();
         }
     }
@@ -158,6 +175,8 @@ impl App {
             warn!("{what:?}: {why}");
             let key = match what {
                 What::Added => "t_msg_failed_to_add_display",
+                What::Removed => "t_msg_failed_to_remove_display",
+                What::Changed => "t_msg_not_changed",
             };
             let words = t1(key, &why);
             // Some say what failed, and not why.
@@ -204,7 +223,7 @@ impl App {
                     view.drag();
                 }
             }
-            Action::Tile(_) => {}
+            Action::Tile(at) => self.open_menu(at),
             Action::DriverInfo => {
                 let status = Kwin.status();
                 let version = status.version.as_deref().unwrap_or("?");
@@ -223,15 +242,60 @@ impl App {
         }
     }
 
+    fn open_menu(&mut self, at: usize) {
+        let Some(display) = self.model.displays.get(at).cloned() else {
+            return;
+        };
+        let offer = match Kwin.offer(&display) {
+            Ok(offer) => offer,
+            Err(error) => return self.say(error.to_string()),
+        };
+        let tile = home::tile_rects(self.model.displays.len())[at].center();
+        let pointer = self.view.as_ref().and_then(View::pointer);
+        let menu = menus::display(&display, &offer);
+        self.popup = Some((display, Popup::new(menu, pointer.unwrap_or(tile))));
+        self.redraw();
+    }
+
+    /// A pick in a display's menu.
+    fn on_pick(&mut self, display: VirtualDisplay, pick: Pick) {
+        let mode = |size, hz| ModeChange { size, hz };
+        match pick {
+            Pick::Size(width, height) => self.set_mode(display, mode(Some((width, height)), None)),
+            Pick::Rate(hz) => self.set_mode(display, mode(None, Some(hz))),
+            Pick::Turn(to) => self.work(What::Changed, move || {
+                Kwin.turn(&display, to).map_err(words)
+            }),
+            Pick::Primary => self.work(What::Changed, move || {
+                Kwin.make_primary(&display).map_err(words)
+            }),
+            Pick::Remove => self.work(What::Removed, move || {
+                Kwin.remove(display.index).map_err(words)
+            }),
+        }
+        self.redraw();
+    }
+
+    fn set_mode(&self, display: VirtualDisplay, change: ModeChange) {
+        self.work(What::Changed, move || {
+            Kwin.set_mode(&display, change).map_err(words)
+        });
+    }
+
     fn draw(&mut self) {
         let Some(mut view) = self.view.take() else {
             return;
         };
         let mut actions = Vec::new();
+        let mut picked = Outcome::Open;
         let mut read = false;
-        let (model, notice) = (&self.model, &self.notice);
+        let (model, popup) = (&self.model, &mut self.popup);
+        let notice = &self.notice;
         view.draw(|ui, textures| {
             home::show(ui, textures, model, notice.is_some(), &mut actions);
+            if let Some((_, popup)) = popup {
+                picked = popup.show(ui);
+            }
             if let Some(notice) = notice {
                 read |= notice::show(ui, notice);
             }
@@ -241,6 +305,18 @@ impl App {
         if read {
             self.notice = None;
             self.redraw();
+        }
+        match picked {
+            Outcome::Open => {}
+            Outcome::Closed => {
+                self.popup = None;
+                self.redraw();
+            }
+            Outcome::Picked(pick) => {
+                if let Some((display, _)) = self.popup.take() {
+                    self.on_pick(display, pick);
+                }
+            }
         }
         for action in actions {
             self.on_action(action);

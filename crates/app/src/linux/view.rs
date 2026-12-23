@@ -99,6 +99,12 @@ impl View {
         self.repaint_at
     }
 
+    /// Where the pointer is, or was last, on the page.
+    pub fn pointer(&self) -> Option<egui::Pos2> {
+        let ctx = self.state.egui_ctx();
+        ctx.input(|input| input.pointer.latest_pos())
+    }
+
     /// Move the window with the pointer, its button held.
     pub fn drag(&self) {
         let _ = self.window.drag_window();
