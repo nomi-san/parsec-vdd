@@ -17,14 +17,13 @@
 //!   timings. Before it has one, its first, at 60 Hz.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fmt;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use vdd_core::{Mode, Orientation};
-use vdd_session::folders;
+use vdd_session::{Fault, folders};
 
 use crate::modes;
 use crate::wire::{Args, Event, Reader, Wire};
@@ -112,30 +111,10 @@ const POINTER_HIDDEN: u32 = 1;
 /// The capability of an output that takes custom modes.
 const CUSTOM_MODES: u32 = 0x2000;
 
-/// Why KWin didn't do what it was asked.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Fault {
-    /// It refused, or can't: in words for a person.
-    Refused(String),
-    /// The connection is gone, or was never there.
-    Lost(String),
+/// The connection failed.
+pub(crate) fn lost(error: std::io::Error) -> Fault {
+    Fault::Lost(format!("KWin is gone ({error})"))
 }
-
-impl Fault {
-    pub(crate) fn lost(error: std::io::Error) -> Self {
-        Self::Lost(format!("KWin is gone ({error})"))
-    }
-}
-
-impl fmt::Display for Fault {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Refused(text) | Self::Lost(text) => f.write_str(text),
-        }
-    }
-}
-
-impl std::error::Error for Fault {}
 
 /// One of KWin's outputs: a monitor, or a virtual display.
 #[derive(Debug, Clone, Default)]

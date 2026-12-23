@@ -14,6 +14,6 @@ mod wire;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
 
-pub use kwin::{Fault, KWin, Output, output_name};
+pub use kwin::{KWin, Output, output_name};
 pub use modes::ONLY_RATE;
 pub use shot::capture;

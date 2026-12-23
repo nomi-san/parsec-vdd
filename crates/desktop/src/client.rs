@@ -10,13 +10,15 @@ use vdd_core::{
     DeviceState, Driver, DriverKind, DriverStatus, Error, Gpu, GpuApplied, GpuTarget, Mode,
     ModeChange, Orientation, VirtualDisplay,
 };
-use vdd_kwin::{Fault, KWin, ONLY_RATE, Output};
+use vdd_kwin::{KWin, ONLY_RATE, Output};
+use vdd_session::Fault;
 use vdd_session::bus::{self, Bus, In, Out, Peer};
 use vdd_session::folders;
 
+use crate::kde::number_of;
 use crate::record::Entry;
 use crate::service::{self, ADD, REMOVE, RENAME, SERVICE, SET_MODE};
-use crate::{MOST, modes, number_of, record, shown_name};
+use crate::{MOST, modes, record, shown_name};
 
 /// How long a request may take: a first one also waits for KWin to let `vdd`
 /// in.

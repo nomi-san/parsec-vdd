@@ -53,7 +53,8 @@ type FakeMode = ((u32, u32), u32, bool);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FakeOutput {
-    number: u32,
+    /// Another one each time it's added.
+    pub number: u32,
     pub name: String,
     pub shown: String,
     /// Turned on.

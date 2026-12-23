@@ -1,6 +1,6 @@
-//! `vdd` in the background: KWin removes a program's virtual displays as soon
-//! as the program ends, so one program has them all, and the command line and
-//! the app ask it over the session's message bus.
+//! `vdd` in the background: a program's virtual displays go as soon as the
+//! program ends, so one program has them all, and the command line and the app
+//! ask it over the session's message bus.
 //!
 //! **What is said on the bus is private**: `vdd` and the app of one version
 //! speak it to each other. Other programs run `vdd`.
@@ -13,11 +13,11 @@ use log::{info, warn};
 use vdd_core::settings::{self, Settings};
 use vdd_core::{Error, Mode};
 use vdd_kwin::permission::{self, Grant};
-use vdd_kwin::{Fault, KWin};
 use vdd_session::bus::{self, Bus, In, Message, Out, Peer};
-use vdd_session::folders;
+use vdd_session::{Fault, folders};
 
 use crate::MOST;
+use crate::compositor::{Compositor, connect};
 use crate::keeper::{Keeper, Pace};
 use crate::record::{self, Entry};
 
@@ -50,7 +50,7 @@ pub fn runs() -> bool {
     Bus::open().is_ok_and(|mut bus| bus.owned(SERVICE.name) == Ok(true))
 }
 
-/// How often to try while KWin isn't there, or doesn't let us in.
+/// How often to try while the desktop isn't there, or doesn't let us in.
 const TRY_EVERY: Duration = Duration::from_millis(250);
 /// How long to go on saying why, when nothing can be kept: whoever started us
 /// is about to ask.
@@ -69,8 +69,8 @@ fn run_at(pace: Pace, restore: bool) -> Result<(), String> {
         info!("Another vdd keeps this session's displays");
         return Ok(());
     }
-    let keeper = match admitted(pace.start) {
-        Ok(kwin) => Keeper::new(kwin, pace),
+    let keeper = match admitted(pace) {
+        Ok(desktop) => Keeper::new(desktop, pace),
         Err(fault) => {
             explain(&mut bus, &fault);
             return Err(fault.to_string());
@@ -93,17 +93,17 @@ fn run_at(pace: Pace, restore: bool) -> Result<(), String> {
     service.keep().map_err(|fault| fault.to_string())
 }
 
-/// Connect to a KWin that lets us add displays, seeing to the permission it
-/// wants for that before Plasma 6.8. One that lets us not in the end says so
-/// when it's asked to add one.
-fn admitted(within: Duration) -> Result<KWin, Fault> {
-    let deadline = Instant::now() + within;
+/// Connect to a desktop that lets us add displays, seeing to the permission
+/// KWin wants for that before Plasma 6.8. One that lets us not in the end says
+/// so when it's asked to add one.
+fn admitted(pace: Pace) -> Result<Box<dyn Compositor>, Fault> {
+    let deadline = Instant::now() + pace.start;
     let mut asked = false;
     loop {
-        let answer = KWin::connect();
+        let answer = connect(pace);
         let late = Instant::now() >= deadline;
         match answer {
-            Ok(kwin) if kwin.may_add() || late => return Ok(kwin),
+            Ok(desktop) if desktop.may_add() || late => return Ok(desktop),
             Err(fault) if late => return Err(fault),
             Ok(_) if !asked => {
                 asked = true;
@@ -161,7 +161,7 @@ impl Service {
         loop {
             self.keeper.catch_up();
             if self.keeper.is_lost() && !self.reconnect() {
-                info!("KWin is gone, and the session with it");
+                info!("The desktop is gone, and the session with it");
                 return Ok(());
             }
             while let Some(message) = self.bus.take()? {
@@ -195,16 +195,16 @@ impl Service {
         }
     }
 
-    /// KWin restarts by itself after a crash, and its displays are gone. False
-    /// when it doesn't: the person signed out.
+    /// A desktop may restart by itself after a crash, and its displays are
+    /// gone. False when it doesn't: the person signed out.
     fn reconnect(&mut self) -> bool {
         let deadline = Instant::now() + self.pace.start;
         while Instant::now() < deadline {
             std::thread::sleep(TRY_EVERY);
-            match KWin::connect() {
-                Ok(kwin) if kwin.may_add() => {
-                    info!("KWin is back: adding the displays again");
-                    self.keeper.reconnected(kwin);
+            match connect(self.pace) {
+                Ok(desktop) if desktop.may_add() => {
+                    info!("The desktop is back: adding the displays again");
+                    self.keeper.reconnected(desktop);
                     if !self.keeper.is_lost() {
                         return true;
                     }
@@ -225,11 +225,11 @@ impl Service {
         }
         // KWin may see only later that a file lets us in.
         if !self.keeper.may_add()
-            && let Ok(kwin) = KWin::connect()
-            && kwin.may_add()
+            && let Ok(desktop) = connect(self.pace)
+            && desktop.may_add()
         {
-            info!("KWin lets vdd add displays now");
-            self.keeper.reconnected(kwin);
+            info!("The desktop lets vdd add displays now");
+            self.keeper.reconnected(desktop);
         }
         self.keeper
             .tend(self.settings.fallback, Instant::now(), SystemTime::now());
@@ -356,6 +356,7 @@ pub(crate) fn error(name: &str, text: String, number: u32) -> Error {
 mod tests {
     use super::*;
     use crate::Kwin;
+    use crate::kde::Kde;
     use vdd_core::{Driver, ModeChange};
     use vdd_kwin::fake::{Fake, Plasma, mode};
 
@@ -513,9 +514,10 @@ mod tests {
     #[ignore = "needs a session bus of its own: scripts/test-linux.sh"]
     fn stays_for_one_who_asks_as_it_leaves() {
         in_a_session_of_its_own();
+        let kde = Kde::over(Fake::new(Plasma::V6_3).connect(), QUICK.seen);
         let mut service = Service {
             bus: Bus::open().unwrap(),
-            keeper: Keeper::new(Fake::new(Plasma::V6_3).connect(), QUICK),
+            keeper: Keeper::new(Box::new(kde), QUICK),
             folder: None,
             recorded: None,
             settings: Settings::default(),

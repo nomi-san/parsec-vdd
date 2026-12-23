@@ -7,9 +7,9 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::time::Instant;
 
-use vdd_session::Socket;
+use vdd_session::{Fault, Socket};
 
-use crate::Fault;
+use crate::kwin;
 
 /// A message's fixed part: the object, then its size and its opcode.
 const HEADER: usize = 8;
@@ -32,7 +32,7 @@ pub struct Event {
 impl Wire {
     pub fn new(stream: UnixStream) -> Result<Self, Fault> {
         Ok(Self {
-            socket: Socket::new(stream).map_err(Fault::lost)?,
+            socket: Socket::new(stream).map_err(kwin::lost)?,
             // Object 1 is the connection itself.
             next: 2,
         })
@@ -53,7 +53,7 @@ impl Wire {
         let packed = u32::from(size) << 16 | u32::from(opcode);
         message.extend_from_slice(&packed.to_ne_bytes());
         message.extend_from_slice(&args.0);
-        self.socket.write(&message).map_err(Fault::lost)
+        self.socket.write(&message).map_err(kwin::lost)
     }
 
     /// The next event of what has come, if it's all there.
@@ -80,7 +80,7 @@ impl Wire {
 
     /// Wait until `deadline` for more to come: false when nothing did.
     pub fn read(&mut self, deadline: Instant) -> Result<bool, Fault> {
-        self.socket.read(deadline).map_err(Fault::lost)
+        self.socket.read(deadline).map_err(kwin::lost)
     }
 }
 

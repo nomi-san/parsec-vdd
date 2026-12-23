@@ -1,5 +1,5 @@
 //! The displays that are kept: added, changed and removed as asked, added
-//! again when KWin restarts, and the fallback display.
+//! again when the desktop restarts, and the fallback display.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::{AsFd, BorrowedFd};
@@ -7,10 +7,11 @@ use std::time::{Duration, Instant, SystemTime};
 
 use log::{info, warn};
 use vdd_core::{Error, Mode};
-use vdd_kwin::{Fault, KWin, ONLY_RATE, output_name};
+use vdd_session::Fault;
 
+use crate::compositor::Compositor;
 use crate::record::Entry;
-use crate::{LONGEST_NAME, MOST, modes, own_name, shown_name, valid_name};
+use crate::{LONGEST_NAME, MOST, modes, shown_name, valid_name};
 
 /// How long the service waits for one thing and another.
 #[derive(Debug, Clone, Copy)]
@@ -28,7 +29,8 @@ pub struct Pace {
     pub seen: Duration,
     /// How long to stay with nothing to keep.
     pub idle: Duration,
-    /// How long KWin may take to be there and let us in, or to be back.
+    /// How long the desktop may take to be there and let us in, or to be
+    /// back.
     pub start: Duration,
 }
 
@@ -51,10 +53,6 @@ const SLEPT: Duration = Duration::from_secs(30);
 /// A display of ours.
 #[derive(Debug, Clone)]
 struct Held {
-    /// What removes it.
-    stream: u32,
-    /// When it was added.
-    since: Instant,
     /// The name a person gave it; none shows its own.
     name: Option<String>,
     /// As it was last seen.
@@ -75,7 +73,7 @@ impl Held {
 
 #[derive(Debug)]
 pub struct Keeper {
-    kwin: KWin,
+    desktop: Box<dyn Compositor>,
     /// By number.
     held: BTreeMap<u32, Held>,
     /// The ones that are to be there and couldn't be added yet, by number.
@@ -94,9 +92,9 @@ pub struct Keeper {
 }
 
 impl Keeper {
-    pub fn new(kwin: KWin, pace: Pace) -> Self {
+    pub fn new(desktop: Box<dyn Compositor>, pace: Pace) -> Self {
         Self {
-            kwin,
+            desktop,
             held: BTreeMap::new(),
             owed: BTreeMap::new(),
             again: None,
@@ -127,13 +125,13 @@ impl Keeper {
         self.held.is_empty() && self.owed.is_empty()
     }
 
-    /// Whether KWin lets us add displays. It says so only to a program that
-    /// connects.
+    /// Whether the desktop lets us add displays. It may say so only to a
+    /// program that connects.
     pub fn may_add(&self) -> bool {
-        self.kwin.may_add()
+        self.desktop.may_add()
     }
 
-    /// Whether KWin is gone, and [`Self::reconnected`] is due.
+    /// Whether the desktop is gone, and [`Self::reconnected`] is due.
     pub fn is_lost(&self) -> bool {
         self.lost
     }
@@ -150,12 +148,9 @@ impl Keeper {
         let number = self.free()?;
         self.plug(number, name, None, fallback)
             .map_err(|fault| self.failed(fault))?;
-        // One that was turned off in System Settings, and removed, is still off
-        // to KWin; but this one was asked for.
-        let output = output_name(&own_name(number));
-        if self.kwin.output(&output).is_some_and(|one| !one.enabled)
-            && let Err(fault) = self.kwin.enable(&output)
-        {
+        // One that was turned off in the desktop's settings, and removed, may
+        // still be off; but this one was asked for.
+        if let Err(fault) = self.desktop.turn_on(number) {
             warn!("Display {number} is off, and stays so: {fault}");
             self.failed(fault);
         }
@@ -166,22 +161,13 @@ impl Keeper {
         if self.owed.remove(&number).is_some() {
             return Ok(());
         }
-        let held = self.held.get(&number).ok_or(Error::NotFound(number))?;
-        let own = own_name(number);
-        let output = self.kwin.output(&output_name(&own));
-        // A KWin that takes modes for it is newer than that fault.
-        if output.is_some_and(|output| !output.takes_modes()) {
-            std::thread::sleep(self.pace.seen.saturating_sub(held.since.elapsed()));
-        }
-        let removed = self.kwin.remove(&own, held.stream);
-        // KWin was told, and hangs up on whoever tells it twice: where it
-        // takes its time, the display goes later.
-        self.held.remove(&number);
+        self.held.remove(&number).ok_or(Error::NotFound(number))?;
+        let removed = self.desktop.remove(number);
         removed.map_err(|fault| self.failed(fault))
     }
 
-    /// Give a display a name, or its own again. KWin takes one only with a new
-    /// display, so it's added again: KWin puts it where it was.
+    /// Give a display a name, or its own again. A desktop takes one only with
+    /// a new display, so it's added again, and comes back where it was.
     pub fn rename(&mut self, number: u32, name: Option<&str>) -> Result<(), Error> {
         let name = name.map(checked).transpose()?;
         self.refresh()?;
@@ -193,33 +179,23 @@ impl Keeper {
         self.plug_again(number, name, mode)
     }
 
-    /// Set a display to a mode. Where KWin takes no modes for it, a new size
-    /// adds it again, and there is one rate.
+    /// Set a display to a mode, adding it again where only a new one could
+    /// have it.
     pub fn set_mode(&mut self, number: u32, mode: Mode) -> Result<(), Error> {
         self.refresh()?;
         let held = self.held.get(&number).ok_or(Error::NotFound(number))?;
         if !modes::valid(mode) {
             return Err(Error::ModeRefused);
         }
-        let output = output_name(&own_name(number));
-        let shown = self.kwin.output(&output);
-        if shown.is_some_and(|output| !output.takes_modes()) {
-            if mode.hz != ONLY_RATE {
-                return Err(Error::Failed(format!(
-                    "KWin shows virtual displays at {} Hz alone before Plasma 6.6.1.",
-                    ONLY_RATE
-                )));
+        let name = held.name.clone();
+        match self.desktop.set_mode(number, mode) {
+            Ok(true) => {
+                self.note();
+                Ok(())
             }
-            if held.mode == mode {
-                return Ok(());
-            }
-            let name = held.name.clone();
-            return self.plug_again(number, name, mode);
+            Ok(false) => self.plug_again(number, name, mode),
+            Err(fault) => Err(self.failed(fault)),
         }
-        self.switch(&output, mode)
-            .map_err(|fault| self.failed(fault))?;
-        self.note();
-        Ok(())
     }
 
     /// Bring back recorded displays.
@@ -232,10 +208,10 @@ impl Keeper {
         self.bring_back(Instant::now());
     }
 
-    /// Go on with another connection. KWin restarted, and its displays went
-    /// with it: add them again.
-    pub fn reconnected(&mut self, kwin: KWin) {
-        self.kwin = kwin;
+    /// Go on with another connection. The desktop restarted, and its displays
+    /// went with it: add them again.
+    pub fn reconnected(&mut self, desktop: Box<dyn Compositor>) {
+        self.desktop = desktop;
         self.lost = false;
         let entries = self.entries().into_iter();
         self.owed = entries.map(|entry| (entry.number, entry)).collect();
@@ -257,7 +233,7 @@ impl Keeper {
     fn bring_back(&mut self, now: Instant) {
         let began = Instant::now();
         for (number, entry) in std::mem::take(&mut self.owed) {
-            // Where KWin is gone, none can be.
+            // Where the desktop is gone, none can be.
             if !self.lost {
                 match self.plug(number, entry.name.clone(), Some(entry.mode), false) {
                     Ok(()) => {
@@ -278,21 +254,21 @@ impl Keeper {
 
     /// Hear what others changed before acting on it.
     fn refresh(&mut self) -> Result<(), Error> {
-        self.kwin.refresh().map_err(|fault| self.failed(fault))?;
+        self.desktop.refresh().map_err(|fault| self.failed(fault))?;
         self.note();
         Ok(())
     }
 
-    /// Read what KWin has to say, once [`vdd_session::wait`] says there is
-    /// something.
+    /// Read what the desktop has to say, once [`vdd_session::wait`] says there
+    /// is something.
     pub fn read(&mut self) {
-        let read = self.kwin.read();
+        let read = self.desktop.read();
         self.heard(read);
     }
 
-    /// Take in what KWin said beside its answers.
+    /// Take in what it said beside its answers.
     pub fn catch_up(&mut self) {
-        let caught_up = self.kwin.catch_up();
+        let caught_up = self.desktop.catch_up();
         self.heard(caught_up);
     }
 
@@ -301,7 +277,7 @@ impl Keeper {
             warn!("{fault}");
             self.lost = true;
         }
-        if self.kwin.take_changed() {
+        if self.desktop.take_changed() {
             self.note();
         }
     }
@@ -314,9 +290,7 @@ impl Keeper {
             self.bring_back(now);
         }
         // A display that is there because we were asked is one too.
-        let fallback = self.fallback().map(|number| output_name(&own_name(number)));
-        let is_other = |name: &String| Some(name) != fallback.as_ref();
-        let others = self.kwin.outputs().filter(|o| is_other(&o.name)).count();
+        let others = self.desktop.others(self.fallback());
         if clock
             .duration_since(self.looked)
             .is_ok_and(|gap| gap > SLEPT)
@@ -365,15 +339,14 @@ impl Keeper {
     fn free(&self) -> Result<u32, Error> {
         (1..=MOST)
             .find(|number| {
-                let output = output_name(&own_name(*number));
                 let ours = self.held.contains_key(number) || self.owed.contains_key(number);
-                !ours && self.kwin.output(&output).is_none()
+                !ours && !self.desktop.has(*number)
             })
             .ok_or(Error::Full(MOST as usize))
     }
 
     /// Add a display with this number, at the mode it's to have, or the one
-    /// KWin knows for it.
+    /// the desktop knows for it.
     fn plug(
         &mut self,
         number: u32,
@@ -381,63 +354,16 @@ impl Keeper {
         mode: Option<Mode>,
         fallback: bool,
     ) -> Result<(), Fault> {
-        let own = own_name(number);
         let shown = name.clone().unwrap_or_else(|| shown_name(number));
-        let first = Mode {
-            hz: ONLY_RATE,
-            ..mode.unwrap_or(modes::FIRST)
-        };
-        let stream = self.kwin.add(&own, &shown, (first.width, first.height))?;
+        self.desktop.add(number, &shown, mode)?;
         let held = Held {
-            stream,
-            since: Instant::now(),
             name,
-            mode: first,
+            mode: mode.unwrap_or(modes::FIRST),
             fallback,
         };
         self.held.insert(number, held);
         self.note();
-        // The display is there: that its modes aren't is no reason to lose it.
-        let output = output_name(&own);
-        if let Err(fault) = self.fit_out(&output, mode) {
-            warn!("Display {number} has not all its modes: {fault}");
-            if matches!(fault, Fault::Lost(_)) {
-                // And the display with it.
-                self.held.remove(&number);
-                return Err(fault);
-            }
-        }
-        self.note();
         Ok(())
-    }
-
-    /// Have a new display offer every mode, and set it to the one it's to
-    /// have where KWin didn't know.
-    fn fit_out(&mut self, output: &str, mode: Option<Mode>) -> Result<(), Fault> {
-        let Some(shown) = self.kwin.output(output).filter(|o| o.takes_modes()) else {
-            return Ok(());
-        };
-        let now = shown.mode();
-        let offered = modes::offered(mode.into_iter().chain(now));
-        // KWin keeps the modes of a display it knows.
-        if !offered.iter().all(|mode| shown.modes().any(|m| m == *mode)) {
-            self.kwin.offer(output, &offered)?;
-        }
-        match mode {
-            Some(mode) if now != Some(mode) => self.kwin.set_mode(output, mode),
-            _ => Ok(()),
-        }
-    }
-
-    /// Set an output to a mode, offered first where it isn't yet.
-    fn switch(&mut self, output: &str, mode: Mode) -> Result<(), Fault> {
-        let shown = self.kwin.output(output);
-        if !shown.is_some_and(|output| output.modes().any(|m| m == mode)) {
-            let now = shown.and_then(|output| output.mode());
-            let offered = modes::offered([mode].into_iter().chain(now));
-            self.kwin.offer(output, &offered)?;
-        }
-        self.kwin.set_mode(output, mode)
     }
 
     /// Remove a display and add it with another name or mode. It comes back as
@@ -456,12 +382,11 @@ impl Keeper {
         changed
     }
 
-    /// Note the modes the displays have now: a person changes them in System
-    /// Settings too.
+    /// Note the modes the displays have now: a person changes them in the
+    /// desktop's settings too.
     fn note(&mut self) {
         for (number, held) in &mut self.held {
-            let output = self.kwin.output(&output_name(&own_name(*number)));
-            if let Some(mode) = output.and_then(|output| output.mode()) {
+            if let Some(mode) = self.desktop.mode(*number) {
                 held.mode = mode;
             }
         }
@@ -482,7 +407,7 @@ impl Keeper {
 
 impl AsFd for Keeper {
     fn as_fd(&self) -> BorrowedFd<'_> {
-        self.kwin.as_fd()
+        self.desktop.as_fd()
     }
 }
 
@@ -501,17 +426,20 @@ fn checked(name: &str) -> Result<String, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kde::Kde;
+    use vdd_kwin::KWin;
     use vdd_kwin::fake::{Fake, Plasma, mode};
 
     const ONE: &str = "Virtual-ParsecDisplay-1";
     const TWO: &str = "Virtual-ParsecDisplay-2";
 
+    /// One that has no patience for what KWin's programs have yet to see.
+    fn over(kwin: KWin) -> Box<dyn Compositor> {
+        Box::new(Kde::over(kwin, Duration::ZERO))
+    }
+
     fn keeper(fake: &Fake) -> Keeper {
-        let pace = Pace {
-            seen: Duration::ZERO,
-            ..Pace::USUAL
-        };
-        Keeper::new(fake.connect(), pace)
+        Keeper::new(over(fake.connect()), Pace::USUAL)
     }
 
     fn at(fake: &Fake, name: &str) -> ((u32, u32), u32) {
@@ -558,10 +486,10 @@ mod tests {
             let mut keeper = keeper(&fake);
             keeper.add(Some("Desk")).unwrap();
             fake.change(ONE, |output| output.position = (5000, 70));
-            let first = keeper.held[&1].stream;
+            let first = fake.output(ONE).unwrap().number;
             keeper.set_mode(1, mode(1284, 2778, 60)).unwrap();
             assert_eq!(at(&fake, ONE), ((1284, 2778), 60_000), "{plasma:?}");
-            let stays = keeper.held[&1].stream == first;
+            let stays = fake.output(ONE).unwrap().number == first;
             assert_eq!(stays, plasma.takes_modes(), "{plasma:?}");
             let output = fake.output(ONE).unwrap();
             assert_eq!(output.position, (5000, 70), "KWin keeps its place");
@@ -609,9 +537,9 @@ mod tests {
             let output = fake.output(ONE).unwrap();
             assert_eq!((output.shown.as_str(), output.scale), ("Tablet", 1.5));
             assert_eq!(at(&fake, ONE), ((2560, 1600), 60_000));
-            let stream = keeper.held[&1].stream;
+            let same = output.number;
             keeper.rename(1, Some("Tablet")).unwrap();
-            assert_eq!(keeper.held[&1].stream, stream, "nothing to do");
+            assert_eq!(fake.output(ONE).unwrap().number, same, "nothing to do");
             keeper.rename(1, None).unwrap();
             assert_eq!(fake.output(ONE).unwrap().shown, "ParsecDisplay 1");
         }
@@ -646,11 +574,8 @@ mod tests {
         for plasma in Plasma::ALL {
             let fake = Fake::new(plasma);
             let seen = Duration::from_millis(if plasma.takes_modes() { 10_000 } else { 100 });
-            let pace = Pace {
-                seen,
-                ..Pace::USUAL
-            };
-            let mut keeper = Keeper::new(fake.connect(), pace);
+            let kde = Kde::over(fake.connect(), seen);
+            let mut keeper = Keeper::new(Box::new(kde), Pace::USUAL);
             let start = Instant::now();
             keeper.add(None).unwrap();
             // The one that takes its place stays as long.
@@ -690,7 +615,7 @@ mod tests {
             while fake.output(ONE).is_some() || fake.output(TWO).is_some() {
                 assert!(Instant::now() < patience, "they never went");
             }
-            keeper.reconnected(fake.connect());
+            keeper.reconnected(over(fake.connect()));
             assert!(!keeper.is_lost());
             assert_eq!(at(&fake, ONE), ((1920, 1080), 60_000));
             assert_eq!(at(&fake, TWO), ((1280, 720), 60_000));
@@ -710,10 +635,10 @@ mod tests {
         // This one is gone before it has added any.
         let next = fake.connect();
         fake.hang_up();
-        keeper.reconnected(next);
+        keeper.reconnected(over(next));
         assert!(keeper.is_lost());
         assert_eq!(keeper.entries(), entries, "they are still to be there");
-        keeper.reconnected(fake.connect());
+        keeper.reconnected(over(fake.connect()));
         assert!(!keeper.is_lost());
         assert_eq!(keeper.entries(), entries);
         assert_eq!(at(&fake, ONE), ((1920, 1080), 60_000));
@@ -724,7 +649,7 @@ mod tests {
     fn asks_a_slow_kwin_once_to_remove_a_display() {
         let fake = Fake::new(Plasma::V6_8);
         let kwin = fake.connect_hasty(Duration::from_millis(200));
-        let mut keeper = Keeper::new(kwin, Pace::USUAL);
+        let mut keeper = Keeper::new(over(kwin), Pace::USUAL);
         keeper.add(None).unwrap();
         keeper.add(None).unwrap();
         fake.state().busy = true;

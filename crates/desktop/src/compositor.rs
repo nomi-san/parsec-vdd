@@ -1,0 +1,58 @@
+//! What keeps displays asks of a desktop's compositor, whichever it is.
+
+use std::fmt::Debug;
+use std::os::fd::AsFd;
+
+use vdd_core::Mode;
+use vdd_kwin::KWin;
+use vdd_session::Fault;
+
+use crate::kde::Kde;
+use crate::keeper::Pace;
+
+/// A compositor with its virtual displays, which go by their numbers here.
+pub(crate) trait Compositor: AsFd + Debug {
+    /// Whether it lets us add displays. It may say so only to a program that
+    /// connects.
+    fn may_add(&self) -> bool;
+
+    /// Whether display `number` is there, be it another program's.
+    fn has(&self, number: u32) -> bool;
+
+    /// The mode a display has now, where it's there.
+    fn mode(&self, number: u32) -> Option<Mode>;
+
+    /// How many monitors and displays there are beside display `but`.
+    fn others(&self, but: Option<u32>) -> usize;
+
+    /// Add display `number`, which people see as `shown`, at `mode`, else at
+    /// the one it had the last time.
+    fn add(&mut self, number: u32, shown: &str, mode: Option<Mode>) -> Result<(), Fault>;
+
+    /// Remove a display of ours. It's on its way out even where this fails.
+    fn remove(&mut self, number: u32) -> Result<(), Fault>;
+
+    /// Turn a display on that a person turned off.
+    fn turn_on(&mut self, number: u32) -> Result<(), Fault>;
+
+    /// Set a display to a mode: false where only a new one could have it.
+    fn set_mode(&mut self, number: u32, mode: Mode) -> Result<bool, Fault>;
+
+    /// Hear what others changed, before acting on it.
+    fn refresh(&mut self) -> Result<(), Fault>;
+
+    /// Read what it has to say, once [`vdd_session::wait`] says there is
+    /// something.
+    fn read(&mut self) -> Result<(), Fault>;
+
+    /// Take in what it said beside its answers.
+    fn catch_up(&mut self) -> Result<(), Fault>;
+
+    /// Whether anything changed since this was last asked.
+    fn take_changed(&mut self) -> bool;
+}
+
+/// Connect to the compositor of this session.
+pub(crate) fn connect(pace: Pace) -> Result<Box<dyn Compositor>, Fault> {
+    Ok(Box::new(Kde::over(KWin::connect()?, pace.seen)))
+}
