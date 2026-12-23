@@ -1,12 +1,9 @@
 # Command Line Interface
 
-This is detailed help for CLI mode of the ParsecDisplay app. The CLI executable
-(`vdd`) can be installed via setup installer and can be invoked via command line
-environment.
-
-> Check out the [Releases page](https://github.com/nomi-san/parsec-vdd/releases)
-> to get the setup installer (from v1.0) which has filename ends with
-> `-setup.exe`.
+`vdd` is ParsecDisplay's command line. It adds, changes and removes virtual
+displays, and installs and updates the drivers. The setup installs it with the
+app and can put it on `PATH`; the portable zip has it beside the app. Both are
+on the [Releases page](https://github.com/nomi-san/parsec-vdd/releases).
 
 ## Usage
 
@@ -318,11 +315,11 @@ vdd gpu 2
 vdd gpu nvidia
 ```
 
-The switch lasts until the driver restarts, when the parent GPU set in the app
-applies again. The numbers follow the system's order, which can change once
-the displays move, so list again before picking by number. With two GPUs of
-one vendor, pick by number. If Windows keeps the displays on another GPU, the
-command fails and names it.
+parsec-idd keeps the choice. On Parsec VDD it lasts until the driver restarts,
+when the parent GPU set in the app applies again. The numbers follow the system's
+order, which can change once the displays move, so list again before picking by
+number. With two GPUs of one vendor, pick by number. If Windows keeps the
+displays on another GPU, the command fails and names it.
 
 ### Opening direct frames to other programs
 

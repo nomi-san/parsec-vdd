@@ -138,8 +138,9 @@ that held the `OVERLAPPED` / output buffer, which AVs the next caller on the
 same thread.
 
 This pattern is **not Parsec's**: on a timeout, Parsec's host closes the event
-and returns without `CancelIoEx`. ParsecDisplay's `Vdd.Core.IoControl`
-([app/Vdd/Core.cs](../app/Vdd/Core.cs)) follows it.
+and returns without `CancelIoEx`. ParsecDisplay's
+[crates/parsec-vdd/src/device.rs](../crates/parsec-vdd/src/device.rs) and
+`VddIoControl` in [core/parsec-vdd.h](../core/parsec-vdd.h) follow it.
 
 ---
 
@@ -346,8 +347,9 @@ configuration it saved at session start with `SetDisplayConfig(0x4A0)`
 this whenever it saved one, with or without virtual monitors (§12).
 
 **Note:** privacy mode conflicts with standalone managers like ParsecDisplay;
-running both will fight over the topology. The README documents the
-workaround (clear `HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers\Connectivity`).
+running both will fight over the topology.
+[PARSEC_VDD_SPECS.md](./PARSEC_VDD_SPECS.md#parsecs-privacy-mode) has the workaround
+(clear `HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers\Connectivity`).
 
 ---
 

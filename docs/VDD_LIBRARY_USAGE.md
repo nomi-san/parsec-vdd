@@ -16,7 +16,27 @@ Parsec VDD enables creation and management of virtual displays on Windows 10+ sy
 - Supports high resolutions and refresh rates (see the [specs](./PARSEC_VDD_SPECS.md)).
 - Can be used independently of the Parsec app.
 
-Check out the README to install the driver.
+To install the driver, see [PARSEC_VDD_SPECS.md](./PARSEC_VDD_SPECS.md#installing).
+
+A program controls the driver with IO control codes. Adding a display gives an index,
+used later to remove it. The program must ping the driver regularly: about a second
+after the last ping, the driver starts removing displays. To change a display's mode,
+use the Win32 display APIs.
+
+```mermaid
+flowchart LR
+  A(app)
+  B(vdd)
+
+  A <--->|ioctl| B
+  A ..->|ping| B
+
+  B --- X(display1)
+  B --- Y(display2)
+  B --- Z(display3)
+
+  winapi -->|manipulate| X
+```
 
 ---
 
@@ -199,8 +219,8 @@ See [PARSEC_VDD_SPECS.md](./PARSEC_VDD_SPECS.md) for supported resolutions and r
 
 ## Further Reading
 
-- [README.md](../README.md): project overview, app features, lifecycle diagram.
-- [PARSEC_VDD_SPECS.md](./PARSEC_VDD_SPECS.md): supported display modes and technical specs.
+- [README.md](../README.md): the project, and its two drivers side by side.
+- [PARSEC_VDD_SPECS.md](./PARSEC_VDD_SPECS.md): versions, installing, display modes, limits and known issues.
 - [PARSEC_VDD_RE.md](../docs/PARSEC_VDD_RE.md): full reverse-engineered IOCTL reference: struct layouts, lifecycle, status codes.
 
 ---
