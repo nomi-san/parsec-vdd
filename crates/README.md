@@ -4,17 +4,19 @@ ParsecDisplay is two programs and a display driver, written in Rust, in one Carg
 workspace. This page says what each crate is, which one uses which, and where to
 make a change. Most modules say more in the comment at their top.
 
-| Folder                             | Package             | Makes               | What it is                                                                                                                                      |
-| :--------------------------------- | :------------------ | :------------------ | :---------------------------------------------------------------------------------------------------------------------------------------------- |
-| [app](./app)                       | `parsec-display`    | `ParsecDisplay.exe` | The app: the tray, the window and the mirrors                                                                                                   |
-| [vdd](./vdd)                       | `vdd`               | `vdd.exe`           | The command line, and the Windows service that keeps Parsec VDD's displays. It also installs both drivers                                       |
-| [core](./core)                     | `vdd-core`          | library             | What the two drivers have in common: the `Driver` trait, displays and modes, HDR, GPUs, the shared settings. Parsec VDD's side of the trait too |
-| [parsec-vdd](./parsec-vdd)         | `parsec-vdd`        | library             | Parsec VDD's requests, pings and registry values                                                                                                |
-| [parsec-idd](./parsec-idd)         | `parsec-idd`        | library             | Open Parsec Display's side of the trait: it asks the driver for displays and reads its direct frames                                            |
-| [idd](./idd)                       | `parsec-idd-driver` | `parsec_idd.dll`    | Open Parsec Display itself, the driver that Windows loads                                                                                       |
-| [idd-proto](./idd-proto)           | `parsec-idd-proto`  | library             | What the driver and the programs share: identity, requests, modes, EDID, the settings file, the layout of direct frames. No Windows code        |
-| [idd-header](./idd-header)         | `parsec-idd-header` | tests only          | [core/parsec-idd.h](../core/parsec-idd.h) compiled as C and as C++, and run against the driver's own code                                       |
-| [egui-directx11](./egui-directx11) | `egui-directx11`    | library             | The window's renderer, a [vendored crate](./egui-directx11/README.md)                                                                           |
+| Folder                             | Package             | Makes               | What it is                                                                                                                                                                                        |
+| :--------------------------------- | :------------------ | :------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [app](./app)                       | `parsec-display`    | `ParsecDisplay.exe` | The app: the tray, the window and the mirrors                                                                                                                                                     |
+| [vdd](./vdd)                       | `vdd`               | `vdd.exe`           | The command line, and the Windows service that keeps Parsec VDD's displays. It also installs both drivers. On Linux, `vdd`: the command line and the background service for KDE Plasma's displays |
+| [core](./core)                     | `vdd-core`          | library             | What the two drivers have in common: the `Driver` trait, displays and modes, HDR, GPUs, the shared settings. Parsec VDD's side of the trait too                                                   |
+| [parsec-vdd](./parsec-vdd)         | `parsec-vdd`        | library             | Parsec VDD's requests, pings and registry values                                                                                                                                                  |
+| [parsec-idd](./parsec-idd)         | `parsec-idd`        | library             | Open Parsec Display's side of the trait: it asks the driver for displays and reads its direct frames                                                                                              |
+| [idd](./idd)                       | `parsec-idd-driver` | `parsec_idd.dll`    | Open Parsec Display itself, the driver that Windows loads                                                                                                                                         |
+| [idd-proto](./idd-proto)           | `parsec-idd-proto`  | library             | What the driver and the programs share: identity, requests, modes, EDID, the settings file, the layout of direct frames. No Windows code                                                          |
+| [idd-header](./idd-header)         | `parsec-idd-header` | tests only          | [core/parsec-idd.h](../core/parsec-idd.h) compiled as C and as C++, and run against the driver's own code                                                                                         |
+| [kwin](./kwin)                     | `vdd-kwin`          | library             | KDE Plasma's side of the trait, for Linux: it asks KWin for displays, and keeps them                                                                                                              |
+| [session](./session)               | `vdd-session`       | library             | What a program in a Linux session needs: its message bus (D-Bus) and its folders                                                                                                                  |
+| [egui-directx11](./egui-directx11) | `egui-directx11`    | library             | The window's renderer, a [vendored crate](./egui-directx11/README.md)                                                                                                                             |
 
 Some names are easy to mix up:
 
@@ -42,6 +44,10 @@ flowchart TD
   core --> pvdd
   idd["idd<br/>parsec_idd.dll"] --> core
   idd --> proto
+  vdd -- on Linux --> kwin
+  kwin --> session
+  kwin --> core
+  kwin --> proto
   header["idd-header<br/>tests"] -.-> pidd
   header -.-> proto
 ```
@@ -51,6 +57,8 @@ flowchart TD
 | To change                            | Look in                                                                                                                                                                                         |
 | :----------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | A `vdd` command                      | `vdd/src/main.rs`, and its help in [docs/VDD_CLI_USAGE.md](../docs/VDD_CLI_USAGE.md)                                                                                                            |
+| The same on Linux                    | `vdd/src/linux.rs`, and its help in [docs/VDD_LINUX_USAGE.md](../docs/VDD_LINUX_USAGE.md)                                                                                                       |
+| KDE Plasma's displays                | `kwin/src/kwin.rs` (what KWin is asked), `keeper.rs` (which displays there are to be), `service.rs` and `client.rs` (the `vdd` in the background, and asking it)                                |
 | How a driver is installed            | `vdd/src/driver.rs`; for Parsec's own installer, `vdd/src/parsec_installer.rs`                                                                                                                  |
 | Keeping Parsec VDD's displays        | `core/src/upkeep.rs`, which the service (`vdd/src/service.rs`) runs                                                                                                                             |
 | The window, the tray, the menus      | `app/src/home.rs`, `page.rs` (settings), `tray.rs`, `menus.rs`                                                                                                                                  |
@@ -75,6 +83,17 @@ cargo test
 library, as that links only with Microsoft's driver kit, but runs what can be tested
 of it. CI also runs `cargo fmt --all --check` and
 `cargo clippy --workspace --all-targets -- -D warnings`.
+
+On Linux, build `vdd` alone, with a C compiler to link with. The tests there have a
+script, as some want a message bus of their own. They run over a made-up KWin, so any
+Linux will do; with `--kwin` they also run over the KWin installed there, without a
+screen and apart from your desktop:
+
+```sh
+cargo build --release -p vdd
+scripts/test-linux.sh
+scripts/test-linux.sh --kwin
+```
 
 To see the window without opening it, a debug build draws it into a file:
 
