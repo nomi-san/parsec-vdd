@@ -5,48 +5,77 @@ use std::fmt;
 use crate::gpu::Gpu;
 use crate::mode::{Mode, ModeChange, Orientation};
 
-/// The drivers ParsecDisplay drives.
+/// The drivers ParsecDisplay drives: Windows' two, or the desktop's own
+/// virtual displays elsewhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DriverKind {
+    #[cfg(windows)]
     Parsec,
+    #[cfg(windows)]
     Idd,
+    /// KDE Plasma's, which its compositor makes.
+    #[cfg(not(windows))]
+    Kwin,
 }
 
 impl DriverKind {
+    #[cfg(windows)]
     pub const ALL: [Self; 2] = [Self::Parsec, Self::Idd];
+    #[cfg(not(windows))]
+    pub const ALL: [Self; 1] = [Self::Kwin];
 
     /// The name `--driver` and the settings take.
     pub fn parse(text: &str) -> Option<Self> {
         match text.trim().to_ascii_lowercase().as_str() {
+            #[cfg(windows)]
             "parsec" | "parsec-vdd" => Some(Self::Parsec),
+            #[cfg(windows)]
             "idd" | "parsec-idd" => Some(Self::Idd),
+            #[cfg(not(windows))]
+            "kwin" => Some(Self::Kwin),
             _ => None,
         }
     }
 
     pub fn id(self) -> &'static str {
         match self {
+            #[cfg(windows)]
             Self::Parsec => "parsec",
+            #[cfg(windows)]
             Self::Idd => "idd",
+            #[cfg(not(windows))]
+            Self::Kwin => "kwin",
         }
     }
 
     /// The name a person reads, as the setup's driver page has it.
     pub fn name(self) -> &'static str {
         match self {
+            #[cfg(windows)]
             Self::Parsec => "Parsec VDD",
+            #[cfg(windows)]
             Self::Idd => "Open Parsec Display",
+            #[cfg(not(windows))]
+            Self::Kwin => "KWin",
         }
     }
 
     /// Whether its displays can be given a name, which their monitors show
-    /// every program: our own driver's only, as Parsec VDD's EDID is its own.
+    /// every program: not Parsec VDD's, whose EDID is its own.
     pub fn names_displays(self) -> bool {
-        self == Self::Idd
+        match self {
+            #[cfg(windows)]
+            Self::Parsec => false,
+            #[cfg(windows)]
+            Self::Idd => true,
+            #[cfg(not(windows))]
+            Self::Kwin => true,
+        }
     }
 
     /// The driver a new display goes on: the one a person chose, else our own,
     /// unless it isn't installed and Parsec VDD can take the display.
+    #[cfg(windows)]
     pub fn for_new(chosen: Option<Self>, ours_installed: bool, parsec_takes: bool) -> Self {
         chosen.unwrap_or(if !ours_installed && parsec_takes {
             Self::Parsec
@@ -98,9 +127,11 @@ pub struct DriverStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VirtualDisplay {
     pub driver: DriverKind,
-    /// Parsec VDD's index, or parsec-idd's slot.
+    /// Parsec VDD's index, or parsec-idd's slot; on KWin, the number in its
+    /// name, from 1.
     pub index: u32,
-    /// `\\.\DISPLAYn`; empty when this session's desktop doesn't show it.
+    /// `\\.\DISPLAYn`; empty when this session's desktop doesn't show it. On
+    /// KWin, the output's name, such as `Virtual-ParsecDisplay-1`.
     pub device_name: String,
     /// Its number among every display, as v1 numbered them; 0 when unknown.
     pub number: u32,
@@ -232,7 +263,7 @@ pub trait Driver {
     fn set_gpu(&self, target: &GpuTarget, gpus: &[Gpu]) -> Result<GpuApplied, Error>;
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::DriverKind::{self, Idd, Parsec};
 

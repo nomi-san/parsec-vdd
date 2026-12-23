@@ -1,7 +1,8 @@
 //! The settings shared by the app, the CLI and the service: a file in
 //! `%ProgramData%\ParsecDisplay` that every user may edit, one `key = value`
-//! a line. And the record a keeper keeps of the Parsec VDD displays it
-//! brings back, `state.conf` in a folder of the keeper's own.
+//! a line; on Linux each person's own, in `~/.config/parsec-display`. And the
+//! record a keeper keeps of the Parsec VDD displays it brings back,
+//! `state.conf` in a folder of the keeper's own.
 
 use std::collections::BTreeSet;
 use std::io::{self, Write};
@@ -11,8 +12,19 @@ use std::time::SystemTime;
 use crate::driver::DriverKind;
 
 /// The settings folder, `%ProgramData%\ParsecDisplay`.
+#[cfg(windows)]
 pub fn folder() -> Option<PathBuf> {
     std::env::var_os("ProgramData").map(|root| PathBuf::from(root).join("ParsecDisplay"))
+}
+
+/// The settings folder, `parsec-display` in `$XDG_CONFIG_HOME` or `~/.config`.
+#[cfg(not(windows))]
+pub fn folder() -> Option<PathBuf> {
+    let set = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+    // A relative path there is to be passed over, by the specification.
+    set.filter(|path| path.is_absolute())
+        .or_else(|| std::env::home_dir().map(|home| home.join(".config")))
+        .map(|root| root.join("parsec-display"))
 }
 
 /// The settings file, `settings.conf` in [`folder`].
@@ -25,8 +37,9 @@ pub fn file() -> Option<PathBuf> {
 pub struct Settings {
     /// `driver = parsec` or `driver = idd`: the driver a person prefers.
     pub driver: Option<DriverKind>,
-    /// `restore = on`: bring Parsec VDD's displays back when keeping starts.
-    /// On unless turned off, as in v1.
+    /// `restore = on`: bring Parsec VDD's displays back when keeping starts;
+    /// on Linux, the displays there were at the last sign-out. On unless
+    /// turned off, as in v1.
     pub restore: bool,
     /// `fallback = on`: add a display while no other is connected. Off
     /// unless turned on, as in v1.
@@ -87,7 +100,7 @@ pub fn is_set(key: &str) -> bool {
 /// Set `key` to `value` in the settings file, keeping its other lines; the
 /// folder is made when there's none.
 pub fn set(key: &str, value: &str) -> io::Result<()> {
-    let folder = folder().ok_or_else(|| io::Error::other("ProgramData isn't set"))?;
+    let folder = folder().ok_or_else(|| io::Error::other("no settings folder"))?;
     std::fs::create_dir_all(&folder)?;
     let path = folder.join("settings.conf");
     let text = std::fs::read_to_string(&path).unwrap_or_default();
@@ -125,7 +138,7 @@ fn with_value(text: &str, key: &str, value: &str) -> String {
 
 /// Write `text` beside `path` and move it into place, so the file is never
 /// half written, nor written through a link left in its place.
-fn write_aside(folder: &Path, path: &Path, text: &str) -> io::Result<()> {
+pub fn write_aside(folder: &Path, path: &Path, text: &str) -> io::Result<()> {
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -211,8 +224,12 @@ mod tests {
         assert!(settings.restore);
         assert!(!settings.fallback);
 
-        let settings = Settings::parse("driver = idd\nrestore = off\nfallback = ON\n");
-        assert_eq!(settings.driver, Some(DriverKind::Idd));
+        let driver = DriverKind::ALL[0];
+        let settings = Settings::parse(&format!(
+            "driver = {}\nrestore = off\nfallback = ON\n",
+            driver.id()
+        ));
+        assert_eq!(settings.driver, Some(driver));
         assert!(!settings.restore);
         assert!(settings.fallback);
 
