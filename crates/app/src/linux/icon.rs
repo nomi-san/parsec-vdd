@@ -9,19 +9,17 @@ use std::os::fd::AsFd;
 
 use rustix::fs::{MemfdFlags, memfd_create};
 use vdd_session::Picture;
-use wayland_backend::client::{Backend, ObjectId};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_shm::{Format, WlShm};
 use wayland_client::protocol::wl_shm_pool::WlShmPool;
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, delegate_noop};
-use wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel;
 use wayland_protocols::xdg::toplevel_icon::v1::client::xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1;
 use wayland_protocols::xdg::toplevel_icon::v1::client::xdg_toplevel_icon_v1::XdgToplevelIconV1;
-use winit::platform::wayland::WindowExtWayland;
-use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use winit::window::Window;
+
+use super::link::{self, Leftovers};
 
 /// The largest the tray takes. Panels draw it at some 22 to 48 pixels.
 const SMALL: u32 = 64;
@@ -83,13 +81,7 @@ fn halved(picture: &Picture) -> Picture {
 /// Give the window its icon, where the desktop takes one. It shows from the
 /// next frame on.
 pub fn give(window: &Window) -> Result<(), Box<dyn Error>> {
-    let RawDisplayHandle::Wayland(display) = window.display_handle()?.as_raw() else {
-        return Err("it isn't on Wayland".into());
-    };
-    let toplevel = window.xdg_toplevel().ok_or("it isn't on Wayland")?;
-    // SAFETY: the event loop's connection, which outlives the window.
-    let backend = unsafe { Backend::from_foreign_display(display.display.as_ptr().cast()) };
-    let connection = Connection::from_backend(backend);
+    let (connection, toplevel) = link::to(window)?;
     let (globals, queue) = registry_queue_init::<Quiet>(&connection)?;
     let mut left = Leftovers(connection.clone(), vec![globals.registry().id()]);
     let handle = queue.handle();
@@ -114,10 +106,6 @@ pub fn give(window: &Window) -> Result<(), Box<dyn Error>> {
         buffers.push(buffer);
         pool.destroy();
     }
-    // SAFETY: the window's own, there for as long as the window is.
-    let toplevel =
-        unsafe { ObjectId::from_ptr(XdgToplevel::interface(), toplevel.as_ptr().cast())? };
-    let toplevel = XdgToplevel::from_id(&connection, toplevel)?;
     manager.set_icon(&toplevel, Some(&icon));
     icon.destroy();
     manager.destroy();
@@ -138,19 +126,6 @@ fn premultiplied(picture: &Picture) -> Vec<u8> {
             [blue, green, red, opacity]
         })
         .collect()
-}
-
-/// What isn't ended by a request, for want of one or after an error. It's let
-/// go before its queue is, as its next event would find none, which ends the
-/// program.
-struct Leftovers(Connection, Vec<ObjectId>);
-
-impl Drop for Leftovers {
-    fn drop(&mut self) {
-        for one in &self.1 {
-            let _ = self.0.backend().destroy_object(one);
-        }
-    }
 }
 
 /// Hears nothing of what is made here.

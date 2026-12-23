@@ -6,6 +6,7 @@
 mod desk;
 mod fonts;
 mod icon;
+mod link;
 mod menus;
 mod notice;
 mod popup;
