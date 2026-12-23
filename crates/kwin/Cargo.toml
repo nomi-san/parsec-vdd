@@ -1,0 +1,18 @@
+[package]
+name = "vdd-kwin"
+description = "KDE Plasma's virtual displays: what asks KWin for them, what keeps them, and both as a vdd-core driver"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+log.workspace = true
+parsec-idd-proto.workspace = true
+vdd-core.workspace = true
+vdd-session.workspace = true
+
+[lints]
+workspace = true

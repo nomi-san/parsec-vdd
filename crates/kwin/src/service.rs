@@ -1,0 +1,445 @@
+//! `vdd` in the background: KWin removes a program's virtual displays as soon
+//! as the program ends, so one program has them all, and the command line and
+//! the app ask it over the session's message bus.
+//!
+//! **What is said on the bus is private**: `vdd` and the app of one version
+//! speak it to each other. Other programs run `vdd`.
+
+use std::os::fd::AsFd;
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime};
+
+use log::{info, warn};
+use vdd_core::settings::{self, Settings};
+use vdd_core::{Error, Mode};
+use vdd_session::bus::{self, Bus, In, Message, Out, Peer};
+use vdd_session::folders;
+
+use crate::keeper::{Keeper, LOOK};
+use crate::kwin::{Fault, KWin};
+use crate::record::{self, Entry};
+use crate::{MOST, permission};
+
+/// The service on the bus. The interface's number changes with what is said,
+/// so that a `vdd` of another version is told apart.
+pub const SERVICE: Peer<'static> = Peer {
+    name: "io.github.nomi_san.ParsecDisplay.Displays",
+    path: "/io/github/nomi_san/ParsecDisplay/Displays",
+    interface: "io.github.nomi_san.ParsecDisplay.Displays1",
+};
+
+// Its methods, and what each is given and answers.
+/// A name, empty for none; the new display's number.
+pub(crate) const ADD: &str = "Add";
+/// A number.
+pub(crate) const REMOVE: &str = "Remove";
+/// A number, and a name, empty for the display's own.
+pub(crate) const RENAME: &str = "Rename";
+/// A number, a width, a height and a rate.
+pub(crate) const SET_MODE: &str = "SetMode";
+
+// And the errors, beside the bus' own.
+const FULL: &str = "io.github.nomi_san.ParsecDisplay.Error.Full";
+const NOT_FOUND: &str = "io.github.nomi_san.ParsecDisplay.Error.NotFound";
+const MODE_REFUSED: &str = "io.github.nomi_san.ParsecDisplay.Error.ModeRefused";
+const FAILED: &str = "io.github.nomi_san.ParsecDisplay.Error.Failed";
+
+/// How long KWin may take to be there, or to be back.
+const KWIN_WITHIN: Duration = Duration::from_secs(10);
+/// How often to try meanwhile.
+const TRY_EVERY: Duration = Duration::from_millis(250);
+/// How long to stay with nothing to keep.
+const IDLE: Duration = Duration::from_secs(10);
+/// How long to go on saying why, when nothing can be kept: whoever started us
+/// is about to ask.
+const EXPLAIN: Duration = Duration::from_secs(3);
+
+/// Keep displays until there are none and no fallback display is wanted.
+/// `restore`: bring back the last session's, where the settings say so.
+pub fn run(restore: bool) -> Result<(), String> {
+    let mut bus = Bus::open().map_err(|fault| fault.to_string())?;
+    let owned = bus.own(SERVICE.name).map_err(|fault| fault.to_string())?;
+    if !owned {
+        info!("Another vdd keeps this session's displays");
+        return Ok(());
+    }
+    let keeper = match admitted(KWIN_WITHIN) {
+        Ok(kwin) => Keeper::new(kwin),
+        Err(fault) => {
+            explain(&mut bus, &fault);
+            return Err(fault.to_string());
+        }
+    };
+    let mut service = Service {
+        bus,
+        keeper,
+        folder: folders::state(),
+        recorded: None,
+        settings: Settings::load(),
+        changed: settings::modified(),
+        idle_since: None,
+    };
+    if restore && service.settings.restore {
+        let entries = service.folder.as_deref().map(record::read);
+        service.keeper.restore(&entries.unwrap_or_default());
+    }
+    service.keep().map_err(|fault| fault.to_string())
+}
+
+/// Connect to a KWin that lets us add displays, seeing to the permission it
+/// wants for that before Plasma 6.8. One that lets us not in the end says so
+/// when it's asked to add one.
+fn admitted(within: Duration) -> Result<KWin, Fault> {
+    let deadline = Instant::now() + within;
+    let mut asked = false;
+    loop {
+        let answer = KWin::connect();
+        let late = Instant::now() >= deadline;
+        match answer {
+            Ok(kwin) if kwin.may_add() || late => return Ok(kwin),
+            Err(fault) if late => return Err(fault),
+            Ok(_) if !asked => {
+                asked = true;
+                match permission::grant() {
+                    Ok(path) => info!("Wrote {}: KWin wants it to let vdd in", path.display()),
+                    Err(error) => {
+                        return Err(Fault::Refused(format!(
+                            "KWin lets no program add displays that no .desktop file grants \
+                             that, and vdd can't write one: {error}."
+                        )));
+                    }
+                }
+            }
+            _ => {}
+        }
+        std::thread::sleep(TRY_EVERY);
+    }
+}
+
+/// Refuse what is asked for a moment, saying why.
+fn explain(bus: &mut Bus, why: &Fault) {
+    let until = Instant::now() + EXPLAIN;
+    loop {
+        while let Ok(Some(call)) = bus.take() {
+            if call.is_call() {
+                let _ = bus.refuse(&call, FAILED, &why.to_string());
+            }
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() || vdd_session::wait([bus.as_fd()], Some(left)).is_err() {
+            return;
+        }
+        if bus.read().is_err() {
+            return;
+        }
+    }
+}
+
+struct Service {
+    bus: Bus,
+    keeper: Keeper,
+    /// Where the displays are recorded; nowhere without a home folder.
+    folder: Option<PathBuf>,
+    /// As they were last recorded.
+    recorded: Option<Vec<Entry>>,
+    settings: Settings,
+    /// When their file last changed.
+    changed: Option<SystemTime>,
+    idle_since: Option<Instant>,
+}
+
+impl Service {
+    fn keep(&mut self) -> Result<(), bus::Fault> {
+        loop {
+            self.keeper.catch_up();
+            if self.keeper.is_lost() && !self.reconnect() {
+                info!("KWin is gone, and the session with it");
+                return Ok(());
+            }
+            while let Some(message) = self.bus.take()? {
+                if message.is_call() {
+                    self.answer(&message)?;
+                }
+            }
+            self.look();
+            self.record();
+            if self.keeper.is_lost() {
+                continue;
+            }
+            let idle = self.idle();
+            if idle.is_some_and(|left| left.is_zero()) && self.leave()? {
+                return Ok(());
+            }
+            let fds = [self.keeper.as_fd(), self.bus.as_fd()];
+            let within = idle.map_or(LOOK, |left| left.min(LOOK));
+            let ready = vdd_session::wait(fds, Some(within))
+                .map_err(|error| bus::Fault::Lost(error.to_string()))?;
+            if ready[0] {
+                self.keeper.read();
+            }
+            if ready[1] {
+                self.bus.read()?;
+            }
+        }
+    }
+
+    /// KWin restarts by itself after a crash, and its displays are gone. False
+    /// when it doesn't: the person signed out.
+    fn reconnect(&mut self) -> bool {
+        let deadline = Instant::now() + KWIN_WITHIN;
+        while Instant::now() < deadline {
+            std::thread::sleep(TRY_EVERY);
+            match KWin::connect() {
+                Ok(kwin) if kwin.may_add() => {
+                    info!("KWin is back: adding the displays again");
+                    self.keeper.reconnected(kwin);
+                    if !self.keeper.is_lost() {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Look at what no event tells: the settings, and how long there has been
+    /// no monitor.
+    fn look(&mut self) {
+        let changed = settings::modified();
+        if changed != self.changed {
+            self.changed = changed;
+            self.settings = Settings::load();
+        }
+        self.keeper
+            .tend(self.settings.fallback, Instant::now(), SystemTime::now());
+    }
+
+    fn record(&mut self) {
+        let entries = self.keeper.entries();
+        if self.recorded.as_ref() == Some(&entries) {
+            return;
+        }
+        if let Some(folder) = &self.folder
+            && let Err(error) = record::write(folder, &entries)
+        {
+            warn!("Can't record the displays: {error}");
+        }
+        self.recorded = Some(entries);
+    }
+
+    /// How long to stay yet with nothing to keep: none while there is.
+    fn idle(&mut self) -> Option<Duration> {
+        if !self.keeper.is_empty() || self.settings.fallback {
+            self.idle_since = None;
+            return None;
+        }
+        let since = *self.idle_since.get_or_insert_with(Instant::now);
+        Some(IDLE.saturating_sub(since.elapsed()))
+    }
+
+    /// Leave the bus: false when somebody asked for something just then.
+    fn leave(&mut self) -> Result<bool, bus::Fault> {
+        self.bus.give_up(SERVICE.name)?;
+        while let Some(message) = self.bus.take()? {
+            // The bus tells us that the name is gone, too.
+            if !message.is_call() {
+                continue;
+            }
+            if self.bus.own(SERVICE.name)? {
+                self.idle_since = None;
+                self.answer(&message)?;
+                return Ok(false);
+            }
+            // Another vdd has it already, and is the one to ask.
+            self.bus
+                .refuse(&message, bus::UNKNOWN_SERVICE, "Ask again.")?;
+        }
+        info!("There is nothing to keep");
+        Ok(true)
+    }
+
+    fn answer(&mut self, call: &Message) -> Result<(), bus::Fault> {
+        let mut args = In::new(&call.body);
+        let mut answer = Out::default();
+        let done = if call.is(SERVICE.interface, ADD) {
+            let Some(name) = args.string() else {
+                return self.bus.refuse(call, bus::INVALID_ARGS, "A name is due.");
+            };
+            let name = Some(name).filter(|name| !name.is_empty());
+            self.keeper.add(name).map(|number| {
+                info!("Added display {number}");
+                answer.u32(number);
+            })
+        } else if call.is(SERVICE.interface, REMOVE) {
+            let Some(number) = args.u32() else {
+                return self.bus.refuse(call, bus::INVALID_ARGS, "A number is due.");
+            };
+            let removed = self.keeper.remove(number);
+            removed.inspect(|()| info!("Removed display {number}"))
+        } else if call.is(SERVICE.interface, RENAME) {
+            let (Some(number), Some(name)) = (args.u32(), args.string()) else {
+                let due = "A number and a name are due.";
+                return self.bus.refuse(call, bus::INVALID_ARGS, due);
+            };
+            let name = Some(name).filter(|name| !name.is_empty());
+            let renamed = self.keeper.rename(number, name);
+            renamed.inspect(|()| info!("Renamed display {number}"))
+        } else if call.is(SERVICE.interface, SET_MODE) {
+            let mut next = || args.u32();
+            let (Some(number), Some(width), Some(height), Some(hz)) =
+                (next(), next(), next(), next())
+            else {
+                let due = "A number, a width, a height and a rate are due.";
+                return self.bus.refuse(call, bus::INVALID_ARGS, due);
+            };
+            let mode = Mode { width, height, hz };
+            let set = self.keeper.set_mode(number, mode);
+            set.inspect(|()| info!("Set display {number} to {mode}"))
+        } else {
+            let why = "This vdd has no such method.";
+            return self.bus.refuse(call, bus::UNKNOWN_METHOD, why);
+        };
+        // Who asked may look at the record next.
+        self.record();
+        match done {
+            Ok(()) => self.bus.answer(call, &answer),
+            Err(error) => {
+                let name = match error {
+                    Error::Full(_) => FULL,
+                    Error::NotFound(_) => NOT_FOUND,
+                    Error::ModeRefused => MODE_REFUSED,
+                    _ => FAILED,
+                };
+                self.bus.refuse(call, name, &error.to_string())
+            }
+        }
+    }
+}
+
+/// The error the service answered with, about the display it was asked for.
+pub(crate) fn error(name: &str, text: String, number: u32) -> Error {
+    match name {
+        FULL => Error::Full(MOST as usize),
+        NOT_FOUND => Error::NotFound(number),
+        MODE_REFUSED => Error::ModeRefused,
+        bus::UNKNOWN_METHOD => Error::Failed(
+            "The vdd in the background is of another version. Sign out and in again, or \
+             remove its displays, and it makes way."
+                .into(),
+        ),
+        _ => Error::Failed(text),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Kwin;
+    use crate::fake::{Fake, Plasma, mode};
+    use vdd_core::{Driver, ModeChange};
+
+    /// Wait for something that has `within` seconds to come true.
+    fn soon(what: &str, within: u64, is: impl Fn() -> bool) {
+        let late = Instant::now() + Duration::from_secs(within);
+        while !is() {
+            assert!(Instant::now() < late, "{what}: not within {within} s");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// The service and those who ask it, on a real bus, over a made-up KWin.
+    /// `scripts/test-linux.sh` gives it a bus and folders of its own.
+    #[test]
+    #[ignore = "needs a session bus and folders of its own: scripts/test-linux.sh"]
+    fn keeps_displays_for_those_who_ask() {
+        assert!(
+            std::env::var_os("VDD_TEST_SESSION").is_some(),
+            "this would be your own session: run scripts/test-linux.sh"
+        );
+        let fake = Fake::new(Plasma::V6_3);
+        fake.state().permitted = false;
+        fake.listen(&folders::runtime().unwrap().join("wayland-0"));
+        let missing = Kwin.remove(1);
+        assert_eq!(missing, Err(Error::NotFound(1)), "nobody runs yet");
+
+        // KWin lets it in once the file is there that grants it.
+        let service = std::thread::spawn(|| run(true));
+        let granted = folders::data().unwrap().join("applications");
+        soon("the permission", 5, || {
+            granted
+                .read_dir()
+                .is_ok_and(|mut files| files.next().is_some())
+        });
+        fake.state().permitted = true;
+
+        // One adds, changes and removes displays by asking it.
+        assert_eq!(Kwin.add(None), Ok(1));
+        assert_eq!(Kwin.add(Some("Living room")), Ok(2));
+        let displays = Kwin.displays().unwrap();
+        let names: Vec<_> = displays.iter().map(|d| d.monitor_name.as_deref()).collect();
+        assert_eq!(names, [Some("ParsecDisplay 1"), Some("Living room")]);
+        assert_eq!(displays[1].device_name, "Virtual-ParsecDisplay-2");
+        assert!(!displays[1].primary);
+        let size = ModeChange::parse("1280x800").unwrap();
+        Kwin.set_mode(&displays[1], size).unwrap();
+        Kwin.rename(&displays[1], Some("Desk")).unwrap();
+        let display = Kwin.displays().unwrap().remove(1);
+        assert_eq!(display.monitor_name.as_deref(), Some("Desk"));
+        assert_eq!(display.mode, Some(mode(1280, 800, 60)));
+
+        // What it can't, it says as the errors those have here.
+        let fast = Kwin.set_mode(&display, ModeChange::parse("@144").unwrap());
+        assert!(matches!(&fast, Err(Error::Failed(why)) if why.contains("60 Hz")));
+        let tiny = Kwin.set_mode(&display, ModeChange::parse("10x10").unwrap());
+        assert_eq!(tiny, Err(Error::ModeRefused));
+        assert_eq!(Kwin.remove(7), Err(Error::NotFound(7)));
+        let mut bus = Bus::open().unwrap();
+        let odd = bus.call(SERVICE, "Dance", &Out::default(), IDLE);
+        assert!(
+            matches!(&odd, Err(bus::Fault::Refused { name, .. }) if name == bus::UNKNOWN_METHOD)
+        );
+        let empty = bus.call(SERVICE, REMOVE, &Out::default(), IDLE);
+        assert!(
+            matches!(&empty, Err(bus::Fault::Refused { name, .. }) if name == bus::INVALID_ARGS)
+        );
+
+        // A second one leaves the first alone.
+        assert_eq!(run(true), Ok(()));
+
+        // Both are recorded for the next sign-in.
+        let folder = folders::state().unwrap();
+        let recorded = record::read(&folder);
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded[1].name.as_deref(), Some("Desk"));
+
+        // KWin crashes and restarts: they come back.
+        fake.hang_up();
+        soon("the displays again", 5, || {
+            Kwin.displays().is_ok_and(|displays| displays.len() == 2)
+        });
+
+        Kwin.remove(1).unwrap();
+        Kwin.remove(2).unwrap();
+        assert!(record::read(&folder).is_empty(), "it was left out");
+
+        // The fallback display, once the settings have it on and the monitor
+        // goes, until it's back.
+        settings::set("fallback", "on").unwrap();
+        fake.unplug("DP-1");
+        soon("the fallback display", 12, || {
+            Kwin.displays().is_ok_and(|displays| displays.len() == 1)
+        });
+        assert!(record::read(&folder).is_empty(), "it isn't to be restored");
+        fake.plug("DP-1");
+        soon("no fallback display", 2, || {
+            Kwin.displays().is_ok_and(|displays| displays.is_empty())
+        });
+
+        // With nothing to keep it ends by itself.
+        settings::set("fallback", "off").unwrap();
+        soon("its end", 17, || service.is_finished());
+        assert_eq!(service.join().unwrap(), Ok(()));
+        assert!(!bus.owned(SERVICE.name).unwrap());
+    }
+}

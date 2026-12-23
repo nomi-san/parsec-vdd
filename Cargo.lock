@@ -1843,6 +1843,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "vdd-kwin"
+version = "2.0.0-beta.1"
+dependencies = [
+ "log",
+ "parsec-idd-proto",
+ "vdd-core",
+ "vdd-session",
+]
+
+[[package]]
 name = "vdd-session"
 version = "2.0.0-beta.1"
 dependencies = [

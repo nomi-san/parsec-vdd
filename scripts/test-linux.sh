@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Run the tests of what runs on Linux, those that need a session's message bus
+# too: on a bus of their own and in folders of their own, so that the desktop
+# you are at sees nothing of them.
+#
+#   scripts/test-linux.sh          over a made-up KWin; any Linux will do
+#   scripts/test-linux.sh --kwin   and over the KWin that is installed, run
+#                                  beside your desktop, without a screen
+#
+# Needs dbus-run-session; for --kwin also KWin 6.5.4 or later, which is the first
+# to have virtual displays without a screen, and a session with PipeWire.
+
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+
+if [ "${1:-}" = --kwin ]; then
+    version="$(kwin_wayland --version | tr -cd '0-9.')"
+    if [ "$(printf '%s\n' 6.5.4 "$version" | sort -V | head -n 1)" != 6.5.4 ]; then
+        echo "KWin $version has no virtual displays without a screen; 6.5.4 has" >&2
+        exit 1
+    fi
+fi
+
+own="$(mktemp -d)"
+trap 'rm -rf "$own"' EXIT
+
+# A bus that starts nothing by itself: no portal or other service of a desktop.
+cat > "$own/bus.conf" <<CONF
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:dir=$own</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+CONF
+
+# Built outside: Cargo's own folders are the usual ones.
+cargo test --locked -p vdd-core -p vdd-session -p vdd-kwin -p vdd
+
+# Run a command in a session of its own, whose folders are below $own/NAME.
+session() {
+    local at="$own/$1"
+    shift
+    mkdir -p "$at"/{run,config,data,state}
+    chmod 700 "$at/run"
+    env -u WAYLAND_DISPLAY -u DISPLAY -u DBUS_SESSION_BUS_ADDRESS \
+        CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
+        XDG_RUNTIME_DIR="$at/run" XDG_CONFIG_HOME="$at/config" \
+        XDG_DATA_HOME="$at/data" XDG_STATE_HOME="$at/state" \
+        VDD_TEST_SESSION=1 dbus-run-session --config-file="$own/bus.conf" -- "$@"
+}
+
+session fake cargo test --locked -p vdd-session -p vdd-kwin --lib -- --ignored
+[ "${1:-}" = --kwin ] || exit 0
+
+mkdir -p "$own/kwin/run"
+ln -s "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pipewire-0" "$own/kwin/run/pipewire-0"
+# Up to Plasma 6.7 this stands in for the .desktop file KWin wants.
+export KWIN_WAYLAND_NO_PERMISSION_CHECKS=1
+# shellcheck disable=SC2016
+session kwin bash -c '
+    kwin_wayland --virtual --no-lockscreen --no-global-shortcuts --no-kactivities \
+        --socket wayland-0 > "$XDG_RUNTIME_DIR/kwin.log" 2>&1 &
+    kwin=$!
+    trap "kill $kwin" EXIT
+    for _ in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/wayland-0" ] && break; sleep 0.1; done
+    cargo test --locked -p vdd-kwin --test kwin -- --ignored
+'

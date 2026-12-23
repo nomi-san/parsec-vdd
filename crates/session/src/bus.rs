@@ -2,9 +2,9 @@
 //! calls and their answers, a name of our own, and answering the calls made
 //! to it.
 //!
-//! By hand, as lowlat has it: what's needed is a few calls on a few
-//! interfaces, where a client library brings an executor and a code
-//! generator. The tests hold the marshalling to what systemd's `busctl` sends.
+//! By hand: what's needed is a few calls on a few interfaces, where a client
+//! library brings an executor and a code generator. The tests hold the
+//! marshalling to what systemd's `busctl` sends.
 
 use std::collections::VecDeque;
 use std::io;

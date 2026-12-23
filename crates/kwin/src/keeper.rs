@@ -1,0 +1,623 @@
+//! The displays that are kept: added, changed and removed as asked, added
+//! again when KWin restarts, and the fallback display.
+
+use std::collections::BTreeMap;
+use std::os::fd::{AsFd, BorrowedFd};
+use std::time::{Duration, Instant, SystemTime};
+
+use log::{info, warn};
+use vdd_core::{Error, Mode};
+
+use crate::kwin::{Fault, KWin, output_name};
+use crate::record::Entry;
+use crate::{LONGEST_NAME, MOST, modes, own_name, shown_name, valid_name};
+
+/// How long there must be no display at all before the fallback one comes: a
+/// monitor that sleeps or changes its input is gone for a moment too.
+const ALONE: Duration = Duration::from_secs(5);
+/// No fallback display this soon after the machine wakes: monitors take a
+/// moment to show up.
+const WAKING: Duration = Duration::from_secs(10);
+/// How often to look at what no event tells.
+pub const LOOK: Duration = Duration::from_secs(5);
+/// A longer gap than this between looks means the machine slept.
+const SLEPT: Duration = Duration::from_secs(30);
+
+/// A display of ours.
+#[derive(Debug, Clone)]
+struct Held {
+    /// What removes it.
+    stream: u32,
+    /// The name a person gave it; none shows its own.
+    name: Option<String>,
+    /// As it was last seen.
+    mode: Mode,
+    /// Added because there was no other, and gone once there is.
+    fallback: bool,
+}
+
+#[derive(Debug)]
+pub struct Keeper {
+    kwin: KWin,
+    /// By number.
+    held: BTreeMap<u32, Held>,
+    lost: bool,
+    alone_since: Option<Instant>,
+    woke: Option<Instant>,
+    looked: SystemTime,
+    /// The last failure of the fallback display told, so that a lasting one is
+    /// told once.
+    told: Option<String>,
+}
+
+impl Keeper {
+    pub fn new(kwin: KWin) -> Self {
+        Self {
+            kwin,
+            held: BTreeMap::new(),
+            lost: false,
+            alone_since: None,
+            woke: None,
+            looked: SystemTime::now(),
+            told: None,
+        }
+    }
+
+    /// The displays to bring back another time: all but the fallback one.
+    pub fn entries(&self) -> Vec<Entry> {
+        self.held
+            .iter()
+            .filter(|(_, held)| !held.fallback)
+            .map(|(number, held)| Entry {
+                number: *number,
+                mode: held.mode,
+                name: held.name.clone(),
+            })
+            .collect()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.held.is_empty()
+    }
+
+    /// Whether KWin is gone, and [`Self::reconnected`] is due.
+    pub fn is_lost(&self) -> bool {
+        self.lost
+    }
+
+    /// Add a display, showing `name` where one is given: its number.
+    pub fn add(&mut self, name: Option<&str>) -> Result<u32, Error> {
+        let name = name.map(checked).transpose()?;
+        self.refresh()?;
+        let number = self.free()?;
+        self.plug(number, name, None, false)
+            .map_err(|fault| self.failed(fault))?;
+        Ok(number)
+    }
+
+    pub fn remove(&mut self, number: u32) -> Result<(), Error> {
+        let held = self.held.get(&number).ok_or(Error::NotFound(number))?;
+        self.kwin
+            .remove(&own_name(number), held.stream)
+            .map_err(|fault| self.failed(fault))?;
+        self.held.remove(&number);
+        Ok(())
+    }
+
+    /// Give a display a name, or its own again. KWin takes one only with a new
+    /// display, so it's added again: KWin puts it where it was.
+    pub fn rename(&mut self, number: u32, name: Option<&str>) -> Result<(), Error> {
+        let name = name.map(checked).transpose()?;
+        self.refresh()?;
+        let held = self.held.get(&number).ok_or(Error::NotFound(number))?;
+        if held.name == name {
+            return Ok(());
+        }
+        let mode = held.mode;
+        self.plug_again(number, name, mode)
+    }
+
+    /// Set a display to a mode. Where KWin takes no modes for it, a new size
+    /// adds it again, and there is one rate.
+    pub fn set_mode(&mut self, number: u32, mode: Mode) -> Result<(), Error> {
+        self.refresh()?;
+        let held = self.held.get(&number).ok_or(Error::NotFound(number))?;
+        if !modes::valid(mode) {
+            return Err(Error::ModeRefused);
+        }
+        let output = output_name(&own_name(number));
+        let shown = self.kwin.output(&output);
+        if shown.is_some_and(|output| !output.takes_modes()) {
+            if mode.hz != modes::ONLY_RATE {
+                return Err(Error::Failed(format!(
+                    "KWin shows virtual displays at {} Hz alone before Plasma 6.6.1.",
+                    modes::ONLY_RATE
+                )));
+            }
+            if held.mode == mode {
+                return Ok(());
+            }
+            let name = held.name.clone();
+            return self.plug_again(number, name, mode);
+        }
+        self.switch(&output, mode)
+            .map_err(|fault| self.failed(fault))?;
+        self.note();
+        Ok(())
+    }
+
+    /// Bring back recorded displays: what can't be is told, and no reason to
+    /// leave out the rest.
+    pub fn restore(&mut self, entries: &[Entry]) {
+        for Entry { number, mode, name } in entries {
+            if self.held.contains_key(number) {
+                continue;
+            }
+            match self.plug(*number, name.clone(), Some(*mode), false) {
+                Ok(()) => info!("Brought back display {number} at {mode}"),
+                Err(fault) => {
+                    warn!("Can't bring back display {number}: {fault}");
+                    self.lost |= matches!(fault, Fault::Lost(_));
+                }
+            }
+        }
+    }
+
+    /// KWin restarted, and its displays went with it: add them again.
+    pub fn reconnected(&mut self, kwin: KWin) {
+        self.kwin = kwin;
+        self.lost = false;
+        for (number, held) in std::mem::take(&mut self.held) {
+            if let Err(fault) = self.plug(number, held.name, Some(held.mode), held.fallback) {
+                warn!("Can't add display {number} again: {fault}");
+                self.lost |= matches!(fault, Fault::Lost(_));
+            }
+        }
+    }
+
+    /// Hear what others changed before acting on it.
+    fn refresh(&mut self) -> Result<(), Error> {
+        self.kwin.refresh().map_err(|fault| self.failed(fault))?;
+        self.note();
+        Ok(())
+    }
+
+    /// Read what KWin has to say, once [`vdd_session::wait`] says there is
+    /// something.
+    pub fn read(&mut self) {
+        let read = self.kwin.read();
+        self.heard(read);
+    }
+
+    /// Take in what KWin said beside its answers.
+    pub fn catch_up(&mut self) {
+        let caught_up = self.kwin.catch_up();
+        self.heard(caught_up);
+    }
+
+    fn heard(&mut self, heard: Result<(), Fault>) {
+        if let Err(fault) = heard {
+            warn!("{fault}");
+            self.lost = true;
+        }
+        if self.kwin.take_changed() {
+            self.note();
+        }
+    }
+
+    /// Add the fallback display while there is no other of any kind, and
+    /// remove it once there is; `wanted` when the setting is on.
+    pub fn tend(&mut self, wanted: bool, now: Instant, clock: SystemTime) {
+        // A display that is there because we were asked is one too.
+        let others = self.kwin.outputs().count() - usize::from(self.fallback().is_some());
+        if clock
+            .duration_since(self.looked)
+            .is_ok_and(|gap| gap > SLEPT)
+        {
+            self.woke = Some(now);
+        }
+        self.looked = clock;
+        if others > 0 {
+            self.alone_since = None;
+        } else if self.alone_since.is_none() {
+            self.alone_since = Some(now);
+        }
+        let past = |since: Option<Instant>, wait| since.is_some_and(|at| now >= at + wait);
+        let awake = self.woke.is_none() || past(self.woke, WAKING);
+        match self.fallback() {
+            Some(number) if !wanted || others > 0 => match self.remove(number) {
+                Ok(()) => info!("Removed the fallback display {number}"),
+                Err(error) => warn!("Can't remove the fallback display {number}: {error}"),
+            },
+            None if wanted && awake && past(self.alone_since, ALONE) => {
+                let added = self.free().and_then(|number| {
+                    self.plug(number, None, None, true)
+                        .map(|()| number)
+                        .map_err(|fault| self.failed(fault))
+                });
+                match added {
+                    Ok(number) => {
+                        info!("No display is connected: added the fallback display {number}");
+                        self.told = None;
+                    }
+                    Err(error) => {
+                        let text = error.to_string();
+                        if self.told.as_ref() != Some(&text) {
+                            warn!("Can't add the fallback display: {text}");
+                            self.told = Some(text);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn fallback(&self) -> Option<u32> {
+        let held = self.held.iter().find(|(_, held)| held.fallback);
+        held.map(|(number, _)| *number)
+    }
+
+    /// The lowest number that no display has, another program's included.
+    fn free(&self) -> Result<u32, Error> {
+        (1..=MOST)
+            .find(|number| {
+                let output = output_name(&own_name(*number));
+                !self.held.contains_key(number) && self.kwin.output(&output).is_none()
+            })
+            .ok_or(Error::Full(MOST as usize))
+    }
+
+    /// Add a display with this number, at the mode it's to have, or the one
+    /// KWin knows for it.
+    fn plug(
+        &mut self,
+        number: u32,
+        name: Option<String>,
+        mode: Option<Mode>,
+        fallback: bool,
+    ) -> Result<(), Fault> {
+        let own = own_name(number);
+        let shown = name.clone().unwrap_or_else(|| shown_name(number));
+        let first = Mode {
+            hz: modes::ONLY_RATE,
+            ..mode.unwrap_or(modes::FIRST)
+        };
+        let stream = self.kwin.add(&own, &shown, (first.width, first.height))?;
+        let held = Held {
+            stream,
+            name,
+            mode: first,
+            fallback,
+        };
+        self.held.insert(number, held);
+        self.note();
+        // The display is there: that its modes aren't is no reason to lose it.
+        let output = output_name(&own);
+        if let Err(fault) = self.fit_out(&output, mode) {
+            warn!("Display {number} has not all its modes: {fault}");
+            if matches!(fault, Fault::Lost(_)) {
+                return Err(fault);
+            }
+        }
+        self.note();
+        Ok(())
+    }
+
+    /// Have a new display offer every mode, and set it to the one it's to
+    /// have where KWin didn't know.
+    fn fit_out(&mut self, output: &str, mode: Option<Mode>) -> Result<(), Fault> {
+        let Some(shown) = self.kwin.output(output).filter(|o| o.takes_modes()) else {
+            return Ok(());
+        };
+        let now = shown.mode();
+        let offered = modes::offered(mode.into_iter().chain(now));
+        // KWin keeps the modes of a display it knows.
+        if !offered.iter().all(|mode| shown.modes().any(|m| m == *mode)) {
+            self.kwin.offer(output, &offered)?;
+        }
+        match mode {
+            Some(mode) if now != Some(mode) => self.kwin.set_mode(output, mode),
+            _ => Ok(()),
+        }
+    }
+
+    /// Set an output to a mode, offered first where it isn't yet.
+    fn switch(&mut self, output: &str, mode: Mode) -> Result<(), Fault> {
+        let shown = self.kwin.output(output);
+        if !shown.is_some_and(|output| output.modes().any(|m| m == mode)) {
+            let now = shown.and_then(|output| output.mode());
+            let offered = modes::offered([mode].into_iter().chain(now));
+            self.kwin.offer(output, &offered)?;
+        }
+        self.kwin.set_mode(output, mode)
+    }
+
+    /// Remove a display and add it with another name or mode. It comes back as
+    /// it was when that can't be.
+    fn plug_again(&mut self, number: u32, name: Option<String>, mode: Mode) -> Result<(), Error> {
+        let before = self.held[&number].clone();
+        self.remove(number)?;
+        let added = self.plug(number, name, Some(mode), before.fallback);
+        added.map_err(|fault| {
+            let error = self.failed(fault);
+            if !self.held.contains_key(&number) {
+                if self.lost {
+                    // To be added again once KWin is back.
+                    self.held.insert(number, before);
+                } else if let Err(fault) =
+                    self.plug(number, before.name, Some(before.mode), before.fallback)
+                {
+                    warn!("Display {number} is lost: {fault}");
+                }
+            }
+            error
+        })
+    }
+
+    /// Note the modes the displays have now: a person changes them in System
+    /// Settings too.
+    fn note(&mut self) {
+        for (number, held) in &mut self.held {
+            let output = self.kwin.output(&output_name(&own_name(*number)));
+            if let Some(mode) = output.and_then(|output| output.mode()) {
+                held.mode = mode;
+            }
+        }
+    }
+
+    fn failed(&mut self, fault: Fault) -> Error {
+        self.lost |= matches!(fault, Fault::Lost(_));
+        Error::Failed(fault.to_string())
+    }
+}
+
+impl AsFd for Keeper {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.kwin.as_fd()
+    }
+}
+
+/// A name as a display shows it, or why it's none.
+fn checked(name: &str) -> Result<String, Error> {
+    let name = name.trim();
+    if valid_name(name) {
+        Ok(name.to_string())
+    } else {
+        Err(Error::Failed(format!(
+            "A display's name has 1 to {LONGEST_NAME} characters, all on one line."
+        )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::{Fake, Plasma, mode};
+
+    const ONE: &str = "Virtual-ParsecDisplay-1";
+    const TWO: &str = "Virtual-ParsecDisplay-2";
+
+    fn keeper(fake: &Fake) -> Keeper {
+        Keeper::new(fake.connect())
+    }
+
+    fn at(fake: &Fake, name: &str) -> ((u32, u32), u32) {
+        let output = fake.output(name).unwrap();
+        let (size, rate, _) = output.modes[output.current];
+        (size, rate)
+    }
+
+    #[test]
+    fn numbers_displays_from_one_and_fills_gaps() {
+        for plasma in Plasma::ALL {
+            let fake = Fake::new(plasma);
+            let mut keeper = keeper(&fake);
+            assert_eq!(keeper.add(None), Ok(1));
+            assert_eq!(keeper.add(Some(" Living room ")), Ok(2));
+            assert_eq!(fake.output(ONE).unwrap().shown, "ParsecDisplay 1");
+            assert_eq!(fake.output(TWO).unwrap().shown, "Living room");
+            keeper.remove(1).unwrap();
+            assert!(fake.output(ONE).is_none());
+            assert_eq!(keeper.add(None), Ok(1));
+            assert_eq!(keeper.remove(3), Err(Error::NotFound(3)));
+            // One that another program made has its number.
+            let mut other = fake.connect();
+            other.add("ParsecDisplay-3", "x", (800, 600)).unwrap();
+            assert_eq!(keeper.add(None), Ok(4));
+        }
+    }
+
+    #[test]
+    fn adds_no_more_than_may_be() {
+        let fake = Fake::new(Plasma::V6_8);
+        let mut keeper = keeper(&fake);
+        for number in 1..=MOST {
+            assert_eq!(keeper.add(None), Ok(number));
+        }
+        assert_eq!(keeper.add(None), Err(Error::Full(16)));
+        assert!(matches!(keeper.add(Some("a\nb")), Err(Error::Failed(_))));
+    }
+
+    #[test]
+    fn sets_a_mode_in_place_or_adds_the_display_again() {
+        for plasma in Plasma::ALL {
+            let fake = Fake::new(plasma);
+            let mut keeper = keeper(&fake);
+            keeper.add(Some("Desk")).unwrap();
+            fake.change(ONE, |output| output.position = (5000, 70));
+            let first = keeper.held[&1].stream;
+            keeper.set_mode(1, mode(1284, 2778, 60)).unwrap();
+            assert_eq!(at(&fake, ONE), ((1284, 2778), 60_000), "{plasma:?}");
+            let stays = keeper.held[&1].stream == first;
+            assert_eq!(stays, plasma.takes_modes(), "{plasma:?}");
+            let output = fake.output(ONE).unwrap();
+            assert_eq!(output.position, (5000, 70), "KWin keeps its place");
+            assert_eq!(output.shown, "Desk");
+
+            let fast = keeper.set_mode(1, mode(1280, 720, 144));
+            if plasma.takes_modes() {
+                assert_eq!(fast, Ok(()));
+                assert_eq!(at(&fake, ONE), ((1280, 720), 144_000));
+            } else {
+                assert!(matches!(fast, Err(Error::Failed(_))), "{fast:?}");
+                assert_eq!(at(&fake, ONE), ((1284, 2778), 60_000), "as it was");
+            }
+            assert_eq!(
+                keeper.set_mode(1, mode(100, 100, 60)),
+                Err(Error::ModeRefused)
+            );
+        }
+    }
+
+    #[test]
+    fn offers_the_modes_windows_has() {
+        let fake = Fake::new(Plasma::V6_7);
+        keeper(&fake).add(None).unwrap();
+        let fake = Fake::new(Plasma::V6_8);
+        let mut keeper = keeper(&fake);
+        keeper.add(None).unwrap();
+        let modes = fake.output(ONE).unwrap().modes;
+        assert!(modes.contains(&((3840, 2160), 144_000, true)));
+        // A second one of the same name has them already.
+        keeper.remove(1).unwrap();
+        keeper.add(None).unwrap();
+        assert_eq!(fake.output(ONE).unwrap().modes.len(), modes.len());
+    }
+
+    #[test]
+    fn renames_by_adding_it_again() {
+        for plasma in Plasma::ALL {
+            let fake = Fake::new(plasma);
+            let mut keeper = keeper(&fake);
+            keeper.add(None).unwrap();
+            keeper.set_mode(1, mode(2560, 1600, 60)).unwrap();
+            fake.change(ONE, |output| output.scale = 1.5);
+            keeper.rename(1, Some("Tablet")).unwrap();
+            let output = fake.output(ONE).unwrap();
+            assert_eq!((output.shown.as_str(), output.scale), ("Tablet", 1.5));
+            assert_eq!(at(&fake, ONE), ((2560, 1600), 60_000));
+            let stream = keeper.held[&1].stream;
+            keeper.rename(1, Some("Tablet")).unwrap();
+            assert_eq!(keeper.held[&1].stream, stream, "nothing to do");
+            keeper.rename(1, None).unwrap();
+            assert_eq!(fake.output(ONE).unwrap().shown, "ParsecDisplay 1");
+        }
+    }
+
+    #[test]
+    fn puts_a_display_back_when_its_change_fails() {
+        let fake = Fake::new(Plasma::V6_3);
+        let mut keeper = keeper(&fake);
+        keeper.add(Some("Desk")).unwrap();
+        fake.state().fails = Some("no more".into());
+        let failed = keeper.set_mode(1, mode(1280, 720, 60));
+        assert_eq!(failed, Err(Error::Failed("no more".into())));
+        assert_eq!(at(&fake, ONE), ((1920, 1080), 60_000));
+        assert_eq!(fake.output(ONE).unwrap().shown, "Desk");
+    }
+
+    #[test]
+    fn adds_everything_again_when_kwin_restarts() {
+        for plasma in Plasma::ALL {
+            let fake = Fake::new(plasma);
+            let mut keeper = keeper(&fake);
+            keeper.add(None).unwrap();
+            keeper.add(Some("Desk")).unwrap();
+            keeper.set_mode(2, mode(1280, 720, 60)).unwrap();
+            fake.hang_up();
+            let patience = Instant::now() + Duration::from_secs(5);
+            while !keeper.is_lost() {
+                assert!(Instant::now() < patience, "it never heard");
+                keeper.read();
+            }
+            while fake.output(ONE).is_some() || fake.output(TWO).is_some() {
+                assert!(Instant::now() < patience, "they never went");
+            }
+            keeper.reconnected(fake.connect());
+            assert!(!keeper.is_lost());
+            assert_eq!(at(&fake, ONE), ((1920, 1080), 60_000));
+            assert_eq!(at(&fake, TWO), ((1280, 720), 60_000));
+            assert_eq!(fake.output(TWO).unwrap().shown, "Desk");
+        }
+    }
+
+    #[test]
+    fn brings_back_what_it_recorded() {
+        for plasma in Plasma::ALL {
+            let fake = Fake::new(plasma);
+            let mut first = keeper(&fake);
+            first.add(None).unwrap();
+            first.add(Some("Desk")).unwrap();
+            first.remove(1).unwrap();
+            first.set_mode(2, mode(1600, 900, 60)).unwrap();
+            // As a person sets it in System Settings.
+            if plasma.takes_modes() {
+                fake.change(TWO, |output| {
+                    let fast = |m: &(_, _, _)| (m.0, m.1) == ((2560, 1440), 120_000);
+                    output.current = output.modes.iter().position(fast).unwrap();
+                });
+                let patience = Instant::now() + Duration::from_secs(5);
+                while first.entries()[0].mode.hz != 120 {
+                    assert!(Instant::now() < patience, "it never heard");
+                    first.read();
+                }
+            }
+            let entries = first.entries();
+            drop(first);
+
+            // On a KWin that knows nothing of them.
+            let fake = Fake::new(plasma);
+            let mut second = keeper(&fake);
+            second.restore(&entries);
+            assert_eq!(second.entries(), entries);
+            assert!(fake.output(ONE).is_none());
+            let expected = if plasma.takes_modes() {
+                ((2560, 1440), 120_000)
+            } else {
+                ((1600, 900), 60_000)
+            };
+            assert_eq!(at(&fake, TWO), expected, "{plasma:?}");
+            assert_eq!(fake.output(TWO).unwrap().shown, "Desk");
+        }
+    }
+
+    #[test]
+    fn has_a_fallback_display_while_there_is_no_other() {
+        let fake = Fake::new(Plasma::V6_8);
+        let mut keeper = keeper(&fake);
+        let start = Instant::now();
+        let clock = SystemTime::now();
+        let look = |keeper: &mut Keeper, seconds: u64, slept: u64| {
+            // What the made-up KWin has to say by then.
+            std::thread::sleep(Duration::from_millis(30));
+            keeper.read();
+            let gone_by = Duration::from_secs(seconds);
+            let clock = clock + gone_by + Duration::from_secs(slept);
+            keeper.tend(true, start + gone_by, clock);
+            fake.output(ONE).is_some()
+        };
+        assert!(!look(&mut keeper, 1, 0), "a monitor is there");
+        fake.unplug("DP-1");
+        assert!(!look(&mut keeper, 2, 0), "gone for a moment, maybe");
+        assert!(look(&mut keeper, 7, 0));
+        assert_eq!(keeper.entries(), [], "not to be brought back");
+        assert!(look(&mut keeper, 8, 0), "it is no other display itself");
+        fake.plug("DP-1");
+        assert!(!look(&mut keeper, 9, 0));
+
+        // After a sleep the monitors get longer.
+        fake.unplug("DP-1");
+        assert!(!look(&mut keeper, 10, 3600));
+        assert!(!look(&mut keeper, 16, 3600));
+        assert!(look(&mut keeper, 20, 3600));
+        // One that was asked for is another, and turning it off removes it.
+        assert_eq!(keeper.add(None), Ok(2));
+        assert!(!look(&mut keeper, 21, 3600));
+        keeper.remove(2).unwrap();
+        assert!(!look(&mut keeper, 22, 3600));
+        assert!(look(&mut keeper, 27, 3600));
+        keeper.tend(false, Instant::now(), SystemTime::now());
+        assert!(fake.output(ONE).is_none());
+    }
+}
