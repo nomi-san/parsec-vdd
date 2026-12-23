@@ -84,7 +84,7 @@ Architecture: amd64
 Maintainer: nomi-san <nomi-san@users.noreply.github.com>
 Installed-Size: $(du -sk --apparent-size "$tree/usr" | cut -f 1)
 Depends: libc6 (>= $(glibc)), libgcc-s1, libegl1, libwayland-client0, libwayland-egl1, libxkbcommon0, fontconfig
-Recommends: xdg-utils, libpipewire-0.3-0t64 | libpipewire-0.3-0
+Recommends: xdg-utils, curl | wget, libpipewire-0.3-0t64 | libpipewire-0.3-0
 Section: utils
 Priority: optional
 Homepage: $home
@@ -120,7 +120,8 @@ arch=(x86_64)
 url='$home'
 license=(MIT)
 depends=('glibc>=$(glibc)' libgcc libglvnd libxkbcommon wayland fontconfig hicolor-icon-theme)
-optdepends=('libpipewire: screenshots on GNOME'
+optdepends=('curl: checking for an update'
+            'libpipewire: screenshots on GNOME'
             'xdg-utils: opening screenshots and links')
 options=(!strip !debug)
 package() {
