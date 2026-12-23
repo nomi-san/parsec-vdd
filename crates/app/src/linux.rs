@@ -17,6 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use log::{info, warn};
+use vdd_core::settings::Settings;
 use vdd_core::{Driver, Error, ModeChange, VirtualDisplay};
 use vdd_kwin::{Kwin, LONGEST_NAME, modes, valid_name};
 use vdd_session::{Picture, logfile};
@@ -75,6 +76,7 @@ pub fn run() -> i32 {
     logfile::install("app.log");
     info!("{TITLE}");
     i18n::set(prefs::language());
+    prefs::refresh_run_on_startup();
 
     let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
         Ok(event_loop) => event_loop,
@@ -214,7 +216,8 @@ impl App {
         }
     }
 
-    /// Look at KWin's displays again; the window and the tray's menu follow.
+    /// Look at KWin's displays and the settings again; the window and the
+    /// tray's menu follow.
     fn refresh(&mut self) {
         let displays = Kwin.displays();
         let adds = displays.is_ok();
@@ -238,9 +241,14 @@ impl App {
                 hint,
             },
         };
+        let settings = Settings::load();
         let standing = Standing {
             adds: adds && !self.busy,
             any: !model.displays.is_empty() && !self.busy,
+            startup: prefs::run_on_startup(),
+            restore: settings.restore,
+            fallback: settings.fallback,
+            keep_screen_on: prefs::keep_screen_on(),
         };
         if self.standing != Some(standing) {
             self.standing = Some(standing);
@@ -316,6 +324,8 @@ impl App {
                 error => words(error),
             })?;
             info!("Added display {number}");
+            // So that it's back after the next sign-in.
+            prefs::serve();
             Ok(())
         });
     }
@@ -454,13 +464,39 @@ impl App {
     }
 
     fn on_tray(&mut self, event_loop: &ActiveEventLoop, pick: TrayPick) {
+        let settings = Settings::load();
         match pick {
             TrayPick::Title => self.show(event_loop, None),
             TrayPick::Add => self.add(),
             TrayPick::RemoveLast => self.remove_last(),
+            TrayPick::Startup => prefs::set_run_on_startup(!prefs::run_on_startup()),
+            TrayPick::Restore => self.set("restore", !settings.restore),
+            TrayPick::Fallback => self.set("fallback", !settings.fallback),
+            TrayPick::KeepScreenOn => {
+                let on = !prefs::keep_screen_on();
+                prefs::set_keep_screen_on(on);
+                self.desk.ask(Order::KeepScreenOn(on));
+            }
+            TrayPick::Language(code) => {
+                i18n::set(code);
+                prefs::set_language(code);
+                if let Some(view) = &self.view {
+                    view.refresh_fonts();
+                }
+                // Every word in the tray's menu is another now.
+                self.standing = None;
+            }
             TrayPick::Exit => event_loop.exit(),
         }
         self.refresh();
+    }
+
+    /// Set one of `vdd`'s settings, and see to a `vdd` that acts on it.
+    fn set(&self, key: &str, on: bool) {
+        prefs::set(key, on);
+        if on {
+            thread::spawn(prefs::serve);
+        }
     }
 
     fn draw(&mut self) {
@@ -571,6 +607,9 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
         self.refresh();
+        if prefs::keep_screen_on() {
+            self.desk.ask(Order::KeepScreenOn(true));
+        }
         if self.open_at_start {
             let token = event_loop.read_token_from_env();
             // Not for what this app starts.

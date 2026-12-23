@@ -105,6 +105,15 @@ impl View {
         ctx.input(|input| input.pointer.latest_pos())
     }
 
+    /// The fonts again, for the language now in use.
+    pub fn refresh_fonts(&self) {
+        match fonts::system() {
+            Ok(fonts) => self.state.egui_ctx().set_fonts(fonts),
+            Err(error) => warn!("{error}"),
+        }
+        self.window.request_redraw();
+    }
+
     /// Move the window with the pointer, its button held.
     pub fn drag(&self) {
         let _ = self.window.drag_window();

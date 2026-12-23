@@ -6,7 +6,7 @@ use vdd_core::{Mode, Orientation, VirtualDisplay};
 use vdd_kwin::Offer;
 use vdd_session::menu::Entry;
 
-use crate::i18n::t;
+use crate::i18n::{self, t};
 
 /// The most sizes a display's menu lists: as many as the window has room for,
 /// beside [`Pick::Custom`].
@@ -105,6 +105,12 @@ pub enum TrayPick {
     Title,
     Add,
     RemoveLast,
+    Startup,
+    Restore,
+    Fallback,
+    KeepScreenOn,
+    /// By its code.
+    Language(&'static str),
     Exit,
 }
 
@@ -115,14 +121,34 @@ pub struct Standing {
     pub adds: bool,
     /// There is a display to remove.
     pub any: bool,
+    pub startup: bool,
+    pub restore: bool,
+    pub fallback: bool,
+    pub keep_screen_on: bool,
 }
 
 pub fn tray(standing: Standing) -> Vec<Entry<TrayPick>> {
+    let options = vec![
+        Entry::pick(t("t_run_on_startup"), TrayPick::Startup).ticked(standing.startup),
+        Entry::pick(t("t_restore_displays"), TrayPick::Restore).ticked(standing.restore),
+        Entry::Line,
+        Entry::pick(t("t_fallback_display"), TrayPick::Fallback).ticked(standing.fallback),
+        Entry::pick(t("t_keep_screen_on"), TrayPick::KeepScreenOn).ticked(standing.keep_screen_on),
+    ];
+    let languages = i18n::languages()
+        .into_iter()
+        .map(|(code, name)| {
+            Entry::pick(name, TrayPick::Language(code)).ticked(code == i18n::current())
+        })
+        .collect();
     vec![
         Entry::pick(super::TITLE, TrayPick::Title),
         Entry::Line,
         Entry::pick(t("t_add_display"), TrayPick::Add).enabled(standing.adds),
         Entry::pick(t("t_remove_last_display"), TrayPick::RemoveLast).enabled(standing.any),
+        Entry::Line,
+        Entry::below(t("t_options"), options),
+        Entry::below(t("t_language"), languages),
         Entry::Line,
         Entry::pick(t("t_exit"), TrayPick::Exit),
     ]

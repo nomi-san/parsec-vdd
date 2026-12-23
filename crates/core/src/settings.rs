@@ -92,9 +92,13 @@ pub fn preferred_driver() -> Option<DriverKind> {
 
 /// Whether the settings file sets `key`.
 pub fn is_set(key: &str) -> bool {
-    file()
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .is_some_and(|text| value(&text, key).is_some())
+    get(key).is_some()
+}
+
+/// What the settings file sets `key` to, if it does.
+pub fn get(key: &str) -> Option<String> {
+    let text = std::fs::read_to_string(file()?).ok()?;
+    value(&text, key).map(str::to_string)
 }
 
 /// Set `key` to `value` in the settings file, keeping its other lines; the

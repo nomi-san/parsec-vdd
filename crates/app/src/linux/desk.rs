@@ -1,5 +1,5 @@
 //! The app beside its window: a thread that has the tray, hears another start
-//! of the app, and tells when KWin's displays change.
+//! of the app, keeps the screen on, and tells when KWin's displays change.
 
 use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
@@ -29,6 +29,11 @@ const NOTIFICATIONS: Peer<'static> = Peer {
     path: "/org/freedesktop/Notifications",
     interface: "org.freedesktop.Notifications",
 };
+const SCREEN: Peer<'static> = Peer {
+    name: "org.freedesktop.ScreenSaver",
+    path: "/org/freedesktop/ScreenSaver",
+    interface: "org.freedesktop.ScreenSaver",
+};
 
 const WITHIN: Duration = Duration::from_secs(5);
 /// How often to look for a KWin while there is none.
@@ -55,6 +60,7 @@ pub enum Order {
     Menu(Vec<Entry<TrayPick>>),
     /// Tell the person, while there's no window to.
     Say(String),
+    KeepScreenOn(bool),
 }
 
 /// Be this session's app. None when another is already, which was asked to
@@ -100,6 +106,7 @@ impl Desk {
             orders: taken,
             bell: heard,
             kwin: None,
+            inhibition: None,
             tell,
         };
         thread::Builder::new().name("desk".into()).spawn(move || {
@@ -124,6 +131,8 @@ struct Worker<T> {
     orders: Receiver<Order>,
     bell: UnixStream,
     kwin: Option<KWin>,
+    /// What lets the screen go again.
+    inhibition: Option<u32>,
     tell: T,
 }
 
@@ -228,6 +237,26 @@ impl<T: Fn(News)> Worker<T> {
                 told(
                     self.bus.call(NOTIFICATIONS, "Notify", &note, WITHIN),
                     "tell the person",
+                )
+            }
+            Order::KeepScreenOn(on) => {
+                let was = self.inhibition.take();
+                if on {
+                    let mut why = Out::default();
+                    why.string("ParsecDisplay").string("Keep screen on");
+                    match self.bus.call(SCREEN, "Inhibit", &why, WITHIN) {
+                        Ok(answer) => self.inhibition = In::new(&answer).u32(),
+                        refused => told(refused, "keep the screen on")?,
+                    }
+                }
+                let Some(was) = was else {
+                    return Ok(());
+                };
+                let mut cookie = Out::default();
+                cookie.u32(was);
+                told(
+                    self.bus.call(SCREEN, "UnInhibit", &cookie, WITHIN),
+                    "let the screen go",
                 )
             }
         }
