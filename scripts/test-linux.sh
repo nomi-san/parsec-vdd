@@ -43,7 +43,7 @@ cat > "$own/bus.conf" <<CONF
 CONF
 
 # Built outside: Cargo's own folders are the usual ones.
-cargo test --locked -p vdd-core -p vdd-session -p vdd-kwin -p vdd
+cargo test --locked -p vdd-core -p vdd-session -p vdd-kwin -p vdd -p parsec-display
 
 # Run a command in a session of its own, whose folders are below $own/NAME.
 session() {
