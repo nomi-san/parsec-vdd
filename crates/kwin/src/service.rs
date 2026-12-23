@@ -15,10 +15,11 @@ use vdd_core::{Error, Mode};
 use vdd_session::bus::{self, Bus, In, Message, Out, Peer};
 use vdd_session::folders;
 
+use crate::MOST;
 use crate::keeper::{Keeper, Pace};
 use crate::kwin::{Fault, KWin};
+use crate::permission::{self, Grant};
 use crate::record::{self, Entry};
-use crate::{MOST, permission};
 
 /// The service on the bus. The interface's number changes with what is said,
 /// so that a `vdd` of another version is told apart.
@@ -103,7 +104,7 @@ fn admitted(within: Duration) -> Result<KWin, Fault> {
             Err(fault) if late => return Err(fault),
             Ok(_) if !asked => {
                 asked = true;
-                match permission::grant() {
+                match permission::grant(Grant::Displays) {
                     Ok(path) => info!("Wrote {}: KWin wants it to let vdd in", path.display()),
                     Err(error) => {
                         return Err(Fault::Refused(format!(

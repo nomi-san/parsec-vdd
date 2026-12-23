@@ -45,7 +45,7 @@ fn has_displays_as_the_made_up_one_does() {
     let first = kwin.primary().unwrap().to_string();
     kwin.make_primary(NAME).unwrap();
     assert_eq!(kwin.primary(), Some(NAME));
-    let picture = capture(NAME).unwrap().expect("it lets us take one");
+    let picture = capture(NAME).unwrap();
     assert_eq!((picture.width, picture.height), (size.height, size.width));
     let pixels = picture.width as usize * picture.height as usize;
     assert_eq!(picture.rgba.len(), pixels * 4);

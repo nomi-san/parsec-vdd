@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod bus;
+pub mod entry;
 pub mod folders;
 pub mod logfile;
 pub mod menu;

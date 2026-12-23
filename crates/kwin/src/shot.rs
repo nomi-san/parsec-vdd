@@ -9,6 +9,8 @@ use vdd_core::Error;
 use vdd_session::Picture;
 use vdd_session::bus::{Bus, Fault, In, Out, Peer, Value};
 
+use crate::permission::{self, Grant};
+
 const KWIN: Peer<'static> = Peer {
     name: "org.kde.KWin",
     path: "/org/kde/KWin/ScreenShot2",
@@ -20,12 +22,32 @@ const NOT_ALLOWED: &str = "org.kde.KWin.ScreenShot2.Error.NoAuthorized";
 
 /// How long it all may take.
 const WITHIN: Duration = Duration::from_secs(10);
+/// How long KWin may take to notice that it's granted, and how often to ask.
+const GRANTED_WITHIN: Duration = Duration::from_secs(6);
+const TRY_EVERY: Duration = Duration::from_millis(500);
 /// The most a picture may take: a display of 7680 x 4320, twice over.
 const LARGEST: usize = 7680 * 4320 * 4 * 2;
 
 /// A picture of the output KWin calls `output`, all its pixels, without the
-/// pointer: none where KWin gives this program no pictures.
-pub fn capture(output: &str) -> Result<Option<Picture>, Error> {
+/// pointer, seeing to the permission KWin wants for that before Plasma 6.8.
+pub fn capture(output: &str) -> Result<Picture, Error> {
+    if let Some(picture) = ask(output)? {
+        return Ok(picture);
+    }
+    let no = |why: &str| Error::Failed(format!("KWin lets this program take none: {why}."));
+    permission::grant(Grant::Pictures).map_err(|error| no(&error.to_string()))?;
+    let deadline = Instant::now() + GRANTED_WITHIN;
+    while Instant::now() < deadline {
+        std::thread::sleep(TRY_EVERY);
+        if let Some(picture) = ask(output)? {
+            return Ok(picture);
+        }
+    }
+    Err(no("it does not see the .desktop file that grants it"))
+}
+
+/// The same, where KWin lets this program: none where it doesn't.
+fn ask(output: &str) -> Result<Option<Picture>, Error> {
     let failed = |why: String| Error::Failed(format!("KWin gave no picture: {why}."));
     let deadline = Instant::now() + WITHIN;
     let (reader, writer) = std::io::pipe().map_err(|error| failed(error.to_string()))?;
