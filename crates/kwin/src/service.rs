@@ -437,7 +437,7 @@ mod tests {
         });
         assert!(record::read(&folder).is_empty(), "it isn't to be restored");
         fake.plug("DP-1");
-        soon("no fallback display", 2, || {
+        soon("no fallback display", 4, || {
             Kwin.displays().is_ok_and(|displays| displays.is_empty())
         });
 

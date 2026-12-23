@@ -23,11 +23,20 @@ pub const LOOK: Duration = Duration::from_secs(5);
 /// A longer gap than this between looks means the machine slept.
 const SLEPT: Duration = Duration::from_secs(30);
 
+/// How long a display stays at least on a KWin that may be 6.5.0 or older.
+/// There, one that goes before the desktop's own programs have looked at it
+/// costs them their connection: KWin tells them its modes all the same, and
+/// they don't expect any by then. The panel is one of them, and systemd starts
+/// it again three times a minute at most.
+const SEEN: Duration = Duration::from_secs(1);
+
 /// A display of ours.
 #[derive(Debug, Clone)]
 struct Held {
     /// What removes it.
     stream: u32,
+    /// When it was added.
+    since: Instant,
     /// The name a person gave it; none shows its own.
     name: Option<String>,
     /// As it was last seen.
@@ -48,6 +57,8 @@ pub struct Keeper {
     /// The last failure of the fallback display told, so that a lasting one is
     /// told once.
     told: Option<String>,
+    /// [`SEEN`]; shorter in tests.
+    seen: Duration,
 }
 
 impl Keeper {
@@ -60,6 +71,7 @@ impl Keeper {
             woke: None,
             looked: SystemTime::now(),
             told: None,
+            seen: SEEN,
         }
     }
 
@@ -97,8 +109,14 @@ impl Keeper {
 
     pub fn remove(&mut self, number: u32) -> Result<(), Error> {
         let held = self.held.get(&number).ok_or(Error::NotFound(number))?;
+        let own = own_name(number);
+        let output = self.kwin.output(&output_name(&own));
+        // A KWin that takes modes for it is newer than that fault.
+        if output.is_some_and(|output| !output.takes_modes()) {
+            std::thread::sleep(self.seen.saturating_sub(held.since.elapsed()));
+        }
         self.kwin
-            .remove(&own_name(number), held.stream)
+            .remove(&own, held.stream)
             .map_err(|fault| self.failed(fault))?;
         self.held.remove(&number);
         Ok(())
@@ -286,6 +304,7 @@ impl Keeper {
         let stream = self.kwin.add(&own, &shown, (first.width, first.height))?;
         let held = Held {
             stream,
+            since: Instant::now(),
             name,
             mode: first,
             fallback,
@@ -399,7 +418,10 @@ mod tests {
     const TWO: &str = "Virtual-ParsecDisplay-2";
 
     fn keeper(fake: &Fake) -> Keeper {
-        Keeper::new(fake.connect())
+        Keeper {
+            seen: Duration::ZERO,
+            ..Keeper::new(fake.connect())
+        }
     }
 
     fn at(fake: &Fake, name: &str) -> ((u32, u32), u32) {
@@ -502,6 +524,25 @@ mod tests {
             assert_eq!(keeper.held[&1].stream, stream, "nothing to do");
             keeper.rename(1, None).unwrap();
             assert_eq!(fake.output(ONE).unwrap().shown, "ParsecDisplay 1");
+        }
+    }
+
+    #[test]
+    fn lets_the_desktop_see_a_display_before_it_goes() {
+        for plasma in Plasma::ALL {
+            let fake = Fake::new(plasma);
+            let seen = Duration::from_millis(if plasma.takes_modes() { 10_000 } else { 100 });
+            let mut keeper = Keeper {
+                seen,
+                ..keeper(&fake)
+            };
+            let start = Instant::now();
+            keeper.add(None).unwrap();
+            // The one that takes its place stays as long.
+            keeper.rename(1, Some("Desk")).unwrap();
+            keeper.remove(1).unwrap();
+            let waited = start.elapsed() >= 2 * seen;
+            assert_eq!(waited, !plasma.takes_modes(), "{plasma:?}");
         }
     }
 
