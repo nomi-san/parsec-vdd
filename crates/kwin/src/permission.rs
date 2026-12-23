@@ -47,7 +47,7 @@ impl Grant {
 /// 2 s to notice it.
 pub fn grant(what: Grant) -> io::Result<PathBuf> {
     // As KWin sees it, any link followed.
-    let program = std::fs::read_link("/proc/self/exe")?;
+    let program = vdd_session::program()?;
     let entry = entry(&program, what).ok_or_else(|| {
         io::Error::other(format!(
             "{} is no path a .desktop file can hold: move it to a folder with a plain name",

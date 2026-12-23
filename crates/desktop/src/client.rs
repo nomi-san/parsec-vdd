@@ -304,7 +304,7 @@ fn quiet(command: &mut Command) -> &mut Command {
 
 /// The `vdd` to start: this program, or the one beside it.
 fn program() -> std::io::Result<PathBuf> {
-    let this = std::env::current_exe()?;
+    let this = vdd_session::program()?;
     if this.file_name().is_some_and(|name| name == "vdd") {
         return Ok(this);
     }

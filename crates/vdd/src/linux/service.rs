@@ -71,7 +71,7 @@ fn turn_on() -> Result<(), String> {
     delete(&own)?;
     systemctl(&["daemon-reload"])?;
     if !known() {
-        let program = std::env::current_exe().map_err(|error| error.to_string())?;
+        let program = vdd_session::program().map_err(|error| error.to_string())?;
         let unit = unit::text(&program).ok_or_else(|| {
             format!(
                 "{} is no path systemd can be given: move vdd to a folder with a plain name.",
@@ -88,7 +88,7 @@ fn turn_on() -> Result<(), String> {
 /// Have each sign-in start this very `vdd`, where it starts one that was moved
 /// since, or gave way to a package.
 pub fn refresh() {
-    let another = std::env::current_exe().is_ok_and(|program| unit::starts_another(&program));
+    let another = vdd_session::program().is_ok_and(|program| unit::starts_another(&program));
     if another
         && enabled()
         && let Err(why) = turn_on()

@@ -144,7 +144,7 @@ fn again(open: bool) -> i32 {
         thread::sleep(Duration::from_millis(250));
     }
     info!("The desktop is back: starting again");
-    let program = std::env::current_exe().unwrap_or_else(|_| "ParsecDisplay".into());
+    let program = vdd_session::program().unwrap_or_else(|_| "ParsecDisplay".into());
     let silent = (!open).then_some("-silent");
     let error = Command::new(program).args(silent).exec();
     warn!("Can't start again: {error}");

@@ -33,7 +33,7 @@ pub fn settle() -> io::Result<()> {
     if installed() {
         return there.map_or(Ok(()), |_| std::fs::remove_file(&path));
     }
-    let program = std::fs::read_link("/proc/self/exe")?;
+    let program = vdd_session::program()?;
     let own = data.join("parsec-display");
     let icon = own.join("icon.png");
     let Some(wanted) = for_program(&program, &icon) else {

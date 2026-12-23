@@ -93,7 +93,7 @@ pub fn refresh_run_on_startup() {
 }
 
 fn start_from(path: &Path) -> io::Result<()> {
-    let program = std::env::current_exe()?;
+    let program = vdd_session::program()?;
     let text = startup(&program)
         .ok_or_else(|| io::Error::other(format!("{} has odd letters in it", program.display())))?;
     if std::fs::read_to_string(path).is_ok_and(|now| now == text) {
@@ -157,7 +157,7 @@ fn install_vdd() {
 
 /// The one beside this app.
 fn vdd() -> io::Result<PathBuf> {
-    std::env::current_exe().map(|program| program.with_file_name("vdd"))
+    vdd_session::program().map(|program| program.with_file_name("vdd"))
 }
 
 fn quiet(program: &Path, args: &[&str]) -> io::Result<Output> {
