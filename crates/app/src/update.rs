@@ -1,4 +1,5 @@
-//! Checking GitHub for a newer release, as v1 did; it only tells.
+//! Checking GitHub for a newer release, as v1 did; it only tells. A
+//! pre-release hears of newer pre-releases too, a release of releases alone.
 
 use std::cmp::Ordering;
 
@@ -14,32 +15,68 @@ pub use program::is_here as can_check;
 #[cfg(windows)]
 use winhttp::get;
 
-/// Where a person gets the latest release.
-pub const RELEASES: &str = "https://github.com/nomi-san/parsec-vdd/releases/latest";
-/// And where they look by themselves, where this app can't.
-#[cfg(target_os = "linux")]
-pub const ALL_RELEASES: &str = "https://github.com/nomi-san/parsec-vdd/releases";
+/// Where a person finds every release, each on a page of its own below it.
+pub const RELEASES: &str = "https://github.com/nomi-san/parsec-vdd/releases";
 
 const HOST: &str = "api.github.com";
+/// What GitHub calls the latest, which leaves pre-releases out.
 const LATEST: &str = "/repos/nomi-san/parsec-vdd/releases/latest";
+/// The last few, pre-releases among them.
+const LAST: &str = "/repos/nomi-san/parsec-vdd/releases?per_page=10";
 
-/// The latest release's version when it's newer than this app's.
-pub fn check() -> Result<Option<String>, String> {
-    let body = get(HOST, LATEST)?;
-    let tag = tag_name(&body).ok_or("GitHub answered no release")?;
-    let version = tag.trim_start_matches(['v', 'V']).to_string();
-    Ok(newer(&version, env!("CARGO_PKG_VERSION")).then_some(version))
+/// A release that is newer than this app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Newer {
+    tag: String,
 }
 
-/// The `"tag_name"` of a release's JSON.
-fn tag_name(json: &str) -> Option<String> {
-    let after = &json[json.find("\"tag_name\"")? + "\"tag_name\"".len()..];
-    let after = after
-        .trim_start()
-        .strip_prefix(':')?
-        .trim_start()
-        .strip_prefix('"')?;
-    Some(after[..after.find('"')?].to_string())
+impl Newer {
+    pub fn version(&self) -> &str {
+        version(&self.tag)
+    }
+
+    /// Where a person gets it.
+    pub fn page(&self) -> String {
+        format!("{RELEASES}/tag/{}", self.tag)
+    }
+}
+
+/// The newest release, when it's newer than this app.
+pub fn check() -> Result<Option<Newer>, String> {
+    let current = env!("CARGO_PKG_VERSION");
+    let path = if current.contains('-') { LAST } else { LATEST };
+    find(&get(HOST, path)?, current)
+}
+
+fn find(json: &str, current: &str) -> Result<Option<Newer>, String> {
+    let newest = tags(json)
+        .into_iter()
+        .max_by(|a, b| order(version(a), version(b)));
+    let tag = newest.ok_or("GitHub answered no release")?;
+    Ok(newer(version(tag), current).then(|| Newer { tag: tag.into() }))
+}
+
+/// What follows the `v` of a tag.
+fn version(tag: &str) -> &str {
+    tag.trim_start_matches(['v', 'V'])
+}
+
+/// The `"tag_name"` of each release in GitHub's JSON, but for one that can't
+/// be in an address as it is.
+fn tags(json: &str) -> Vec<&str> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || ".-_+".contains(c);
+    json.split("\"tag_name\"")
+        .skip(1)
+        .filter_map(text)
+        .filter(|tag| !tag.is_empty() && tag.chars().all(plain))
+        .collect()
+}
+
+/// The text a key has, from right after the key.
+fn text(after: &str) -> Option<&str> {
+    let after = after.trim_start().strip_prefix(':')?;
+    let after = after.trim_start().strip_prefix('"')?;
+    Some(&after[..after.find('"')?])
 }
 
 /// `version` is past `current` in semantic versioning's order: by their
@@ -101,10 +138,42 @@ fn pre_release_order(a: &str, b: &str) -> Ordering {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn reads_the_tag() {
+    fn reads_the_tags() {
         let json = r#"{"url":"x","tag_name": "v1.0.2","name":"ParsecDisplay v1.0.2"}"#;
-        assert_eq!(super::tag_name(json).as_deref(), Some("v1.0.2"));
-        assert_eq!(super::tag_name("{}"), None);
+        assert_eq!(super::tags(json), ["v1.0.2"]);
+        let two = r#"[{"tag_name":"v2","body":"a \"tag_name\": \"v9\""},{"tag_name":"v1"}]"#;
+        assert_eq!(super::tags(two), ["v2", "v1"], "not what the notes say");
+        let odd = r#"[{"tag_name":"v9/../x"},{"tag_name":""},{"tag_name":"v 3"},{"tag_name":7,"id":"v8"}]"#;
+        assert!(super::tags(odd).is_empty(), "{:?}", super::tags(odd));
+    }
+
+    #[test]
+    fn finds_the_newest_that_is_newer() {
+        let found = |tags: &[&str], current: &str| {
+            let one = |tag: &&str| format!(r#"{{"url":"x","tag_name":"{tag}","draft":false}}"#);
+            let all: Vec<_> = tags.iter().map(one).collect();
+            let found = super::find(&format!("[{}]", all.join(",")), current).unwrap();
+            found.map(|newer| (newer.version().to_string(), newer.page()))
+        };
+        let page = |tag: &str| format!("https://github.com/nomi-san/parsec-vdd/releases/tag/{tag}");
+        let betas = [
+            "v0.45.1",
+            "v2.0.0-beta.9",
+            "v2.0.0-beta.10",
+            "v2.0.0-beta.2",
+        ];
+        assert_eq!(
+            found(&betas, "2.0.0-beta.1"),
+            Some(("2.0.0-beta.10".into(), page("v2.0.0-beta.10")))
+        );
+        assert_eq!(found(&betas, "2.0.0-beta.10"), None);
+        // What a release asks for has the one.
+        assert_eq!(
+            found(&["v2.0.1"], "2.0.0"),
+            Some(("2.0.1".into(), page("v2.0.1")))
+        );
+        assert_eq!(found(&["v0.45.1"], "2.0.0-beta.1"), None);
+        assert!(super::find("[]", "2.0.0-beta.1").is_err());
     }
 
     /// Asks GitHub for real: `cargo test -p parsec-display -- --ignored`.

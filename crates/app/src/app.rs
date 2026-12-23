@@ -29,6 +29,7 @@ use crate::page::{IddForm, Page, PageAction};
 use crate::pointer::{self, Hotkey, Jump};
 use crate::rename::Rename;
 use crate::tray::{Item, Tray};
+use crate::update::Newer;
 use crate::view::View;
 use crate::{dialog, drivers, instance, prefs, screenshot, update};
 
@@ -57,7 +58,7 @@ pub enum UserEvent {
     Show,
     Tray(TrayIconEvent),
     Menu(MenuId),
-    Update(Result<Option<String>, String>),
+    Update(Result<Option<Newer>, String>),
     /// Windows says displays came, went or changed.
     DisplaysChanged,
     /// `vdd custom`, run as administrator for the settings page, ended.
@@ -1077,15 +1078,16 @@ impl App {
         });
     }
 
-    fn update_checked(&mut self, result: Result<Option<String>, String>) {
+    fn update_checked(&mut self, result: Result<Option<Newer>, String>) {
         self.checking = false;
         if let Some(tray) = &self.tray {
             tray.set_checking_update(false);
         }
         match result {
-            Ok(Some(version)) => {
-                if dialog::ask(self.owner(), &t1("t_msg_update_available", version), false) {
-                    open(update::RELEASES);
+            Ok(Some(newer)) => {
+                let words = t1("t_msg_update_available", newer.version());
+                if dialog::ask(self.owner(), &words, false) {
+                    open(&newer.page());
                 }
             }
             Ok(None) => dialog::info(self.owner(), "ParsecDisplay", &t("t_msg_up_to_date")),

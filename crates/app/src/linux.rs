@@ -35,7 +35,7 @@ use winit::window::WindowId;
 use crate::ask::{Ask, AskAction, Words};
 use crate::home::{self, Action, Adder, Model};
 use crate::i18n::{self, t, t1};
-use crate::update;
+use crate::update::{self, Newer};
 use desk::{Desk, News, Order};
 use menus::{Pick, Standing, TrayPick};
 use popup::{Outcome, Popup};
@@ -56,7 +56,7 @@ enum UserEvent {
     /// Something a person asked for ended.
     Done(What, Result<(), String>),
     /// GitHub was asked for a newer version.
-    Checked(Result<Option<String>, String>),
+    Checked(Result<Option<Newer>, String>),
 }
 
 /// What was asked for, by what comes after it.
@@ -178,12 +178,14 @@ struct App {
     notice: Option<Notice>,
     /// GitHub is being asked for a newer version.
     checking: bool,
+    /// The one it had.
+    newer: Option<Newer>,
 }
 
 /// A message over the page.
 struct Notice {
     words: String,
-    /// It tells of a newer version, and offers to open its page.
+    /// It tells of [`App::newer`], and offers to open its page.
     newer: bool,
 }
 
@@ -213,6 +215,7 @@ impl App {
             asking: None,
             notice: None,
             checking: false,
+            newer: None,
         }
     }
 
@@ -257,7 +260,7 @@ impl App {
     /// See whether GitHub has a newer version, or let the person see.
     fn check_update(&mut self) {
         if !update::can_check() {
-            open(Path::new(update::ALL_RELEASES));
+            open(Path::new(update::RELEASES));
             return;
         }
         if self.checking {
@@ -270,11 +273,19 @@ impl App {
         });
     }
 
-    fn update_checked(&mut self, found: Result<Option<String>, String>) {
+    /// Show the newer version's page.
+    fn open_newer(&self) {
+        if let Some(newer) = &self.newer {
+            open(Path::new(&newer.page()));
+        }
+    }
+
+    fn update_checked(&mut self, found: Result<Option<Newer>, String>) {
         self.checking = false;
         match found {
-            Ok(Some(version)) => {
-                let words = t1("t_msg_update_available", version);
+            Ok(Some(newer)) => {
+                let words = t1("t_msg_update_available", newer.version());
+                self.newer = Some(newer);
                 if self.view.is_some() {
                     let newer = true;
                     self.notice = Some(Notice { words, newer });
@@ -632,7 +643,7 @@ impl App {
             self.redraw();
         }
         if read == notice::Outcome::Taken {
-            open(Path::new(update::RELEASES));
+            self.open_newer();
         }
         match picked {
             Outcome::Open => {}
@@ -747,7 +758,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::News(News::Tray(pick)) => self.on_tray(event_loop, pick),
             UserEvent::News(News::InTray(there)) => self.in_tray = there,
             UserEvent::News(News::Changed) => self.refresh(),
-            UserEvent::News(News::Taken) => open(Path::new(update::RELEASES)),
+            UserEvent::News(News::Taken) => self.open_newer(),
             UserEvent::News(News::Gone) => event_loop.exit(),
             UserEvent::Done(what, ended) => self.done(what, ended),
             UserEvent::Checked(found) => self.update_checked(found),
