@@ -53,7 +53,7 @@ pub fn display(display: &VirtualDisplay, offer: &Offer) -> Vec<Entry<Pick>> {
         .into_iter()
         .map(|(to, key)| Entry::pick(t(key), Pick::Turn(to)).ticked(to == display.orientation))
         .collect();
-    vec![
+    let mut menu = vec![
         Entry::title(name),
         Entry::title(&display.device_name),
         Entry::Line,
@@ -63,10 +63,12 @@ pub fn display(display: &VirtualDisplay, offer: &Offer) -> Vec<Entry<Pick>> {
         Entry::Line,
         Entry::pick(t("t_take_screenshot"), Pick::Screenshot).enabled(on),
         Entry::pick(t("t_set_primary"), Pick::Primary).enabled(on && !display.primary),
-        Entry::pick(t("t_rename"), Pick::Rename),
-        Entry::Line,
-        Entry::pick(t("t_remove"), Pick::Remove),
-    ]
+    ];
+    if display.driver.names_displays() {
+        menu.push(Entry::pick(t("t_rename"), Pick::Rename));
+    }
+    menu.extend([Entry::Line, Entry::pick(t("t_remove"), Pick::Remove)]);
+    menu
 }
 
 /// The sizes to list, the largest first, the one it's at among them.
@@ -232,5 +234,9 @@ mod tests {
         assert!(!enabled(&menu, Pick::Primary) && !enabled(&menu, Pick::Screenshot));
         assert!(enabled(&menu, Pick::Rename) && enabled(&menu, Pick::Remove));
         assert!(matches!(menu[3], Entry::Below { enabled: false, .. }));
+        // GNOME has no names for them.
+        one.driver = vdd_core::DriverKind::Mutter;
+        let menu = display(&one, &offer);
+        assert!(!enabled(&menu, Pick::Rename) && enabled(&menu, Pick::Remove));
     }
 }

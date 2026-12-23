@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use log::{info, warn};
 use vdd_core::settings::Settings;
-use vdd_core::{DeviceState, Error, ModeChange, VirtualDisplay};
+use vdd_core::{DeviceState, DriverKind, Error, ModeChange, VirtualDisplay};
 use vdd_desktop::{About, Desktop, LONGEST_NAME, Watch, modes, valid_name};
 use vdd_session::logfile;
 use winit::application::ApplicationHandler;
@@ -384,9 +384,14 @@ impl App {
             }
             Action::Repository => open(Path::new(REPOSITORY)),
             Action::DisplaySettings => {
-                let mut settings = Command::new("systemsettings");
-                if let Err(error) = settings.arg("kcm_kscreen").stdin(Stdio::null()).spawn() {
-                    warn!("Can't open System Settings ({error})");
+                let driver = self.about.as_ref().map(|about| about.driver);
+                let (program, page) = match driver {
+                    Some(DriverKind::Mutter) => ("gnome-control-center", "display"),
+                    _ => ("systemsettings", "kcm_kscreen"),
+                };
+                let mut settings = Command::new(program);
+                if let Err(error) = settings.arg(page).stdin(Stdio::null()).spawn() {
+                    warn!("Can't open the desktop's settings ({error})");
                 }
             }
             Action::Sync => self.refresh(),
