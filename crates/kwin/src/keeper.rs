@@ -52,6 +52,8 @@ pub struct Keeper {
     held: BTreeMap<u32, Held>,
     lost: bool,
     alone_since: Option<Instant>,
+    /// When the fallback display is due, while it's waited for.
+    due: Option<Instant>,
     woke: Option<Instant>,
     looked: SystemTime,
     /// The last failure of the fallback display told, so that a lasting one is
@@ -68,6 +70,7 @@ impl Keeper {
             held: BTreeMap::new(),
             lost: false,
             alone_since: None,
+            due: None,
             woke: None,
             looked: SystemTime::now(),
             told: None,
@@ -254,30 +257,37 @@ impl Keeper {
         } else if self.alone_since.is_none() {
             self.alone_since = Some(now);
         }
-        let past = |since: Option<Instant>, wait| since.is_some_and(|at| now >= at + wait);
-        let awake = self.woke.is_none() || past(self.woke, WAKING);
+        self.due = None;
+        let due = self.alone_since.map(|alone| {
+            let awake = self.woke.map_or(alone, |woke| woke + WAKING);
+            awake.max(alone + ALONE)
+        });
         match self.fallback() {
             Some(number) if !wanted || others > 0 => match self.remove(number) {
                 Ok(()) => info!("Removed the fallback display {number}"),
                 Err(error) => warn!("Can't remove the fallback display {number}: {error}"),
             },
-            None if wanted && awake && past(self.alone_since, ALONE) => {
-                match self.add_one(None, true) {
-                    Ok(number) => {
-                        info!("No display is connected: added the fallback display {number}");
-                        self.told = None;
-                    }
-                    Err(error) => {
-                        let text = error.to_string();
-                        if self.told.as_ref() != Some(&text) {
-                            warn!("Can't add the fallback display: {text}");
-                            self.told = Some(text);
-                        }
+            None if wanted && due.is_some_and(|due| now < due) => self.due = due,
+            None if wanted && due.is_some() => match self.add_one(None, true) {
+                Ok(number) => {
+                    info!("No display is connected: added the fallback display {number}");
+                    self.told = None;
+                }
+                Err(error) => {
+                    let text = error.to_string();
+                    if self.told.as_ref() != Some(&text) {
+                        warn!("Can't add the fallback display: {text}");
+                        self.told = Some(text);
                     }
                 }
-            }
+            },
             _ => {}
         }
+    }
+
+    /// When to [`Self::tend`] next, where that is before the next look.
+    pub fn due(&self) -> Option<Instant> {
+        self.due
     }
 
     fn fallback(&self) -> Option<u32> {
@@ -674,7 +684,9 @@ mod tests {
         assert!(!look(&mut keeper, 1, 0), "a monitor is there");
         fake.unplug("DP-1");
         assert!(!look(&mut keeper, 2, 0), "gone for a moment, maybe");
+        assert_eq!(keeper.due(), Some(start + Duration::from_secs(7)));
         assert!(look(&mut keeper, 7, 0));
+        assert_eq!(keeper.due(), None);
         assert_eq!(keeper.entries(), [], "not to be brought back");
         assert!(look(&mut keeper, 8, 0), "it is no other display itself");
         fake.plug("DP-1");
@@ -684,6 +696,7 @@ mod tests {
         fake.unplug("DP-1");
         assert!(!look(&mut keeper, 10, 3600));
         assert!(!look(&mut keeper, 16, 3600));
+        assert_eq!(keeper.due(), Some(start + Duration::from_secs(20)));
         assert!(look(&mut keeper, 20, 3600));
         // One that was asked for is another, and turning it off removes it.
         assert_eq!(keeper.add(None), Ok(2));

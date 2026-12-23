@@ -171,7 +171,10 @@ impl Service {
                 return Ok(());
             }
             let fds = [self.keeper.as_fd(), self.bus.as_fd()];
-            let within = idle.map_or(LOOK, |left| left.min(LOOK));
+            let mut within = idle.map_or(LOOK, |left| left.min(LOOK));
+            if let Some(due) = self.keeper.due() {
+                within = within.min(due.saturating_duration_since(Instant::now()));
+            }
             let ready = vdd_session::wait(fds, Some(within))
                 .map_err(|error| bus::Fault::Lost(error.to_string()))?;
             if ready[0] {
