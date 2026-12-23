@@ -331,7 +331,86 @@ impl Mutter {
 
     /// Add a virtual monitor that has `modes`, and shows the first of them.
     pub fn add(&mut self, modes: &[Mode]) -> Result<Lease, Fault> {
+        let added = self.exchange(&[], &[modes.to_vec()])?;
+        added.into_iter().next().ok_or_else(no_answer)
+    }
+
+    /// Remove a virtual monitor of ours.
+    pub fn remove(&mut self, lease: &Lease) -> Result<(), Fault> {
+        self.exchange(std::slice::from_ref(lease), &[]).map(drop)
+    }
+
+    /// Remove virtual monitors of ours and add others, each with modes of its
+    /// own, all in one go: with as many as before, whatever follows the
+    /// monitors sees none go. One that ended by itself is no matter.
+    pub fn exchange(&mut self, gone: &[Lease], new: &[Vec<Mode>]) -> Result<Vec<Lease>, Fault> {
         let before = self.state()?;
+        let sessions = new.iter().map(|modes| self.prepare(modes));
+        let sessions: Vec<String> = sessions.collect::<Result<_, _>>()?;
+        let of = |path| Peer {
+            name: CAST.name,
+            path,
+            interface: SESSION,
+        };
+        let gone: Vec<_> = gone.iter().filter(|lease| self.holds(lease)).collect();
+        let stops = gone.iter().map(|lease| (of(&lease.session), "Stop"));
+        let starts = sessions.iter().map(|session| (of(session), "Start"));
+        let calls: Vec<_> = stops.chain(starts).collect();
+        let answers = self.bus.call_at_once(&calls, self.patience).map_err(lost)?;
+        let mut failed = None;
+        for (at, answer) in answers.into_iter().enumerate() {
+            match (answer, gone.get(at)) {
+                (Ok(_), Some(lease)) => self.end(&lease.session),
+                (Ok(_), None) => {}
+                (Err(fault), _) => failed = failed.or(Some(said(fault))),
+            }
+        }
+        // Mutter doesn't say which they are, but numbers them as they come.
+        let came = |state: &State| {
+            let came = state.monitors.iter().filter(|one| {
+                let was_there = before.monitors.iter().any(|was| was.is(one));
+                one.vendor == VENDOR && !was_there
+            });
+            let mut came: Vec<_> = came.cloned().collect();
+            came.sort_by(|a, b| a.serial.cmp(&b.serial));
+            came
+        };
+        let added = match failed {
+            Some(fault) => Err(fault),
+            None => self.until(|state| Some(came(state)).filter(|all| all.len() >= sessions.len())),
+        };
+        match added {
+            Ok(monitors) => {
+                let leases = sessions.into_iter().zip(monitors);
+                let leases = leases.map(|(session, one)| Lease {
+                    session,
+                    connector: one.connector,
+                    serial: one.serial,
+                });
+                let leases: Vec<_> = leases.collect();
+                self.ours.extend(leases.iter().cloned());
+                Ok(leases)
+            }
+            Err(fault) => {
+                for session in &sessions {
+                    let _ = self.call(of(session), "Stop", &Out::default());
+                }
+                // One that was there for a moment is listed for another
+                // ([`Self::apply`]).
+                let _ = self.until(|state| came(state).is_empty().then_some(()));
+                Err(fault)
+            }
+        }
+    }
+
+    /// Whether a virtual monitor of ours is there still.
+    pub fn holds(&self, lease: &Lease) -> bool {
+        self.ours.contains(lease)
+    }
+
+    /// Begin a session that needs only to be started to have a virtual monitor
+    /// with these modes.
+    fn prepare(&mut self, modes: &[Mode]) -> Result<String, Fault> {
         // It may have been closed since.
         self.catch_up()?;
         let session = match self.spare.take() {
@@ -364,40 +443,7 @@ impl Mutter {
             interface: SESSION,
         };
         self.call(of, "RecordVirtual", &options)?;
-        self.call(of, "Start", &Out::default())?;
-        // Mutter doesn't say which it is; a real one may come just then.
-        let new = |state: &State| {
-            let new = state.monitors.iter();
-            new.filter(|one| !before.monitors.iter().any(|was| was.is(one)))
-                .max_by_key(|one| one.vendor == VENDOR)
-                .map(|one| Lease {
-                    session: session.clone(),
-                    connector: one.connector.clone(),
-                    serial: one.serial.clone(),
-                })
-        };
-        match self.until(new) {
-            Ok(lease) => {
-                self.ours.push(lease.clone());
-                Ok(lease)
-            }
-            Err(fault) => {
-                let _ = self.call(of, "Stop", &Out::default());
-                Err(fault)
-            }
-        }
-    }
-
-    /// Remove a virtual monitor of ours.
-    pub fn remove(&mut self, lease: &Lease) -> Result<(), Fault> {
-        let of = Peer {
-            name: CAST.name,
-            path: &lease.session,
-            interface: SESSION,
-        };
-        self.call(of, "Stop", &Out::default())?;
-        self.end(&lease.session);
-        self.state().map(drop)
+        Ok(session)
     }
 
     /// A session ended, and with it what it was there for.
@@ -504,17 +550,7 @@ impl Mutter {
 
     fn call(&mut self, to: Peer<'_>, member: &str, body: &Out) -> Result<Vec<u8>, Fault> {
         let answer = self.bus.call(to, member, body, self.patience);
-        answer.map_err(|fault| match fault {
-            bus::Fault::Refused { name, .. } if name == bus::NO_REPLY => no_answer(),
-            bus::Fault::Refused { name, .. } if name == bus::UNKNOWN_SERVICE => {
-                Fault::Lost("GNOME is gone.".into())
-            }
-            bus::Fault::Refused { text, .. } if text == LOCKED => {
-                Fault::Refused("GNOME adds no displays while the screen is locked.".into())
-            }
-            bus::Fault::Refused { text, .. } => Fault::Refused(format!("GNOME said no: {text}.")),
-            fault => lost(fault),
-        })
+        answer.map_err(said)
     }
 
     /// Read what it has to say, once [`vdd_session::wait`] says there is
@@ -601,6 +637,21 @@ fn described(out: &mut Out, mode: Mode, first: bool) {
             });
         }
     });
+}
+
+/// Why Mutter didn't do as it was told.
+fn said(fault: bus::Fault) -> Fault {
+    match fault {
+        bus::Fault::Refused { name, .. } if name == bus::NO_REPLY => no_answer(),
+        bus::Fault::Refused { name, .. } if name == bus::UNKNOWN_SERVICE => {
+            Fault::Lost("GNOME is gone.".into())
+        }
+        bus::Fault::Refused { text, .. } if text == LOCKED => {
+            Fault::Refused("GNOME adds no displays while the screen is locked.".into())
+        }
+        bus::Fault::Refused { text, .. } => Fault::Refused(format!("GNOME said no: {text}.")),
+        fault => lost(fault),
+    }
 }
 
 fn no_answer() -> Fault {
@@ -743,6 +794,51 @@ mod tests {
         let turned = mutter.turn("Meta-1", Orientation::Portrait);
         assert!(matches!(turned, Err(Fault::Refused(_))), "{turned:?}");
         mutter.make_primary("DP-1").unwrap();
+    }
+
+    /// What follows the monitors sees one change, not each of its steps.
+    #[test]
+    fn changes_several_in_one_go() {
+        let fake = Fake::new();
+        let mut mutter = fake.connect();
+        let (phone, tablet) = (mode(1284, 2778, 120), mode(2048, 1536, 60));
+        let added = mutter.exchange(&[], &[vec![phone], vec![tablet]]);
+        let [first, second] = &added.unwrap()[..] else {
+            panic!("two were asked for");
+        };
+        assert_eq!(fake.monitor(&first.connector).unwrap().mode, phone);
+        assert_eq!(fake.monitor(&second.connector).unwrap().mode, tablet);
+        assert!(mutter.holds(first) && mutter.holds(second));
+
+        assert_eq!(fake.numbers(), [1, 2, 3]);
+        let new = mutter.exchange(std::slice::from_ref(first), &[vec![tablet]]);
+        let new = new.unwrap().remove(0);
+        assert_eq!(fake.numbers(), [], "never two, and never four");
+        assert!(!mutter.holds(first) && mutter.holds(&new));
+        assert_eq!(new.connector, first.connector, "the lowest free one");
+        assert_eq!(fake.monitor(&new.connector).unwrap().mode, tablet);
+        mutter.exchange(&[second.clone(), new], &[]).unwrap();
+        assert_eq!(fake.numbers(), [1], "never two");
+
+        // Nothing is touched where the new one can't be.
+        let lease = mutter.add(&[phone]).unwrap();
+        fake.numbers();
+        let refused = mutter.exchange(std::slice::from_ref(&lease), &[vec![]]);
+        assert!(matches!(refused, Err(Fault::Refused(_))), "{refused:?}");
+        assert!(mutter.holds(&lease));
+        assert_eq!(fake.monitor(&lease.connector).unwrap().mode, phone);
+        assert_eq!(fake.numbers(), []);
+
+        // Where one of them fails, the other goes too, for good.
+        fake.state().fails = 1;
+        let refused = mutter.exchange(&[], &[vec![phone], vec![tablet]]);
+        assert!(matches!(&refused, Err(Fault::Refused(why)) if why.contains("no more")));
+        assert_eq!(mutter.state().unwrap().monitors.len(), 2);
+        assert_eq!(fake.state().monitors.len(), 2);
+        // What the lock screen ended is gone, however it's asked for.
+        fake.lock();
+        assert_eq!(mutter.remove(&lease), Ok(()));
+        assert_eq!(fake.state().monitors.len(), 1);
     }
 
     /// Another program's may have had the same connector just before.

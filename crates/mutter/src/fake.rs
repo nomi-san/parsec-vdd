@@ -73,11 +73,18 @@ pub struct State {
     pub applied: usize,
     /// Why it takes no arrangement, if it doesn't.
     pub stubborn: bool,
+    /// How many virtual monitors it adds before it fails to, where it's to
+    /// fail.
+    pub fails: usize,
     /// How long it takes until it has nothing else to do: only then does it
     /// look which of its virtual monitors ended.
     pub busy: Duration,
     /// When it does.
     due: Option<Instant>,
+    /// How many monitors were on, and since when: each time that was another
+    /// number.
+    pub numbers: Vec<(Instant, usize)>,
+    number: usize,
     locked: bool,
     serial: u32,
     sessions: BTreeMap<String, Session>,
@@ -101,8 +108,11 @@ impl Fake {
             monitors: Vec::new(),
             applied: 0,
             stubborn: false,
+            fails: usize::MAX,
             busy: Duration::from_millis(40),
             due: None,
+            numbers: Vec::new(),
+            number: 0,
             locked: false,
             serial: 1,
             sessions: BTreeMap::new(),
@@ -167,6 +177,12 @@ impl Fake {
         let set = state.set();
         state.stored.insert(set, next.clone());
         state.show(next);
+    }
+
+    /// The numbers of monitors there were since this was last asked.
+    pub fn numbers(&self) -> Vec<usize> {
+        let numbers = std::mem::take(&mut self.state().numbers);
+        numbers.into_iter().map(|(_, number)| number).collect()
     }
 
     /// The monitors whose areas say that they are the primary one.
@@ -318,6 +334,11 @@ impl State {
     }
 
     fn changed(&mut self) {
+        let number = self.monitors.iter().filter(|one| one.on).count();
+        if number != self.number {
+            self.number = number;
+            self.numbers.push((Instant::now(), number));
+        }
         self.serial += 1;
         self.say(
             "/org/gnome/Mutter/DisplayConfig",
@@ -471,7 +492,11 @@ impl State {
                         session.modes = wanted(&mut args)?;
                         out.string("/org/gnome/Mutter/ScreenCast/Stream/u1");
                     }
+                    "Start" if self.fails == 0 => {
+                        return Err((FAILED, "There are no more".into()));
+                    }
                     "Start" => {
+                        self.fails -= 1;
                         let modes = session.modes.clone();
                         let there = |n: &u32| {
                             let name = format!("Meta-{n}");
