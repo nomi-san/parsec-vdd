@@ -1,14 +1,16 @@
 # ParsecDisplay on Linux
 
-On KDE Plasma, ParsecDisplay adds virtual displays to your desktop: monitors that
-exist only in software, at the resolution and refresh rate you need. KWin, Plasma's
-compositor, makes them itself, so there is no driver to install.
+On KDE Plasma and GNOME, ParsecDisplay adds virtual displays to your desktop: monitors
+that exist only in software, at the resolution and refresh rate you need. The desktop
+makes them itself, so there is no driver to install.
 
 There are two programs, as on Windows: the app, with a window and a tray icon, and
 `vdd`, the command line. No release has them yet: [build them](#building) from the
 source. For `vdd` on Windows see [VDD_CLI_USAGE.md](./VDD_CLI_USAGE.md).
 
 - [What you need](#what-you-need)
+- [On KDE Plasma](#on-kde-plasma)
+- [On GNOME](#on-gnome)
 - [Building](#building)
 - [The app](#the-app)
 - [The command line](#the-command-line)
@@ -17,22 +19,25 @@ source. For `vdd` on Windows see [VDD_CLI_USAGE.md](./VDD_CLI_USAGE.md).
 
 ## What you need
 
-- KDE Plasma 6.3 or later, in a Wayland session. ParsecDisplay works with no other
-  desktop yet, and not on X11.
+- KDE Plasma 6.3 or later, or GNOME 50 or later, in a Wayland session. ParsecDisplay
+  works with no other desktop yet, and not on X11.
 - To be signed in. The displays are the desktop's, so there are none at the login
   screen.
 
-What a display can be depends on Plasma:
+A display can have any resolution from 640x480 to 7680x4320. The rest depends on the
+desktop:
 
-| Plasma         | Resolution | Refresh rate | A new mode                                    |
-| :------------- | :--------- | :----------- | :-------------------------------------------- |
-| 6.6.1 or later | Any        | Any          | Is set in place                               |
-| 6.3 to 6.6.0   | Any        | 60 Hz only   | Removes the display and adds it back, at once |
+| Desktop               | Refresh rate | A new mode                                                                                 |
+| :-------------------- | :----------- | :----------------------------------------------------------------------------------------- |
+| Plasma 6.6.1 or later | 24 to 480 Hz | Is set in place                                                                            |
+| Plasma 6.3 to 6.6.0   | 60 Hz only   | Removes the display and adds it back, at once                                              |
+| GNOME 50 or later     | 24 to 480 Hz | Is set in place if the app's menu lists it. Any other removes the display and adds it back |
 
-"Any" is from 640x480 to 7680x4320, and from 24 to 480 Hz. KWin's virtual displays
-have no HDR.
+Virtual displays have no HDR on either desktop.
 
-Up to 6.6.0, a display also stays for at least a second before it is removed, or
+## On KDE Plasma
+
+Up to Plasma 6.6.0, a display also stays for at least a second before it is removed, or
 KDE's panel could go down with it. So a script that adds a display and sets its size
 right away takes that second longer.
 
@@ -40,6 +45,21 @@ Up to Plasma 6.7, KWin lets a program add displays or take pictures of them only
 `.desktop` file says it may. ParsecDisplay writes that file itself when it is needed,
 in `~/.local/share/applications`, so the first display and the first screenshot can
 take 2 seconds.
+
+## On GNOME
+
+GNOME treats a virtual display as sharing your screen:
+
+- **The orange sharing sign** is in the top bar for as long as there is a display. A
+  click on it removes your displays.
+- **Locking the screen takes the displays away.** They come back as they were when you
+  unlock it, and none can be added before that. GNOME also locks by itself when you are
+  away for a while: **Keep screen on** in the app's tray menu prevents that.
+- **Displays have no names.** GNOME's settings show each one as "MetaVendor", so you
+  can't rename them.
+
+Whenever a display comes or goes, GNOME also arranges all your monitors anew. `vdd` then
+puts them back at once: resolution, refresh rate, scale, orientation, position and HDR.
 
 ## Building
 
@@ -68,11 +88,15 @@ it is at. **Add display** adds one, and a click on a tile opens its menu:
   with **Custom...**, which takes any mode, such as `1284x2778@120` for a phone.
 - **Take screenshot** saves a picture of the display in the temporary folder, and opens
   it.
-- **Set as primary**, **Rename...** and **Remove**.
+- **Set as primary**, **Rename...** (on KDE Plasma) and **Remove**.
 
 Closing the window leaves the app in the tray. A click on its icon opens the window
 again, and a right click its menu, where **Exit** ends the app. Your displays stay
 either way: `vdd` has them, in the background.
+
+GNOME has a tray only with an extension, which Ubuntu comes with. There a click on the
+icon opens the menu, and a double click the window. Without a tray, as on Fedora,
+closing the window ends the app, and your displays stay all the same.
 
 The tray's menu has the options too:
 
@@ -84,10 +108,11 @@ The tray's menu has the options too:
 | **Keep screen on**   | Keeps the screens from turning off, for as long as the app runs       |
 
 For the second and the third, the app has `vdd` start at each sign-in by itself, as
-[`vdd service install`](#keeping-displays) does.
+[`vdd service install`](#keeping-displays) does. Without a tray, set those two
+[in their file](#keeping-displays).
 
 Unlike on Windows, there is no mirror yet, no choice of a GPU, and no page of custom
-modes, as KWin needs none added first.
+modes, as the desktop needs none added first.
 
 ## The command line
 
@@ -99,13 +124,13 @@ vdd command [args...]
             all      - Remove all the virtual displays
     -l|list          - Show all the virtual displays and specs
     -n|name X NAME   - Give the virtual display at index X a name, which System
-                        Settings shows
+                        Settings shows; on KDE Plasma alone
             X        - Give it back its own name
     -s|set  X WxH    - Set resolution for a virtual display
                         where X is index number, WxH is size, e.g 1920x1080
             X @R     - Set only the refresh rate R, e.g @60, @120 (hz)
             X WxH@R  - Set full display mode as above, e.g 1920x1080@144
-    -v|version       - Show KWin's version, and whether vdd works with it
+    -v|version       - Show the desktop's version, and whether vdd works with it
     -h|help          - Show this help
     service install  - Start vdd at each sign-in, to bring back the displays there
                         were at the last sign-out and to run the fallback display
@@ -128,9 +153,8 @@ Added a virtual display with index 1.
 ```
 
 Displays are numbered from 1 to 16, and a new one takes the lowest free number. It
-starts at 1920x1080 and 60 Hz. KWin remembers each number's scale, position and
-orientation, and from Plasma 6.6.1 on its mode: a display you add again comes back as
-it was.
+starts at 1920x1080 and 60 Hz. A display you add again comes back as it was, with its
+scale, position, orientation and mode. Only its mode is forgotten up to Plasma 6.6.0.
 
 On a laptop, KDE asks the first time what to do with the new display, as it does for any
 second monitor. Esc closes that and leaves the display beside the laptop's screen.
@@ -143,14 +167,15 @@ vdd set 1 @120
 vdd set 1 1284x2778@120
 ```
 
-A mode needs no preparing, even an odd one such as a phone's. System Settings lists
-the common modes for a virtual display too, from Plasma 6.6.1 on. Its scale, position
-and orientation are set there, as for any monitor.
+A mode needs no preparing, even an odd one such as a phone's. The desktop's own settings
+list the common modes for a virtual display too, except up to Plasma 6.6.0. Its scale,
+position and orientation are set there, as for any monitor.
 
 ### Naming a display
 
-System Settings shows a display as "ParsecDisplay 1", or by the name you give it, of
-up to 64 characters:
+This is for KDE Plasma, as GNOME has no names for virtual displays. System Settings
+shows a display as "ParsecDisplay 1", or by the name you give it, of up to 64
+characters:
 
 ```sh
 vdd add Living room
@@ -181,15 +206,16 @@ Index: 1
   - Primary: no
 ```
 
-`Mode` says `(turned off)` for a display that is off in System Settings.
+`Mode` says `(turned off)` for a display that is off in the desktop's settings.
 
-`Device` is KWin's own name for the display, and stays the same whatever the display
-shows. It is the one other programs take, such as `kscreen-doctor` and
-[Sunshine](#streaming-with-sunshine).
+`Device` is the desktop's own name for the display. It is the one other programs take,
+such as `kscreen-doctor` and [Sunshine](#streaming-with-sunshine). On KDE Plasma it
+stays the same whatever the display shows. On GNOME it is `Meta-0`, `Meta-1` and so on,
+and can be another one once the display is added again.
 
 ## Keeping displays
 
-KWin removes a program's virtual displays when the program ends. So the first
+The desktop removes a program's virtual displays when the program ends. So the first
 `vdd add` leaves a second `vdd` running in the background, which has the displays
 until you remove them. It adds them again if KWin crashes and restarts. If you end it,
 its displays go with it.
@@ -219,17 +245,27 @@ The fallback display also needs `vdd service install`, so that a `vdd` runs to a
 It comes 5 seconds after the last monitor went, and goes as soon as one is back.
 
 `~/.local/state/parsec-display` holds the logs, `vdd.log` and the app's `app.log`, and
-the displays to bring back, `displays.conf`.
+the displays to bring back, `displays.conf`. On GNOME, `layouts.conf` there says how your
+monitors were arranged.
 
 ## Streaming with Sunshine
 
-[Sunshine](https://github.com/LizardByte/Sunshine) streams a virtual display with its
-KWin capture, in version 2026.516 or later. In its configuration, name the display by
-its `Device`:
+On KDE Plasma, [Sunshine](https://github.com/LizardByte/Sunshine) streams a virtual
+display with its KWin capture, in version 2026.516 or later. In its configuration, name
+the display by its `Device`:
 
 ```
 capture = kwin
 output_name = Virtual-ParsecDisplay-1
 ```
 
-Its KMS capture sees only real monitors.
+On GNOME, use its portal capture. We have not tested this yet:
+
+```
+capture = portal
+```
+
+GNOME should then ask which screen to share: pick the virtual display. While the screen
+is locked there is no display to stream.
+
+Sunshine's KMS capture sees only real monitors.
