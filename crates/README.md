@@ -85,6 +85,7 @@ flowchart TD
 | The modes Open Parsec Display offers | `idd-proto/src/modes.rs`                                                                                                                                                                        |
 | A request to Open Parsec Display     | `idd-proto/src/control.rs` first, then `idd/src/driver.rs`, `parsec-idd/src/controller.rs` and [core/parsec-idd.h](../core/parsec-idd.h)                                                        |
 | Direct frames                        | `idd-proto/src/frames.rs` (the layout), `idd/src/frames.rs` (the driver), then both readers: `parsec-idd/src/frames.rs` and the C header. `parsec-idd/src/frames/scenes.rs` tests the two alike |
+| The Linux packages                   | [setup/linux](../setup/linux), the files they install, and [scripts/package-linux.sh](../scripts/package-linux.sh), which makes them                                                            |
 | Keeping displays awake               | `core/src/awake.rs` for the app, and the C header for hosts                                                                                                                                     |
 
 ## Build and test
@@ -113,6 +114,9 @@ scripts/test-linux.sh
 scripts/test-linux.sh --kwin
 scripts/test-linux.sh --gnome
 ```
+
+`scripts/package-linux.sh tar` then makes a `.tar.gz` of the release build in
+`target/packages`. It also makes the packages for Debian and Arch, given their tools.
 
 To see the window without opening it, a debug build draws it into a file:
 
