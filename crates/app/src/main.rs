@@ -5,6 +5,8 @@
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod ask;
+#[cfg(windows)]
 mod assets;
 #[cfg(windows)]
 mod capture;

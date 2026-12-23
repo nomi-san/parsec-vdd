@@ -17,6 +17,7 @@ use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::WindowId;
 
+use crate::ask::AskAction;
 use crate::drivers::{Adding, Standing};
 use crate::elevate::{self, Elevated};
 use crate::fallback::Fallback;
@@ -26,7 +27,7 @@ use crate::menus::{self, Pick, Target};
 use crate::mirror::{Answer, Mirror, News};
 use crate::page::{IddForm, Page, PageAction};
 use crate::pointer::{self, Hotkey, Jump};
-use crate::rename::{Rename, RenameAction};
+use crate::rename::Rename;
 use crate::tray::{Item, Tray};
 use crate::view::View;
 use crate::{dialog, drivers, instance, prefs, screenshot, update};
@@ -887,7 +888,7 @@ impl App {
         let Ok(name) = rename.name() else {
             return;
         };
-        if rename.busy {
+        if rename.ask.busy {
             return;
         }
         let shown = (!rename.shown.is_empty()).then(|| rename.shown.clone());
@@ -901,7 +902,7 @@ impl App {
             self.request_redraw();
             return;
         };
-        rename.busy = true;
+        rename.ask.busy = true;
         info!(
             "Renaming {} display {} to {}",
             display.driver.name(),
@@ -926,7 +927,7 @@ impl App {
             Err(why) => {
                 warn!("Can't rename ({why})");
                 if let Some(rename) = &mut self.renaming {
-                    rename.busy = false;
+                    rename.ask.busy = false;
                 }
                 dialog::warn(self.owner(), &t1("t_msg_rename_failed", why));
             }
@@ -1141,8 +1142,8 @@ impl App {
         }
         for action in rename_actions {
             match action {
-                RenameAction::Apply => self.rename(),
-                RenameAction::Cancel => {
+                AskAction::Apply => self.rename(),
+                AskAction::Cancel => {
                     self.renaming = None;
                     self.request_redraw();
                 }
@@ -1354,7 +1355,7 @@ pub(crate) fn model_for(chosen: Option<DriverKind>, installing: Option<DriverKin
             model.displays.extend(displays);
         }
         if kind == preferred {
-            model.adding = adding;
+            model.adder = adding.adder();
             let name = driver.adapter_name().trim_end_matches(" Adapter");
             model.label = match status.version {
                 Some(version) => format!("{name} v{version}"),

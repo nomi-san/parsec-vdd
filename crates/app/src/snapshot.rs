@@ -71,7 +71,7 @@ fn snapshot(args: &[String]) -> Result<String, String> {
                     2,
                     "OpenParsecVDA",
                 );
-                rename.text = value()?;
+                rename.ask.text = value()?;
                 renaming = Some(rename);
             }
             other => file = Some(other.to_string()),

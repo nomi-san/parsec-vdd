@@ -2,6 +2,7 @@
 //! display, the driver and repository links, and the buttons, each where
 //! v1's 800 x 450 layout put it.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use egui::text::{LayoutJob, TextWrapping};
@@ -9,9 +10,12 @@ use egui::{
     Color32, CursorIcon, FontFamily, FontId, Galley, Pos2, Rect, Response, Sense, Stroke,
     StrokeKind, TextureId, Ui, Vec2, pos2, vec2,
 };
-use vdd_core::{DriverKind, VirtualDisplay};
+#[cfg(windows)]
+use vdd_core::DriverKind;
+use vdd_core::VirtualDisplay;
 
 use crate::assets::Textures;
+#[cfg(windows)]
 use crate::drivers::Adding;
 use crate::i18n::t;
 
@@ -39,6 +43,15 @@ const PADDING: f32 = 5.0;
 /// A whole texture.
 pub const WHOLE: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
 const LINK_HOVER: Color32 = Color32::from_rgb(0x66, 0xb3, 0xff);
+/// v1's `#C222`, over the home page, for what lies on it.
+pub const SCRIM: Color32 = Color32::from_rgba_premultiplied(27, 27, 27, 204);
+/// WPF's text box border, and under the pointer, and with the keyboard.
+pub const BOX: Color32 = Color32::from_rgb(0xab, 0xad, 0xb3);
+pub const BOX_HOVER: Color32 = Color32::from_rgb(0x7e, 0xb4, 0xea);
+pub const BOX_FOCUS: Color32 = Color32::from_rgb(0x56, 0x9d, 0xe5);
+pub const DIM: Color32 = Color32::from_rgb(0xaa, 0xaa, 0xaa);
+/// Why something won't do: amber, on the dark scrim.
+pub const WARN: Color32 = Color32::from_rgb(0xff, 0xc0, 0x60);
 const HINT: Color32 = Color32::from_rgb(0xaa, 0xaa, 0xaa);
 
 pub const SEMIBOLD: &str = "semibold";
@@ -49,20 +62,36 @@ const fn white(alpha: u8) -> Color32 {
     Color32::from_rgba_premultiplied(a, a, a, a)
 }
 
+/// The add button, by what adding a display comes to now. Words are the keys
+/// of [`t`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Adder {
+    pub words: &'static str,
+    /// What a click asks for; none while it's greyed out.
+    pub action: Option<Action>,
+    /// Why it's greyed out.
+    pub why_not: Option<&'static str>,
+    /// What the page says while it has no display: what stands between a
+    /// person and a first one.
+    pub hint: Cow<'static, str>,
+}
+
 /// What the page shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Model {
-    /// Both drivers' displays, by their number.
+    /// Every driver's displays, by their number.
     pub displays: Vec<VirtualDisplay>,
     /// The preferred driver and its version, as v1's label read.
     pub label: String,
-    /// What the add button comes to: adding on the driver new displays go on.
-    pub adding: Adding,
+    /// Adding on the driver new displays go on.
+    pub adder: Adder,
     /// The add button's menu: each installed driver, and ours to install when
     /// it's missing, the driver new displays go on first.
+    #[cfg(windows)]
     pub adders: Vec<(DriverKind, Adding)>,
 }
 
+#[cfg(windows)]
 impl Model {
     /// The installed drivers, each with a settings page.
     pub fn installed(&self) -> Vec<DriverKind> {
@@ -90,17 +119,22 @@ pub enum Action {
     DisplaySettings,
     Sync,
     /// The settings page.
+    #[cfg(windows)]
     Custom,
     Add,
     /// The add button where our driver is missing or older than the app:
     /// install it.
+    #[cfg(windows)]
     InstallDriver,
     /// The add button where Parsec VDD has no service and the app can install
     /// it.
+    #[cfg(windows)]
     InstallService,
     /// The add button's menu of every installed driver.
+    #[cfg(windows)]
     AddMenu,
     /// Shift and an arrow: the window goes to the next screen, or the one before.
+    #[cfg(windows)]
     Screen {
         forward: bool,
     },
@@ -125,15 +159,7 @@ pub fn show(
         .image(textures.background.id(), whole, WHOLE, Color32::WHITE);
 
     if model.displays.is_empty() {
-        // What stands between a person and a first display.
-        let hint = match model.adding {
-            Adding::Ready => "t_hint_add_display_first",
-            Adding::NoService | Adding::Service => "t_parsec_needs_service",
-            Adding::Install => "t_msg_please_install_driver",
-            Adding::Update => "t_msg_driver_outdated",
-            Adding::Installing => "t_hint_installing",
-        };
-        let hint = text(ui, t(hint), 16.0, HINT);
+        let hint = text(ui, t(&model.adder.hint), 16.0, HINT);
         // v1's label: 183 from the top, plus its padding.
         let at = pos2((SIZE.x - hint.size().x) / 2.0, 183.0 + PADDING);
         ui.painter().galley(at, hint, HINT);
@@ -191,7 +217,13 @@ pub fn close(ui: &mut Ui, actions: &mut Vec<Action>) {
     if close.clicked() {
         actions.push(Action::Close);
     }
+    // Where a window can choose its place.
+    #[cfg(windows)]
+    next_screen(ui, actions);
+}
 
+#[cfg(windows)]
+fn next_screen(ui: &Ui, actions: &mut Vec<Action>) {
     let screen = ui.input(|input| {
         input.events.iter().find_map(|event| match event {
             egui::Event::Key {
@@ -399,30 +431,32 @@ fn buttons(ui: &Ui, textures: &Textures, model: &Model, actions: &mut Vec<Action
     let place = |left: f32, width: f32| {
         Rect::from_min_max(pos2(left, BUTTONS_TOP), pos2(left + width, BUTTONS_BOTTOM))
     };
-    let settings = button(ui, place(426.0, 42.0), "settings", true);
+    // Without the settings page, the two beside its button move up to the add
+    // button.
+    let left = if cfg!(windows) { 426.0 } else { 551.0 };
+    let settings = button(ui, place(left, 42.0), "settings", true);
     picture(ui, settings.rect, textures.settings.id(), true);
     if settings.clicked() {
         actions.push(Action::DisplaySettings);
     }
-    let sync = button(ui, place(478.0, 42.0), "sync", true);
+    let sync = button(ui, place(left + 52.0, 42.0), "sync", true);
     picture(ui, sync.rect, textures.sync.id(), true);
     if sync.clicked() {
         actions.push(Action::Sync);
     }
-    let custom = button(ui, place(530.0, 100.0), "custom", true);
-    label(ui, custom.rect, t("t_custom"), true);
-    if custom.clicked() {
-        actions.push(Action::Custom);
+    #[cfg(windows)]
+    {
+        let custom = button(ui, place(530.0, 100.0), "custom", true);
+        label(ui, custom.rect, t("t_custom"), true);
+        if custom.clicked() {
+            actions.push(Action::Custom);
+        }
     }
     // Greyed out where a display added would not last, or while the driver is
     // being installed, with the reason; and still hearing the right click:
     // another driver may take one.
-    let why_not = match model.adding {
-        Adding::NoService => Some("t_parsec_needs_service"),
-        Adding::Installing => Some("t_hint_installing"),
-        _ => None,
-    };
-    let ready = why_not.is_none();
+    let adder = &model.adder;
+    let ready = adder.action.is_some();
     let mut add = button_sensing(
         ui,
         place(655.0, 120.0),
@@ -430,25 +464,15 @@ fn buttons(ui: &Ui, textures: &Textures, model: &Model, actions: &mut Vec<Action
         ready,
         Sense::click_and_drag(),
     );
-    let words = match model.adding {
-        Adding::Install => "t_install_driver",
-        Adding::Update => "t_update_driver",
-        Adding::Service => "t_install_service",
-        Adding::Installing => "t_installing",
-        Adding::Ready | Adding::NoService => "t_add_display",
-    };
-    label(ui, add.rect, t(words), ready);
-    if let Some(why_not) = why_not {
+    label(ui, add.rect, t(adder.words), ready);
+    if let Some(why_not) = adder.why_not {
         add = add.on_hover_text(t(why_not));
     }
     if add.clicked() {
-        match model.adding {
-            Adding::Ready => actions.push(Action::Add),
-            Adding::Install | Adding::Update => actions.push(Action::InstallDriver),
-            Adding::Service => actions.push(Action::InstallService),
-            Adding::NoService | Adding::Installing => {}
-        }
-    } else if add.secondary_clicked() && model.adders.len() > 1 {
+        actions.extend(adder.action);
+    }
+    #[cfg(windows)]
+    if add.secondary_clicked() && model.adders.len() > 1 {
         actions.push(Action::AddMenu);
     }
 }
@@ -499,7 +523,8 @@ fn picture(ui: &Ui, rect: Rect, texture: TextureId, enabled: bool) {
     ui.painter().image(texture, at, WHOLE, tint);
 }
 
-fn label(ui: &Ui, rect: Rect, words: String, enabled: bool) {
+/// A button's words, in its middle.
+pub fn label(ui: &Ui, rect: Rect, words: String, enabled: bool) {
     let color = if enabled {
         Color32::WHITE
     } else {

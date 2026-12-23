@@ -12,21 +12,14 @@ use vdd_core::parsec::{self, CustomMode};
 use vdd_core::{DriverKind, Mode};
 
 use crate::assets::Textures;
-use crate::home::{self, SIZE};
+use crate::home::{self, BOX, BOX_FOCUS, BOX_HOVER, DIM, SCRIM, SIZE};
 use crate::i18n::t;
 
-/// v1's `#C222`, over the home page.
-pub(crate) const SCRIM: Color32 = Color32::from_rgba_premultiplied(27, 27, 27, 204);
-/// WPF's text box border, and under the pointer, and with the keyboard.
-pub(crate) const BOX: Color32 = Color32::from_rgb(0xab, 0xad, 0xb3);
-pub(crate) const BOX_HOVER: Color32 = Color32::from_rgb(0x7e, 0xb4, 0xea);
-pub(crate) const BOX_FOCUS: Color32 = Color32::from_rgb(0x56, 0x9d, 0xe5);
 /// A combo box's fill, dark and nearly opaque: the home page's links lie
 /// under the parent GPU's, as under v1's.
 const COMBO_FILL: Color32 = Color32::from_rgba_premultiplied(27, 27, 27, 235);
 const COMBO_HOVER: Color32 = Color32::from_rgba_premultiplied(44, 44, 44, 235);
 const LABEL: Color32 = Color32::from_rgb(0xdd, 0xdd, 0xdd);
-pub(crate) const DIM: Color32 = Color32::from_rgb(0xaa, 0xaa, 0xaa);
 
 /// A slot row as v1 laid it out: the label, width, `x`, height, `@`, rate
 /// and `Hz`, by their left edges from the row's.

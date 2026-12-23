@@ -3,6 +3,7 @@
 
 use vdd_core::{DeviceState, Driver, DriverKind, Error, keeper, settings};
 
+use crate::home::{Action, Adder};
 use crate::i18n::{t, t1};
 
 pub fn driver(kind: DriverKind) -> Box<dyn Driver> {
@@ -82,6 +83,41 @@ impl Adding {
             Self::Installing
         } else {
             self
+        }
+    }
+
+    /// The add button for it, and the empty page's hint.
+    pub fn adder(self) -> Adder {
+        let (words, action, hint) = match self {
+            Self::Ready => (
+                "t_add_display",
+                Some(Action::Add),
+                "t_hint_add_display_first",
+            ),
+            Self::NoService => ("t_add_display", None, "t_parsec_needs_service"),
+            Self::Service => (
+                "t_install_service",
+                Some(Action::InstallService),
+                "t_parsec_needs_service",
+            ),
+            Self::Install => (
+                "t_install_driver",
+                Some(Action::InstallDriver),
+                "t_msg_please_install_driver",
+            ),
+            Self::Update => (
+                "t_update_driver",
+                Some(Action::InstallDriver),
+                "t_msg_driver_outdated",
+            ),
+            Self::Installing => ("t_installing", None, "t_hint_installing"),
+        };
+        Adder {
+            words,
+            action,
+            // Greyed out, the hint is also why.
+            why_not: action.is_none().then_some(hint),
+            hint: hint.into(),
         }
     }
 }
