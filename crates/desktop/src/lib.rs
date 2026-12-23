@@ -14,6 +14,7 @@ mod keeper;
 pub mod modes;
 mod record;
 pub mod service;
+pub mod unit;
 
 pub use client::{About, Desktop, Offer, Watch};
 

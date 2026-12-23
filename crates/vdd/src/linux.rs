@@ -119,6 +119,7 @@ fn add(args: &[String]) -> Result<(), String> {
              on in its display settings later."
         );
     }
+    service::refresh();
     Ok(())
 }
 

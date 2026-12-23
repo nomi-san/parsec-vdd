@@ -83,7 +83,10 @@ pub fn run() -> i32 {
     info!("{TITLE}");
     i18n::set(prefs::language());
     prefs::refresh_run_on_startup();
-    thread::spawn(introduce);
+    thread::spawn(|| {
+        introduce();
+        prefs::refresh_vdd();
+    });
 
     let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
         Ok(event_loop) => event_loop,

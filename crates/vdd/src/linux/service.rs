@@ -2,16 +2,14 @@
 //! by the first command that needs it, and with `vdd service install` at each
 //! sign-in too, by systemd.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use vdd_core::settings;
 use vdd_core::settings::{Settings, write_aside};
-use vdd_desktop::Desktop;
-use vdd_desktop::service;
+use vdd_desktop::{Desktop, service, unit};
 use vdd_session::{folders, logfile};
 
-const UNIT: &str = "parsec-display.service";
 const LOG: &str = "vdd.log";
 /// How many of the log's last lines the status shows.
 const LINES: usize = 10;
@@ -56,43 +54,53 @@ fn run(restore: bool) -> Result<(), String> {
     ended
 }
 
-/// A person's own unit, where no package brought one.
-fn own_unit() -> Result<PathBuf, String> {
-    let config = folders::config().ok_or("This user has no home folder.")?;
-    Ok(config.join("systemd/user").join(UNIT))
-}
-
 fn install() -> Result<(), String> {
-    let own = own_unit()?;
-    // A package's own is as good, and is updated with it.
-    if !known_elsewhere(&own) {
-        let program = std::env::current_exe().map_err(|error| error.to_string())?;
-        let program = quoted(&program).ok_or_else(|| {
-            format!(
-                "{} is no path systemd can be given: move vdd to a folder with a plain name.",
-                program.display()
-            )
-        })?;
-        write(&own, &unit(&program))?;
-        systemctl(&["daemon-reload"])?;
-    }
-    systemctl(&["enable", UNIT])?;
+    turn_on()?;
     // Until the next sign-in there is only the fallback display to run.
     if Settings::load().fallback && !service::runs() {
-        systemctl(&["start", UNIT])?;
+        systemctl(&["start", unit::NAME])?;
     }
     say!("From the next sign-in on, vdd starts by itself and brings back your displays.");
     Ok(())
 }
 
+/// Have systemd start `vdd` at each sign-in: a package's, else this very one.
+fn turn_on() -> Result<(), String> {
+    let own = unit::own().ok_or("This user has no home folder.")?;
+    // It would hide a package's, which is as good and is updated with it.
+    delete(&own)?;
+    systemctl(&["daemon-reload"])?;
+    if !known() {
+        let program = std::env::current_exe().map_err(|error| error.to_string())?;
+        let unit = unit::text(&program).ok_or_else(|| {
+            format!(
+                "{} is no path systemd can be given: move vdd to a folder with a plain name.",
+                program.display()
+            )
+        })?;
+        write(&own, &unit)?;
+        systemctl(&["daemon-reload"])?;
+    }
+    // Anew, as it may be turned on for one that was elsewhere.
+    systemctl(&["reenable", unit::NAME])
+}
+
+/// Have each sign-in start this very `vdd`, where it starts one that was moved
+/// since, or gave way to a package.
+pub fn refresh() {
+    let another = std::env::current_exe().is_ok_and(|program| unit::starts_another(&program));
+    if another
+        && enabled()
+        && let Err(why) = turn_on()
+    {
+        eprintln!("The next sign-in would start another vdd: {why}");
+    }
+}
+
 fn remove() -> Result<(), String> {
-    let own = own_unit()?;
-    systemctl(&["disable", "--now", UNIT])?;
-    match std::fs::remove_file(&own) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            return Err(format!("Can't remove {}: {error}.", own.display()));
-        }
-        _ => {}
+    systemctl(&["disable", "--now", unit::NAME])?;
+    if let Some(own) = unit::own() {
+        delete(&own)?;
     }
     systemctl(&["daemon-reload"])?;
     say!("vdd no longer starts at sign-in.");
@@ -100,9 +108,8 @@ fn remove() -> Result<(), String> {
 }
 
 fn status() -> Result<(), String> {
-    let enabled = systemctl(&["is-enabled", "--quiet", UNIT]).is_ok();
     let yes = |yes: bool| if yes { "yes" } else { "no" };
-    say!("Starts at sign-in: {}", yes(enabled));
+    say!("Starts at sign-in: {}", yes(enabled()));
     say!("Runs now: {}", yes(service::runs()));
     if let Ok(displays) = Desktop.displays() {
         say!("Displays: {}", displays.len());
@@ -125,51 +132,27 @@ fn status() -> Result<(), String> {
     Ok(())
 }
 
-/// Whether systemd has the unit from another place than this person's folder,
-/// as from a package.
-fn known_elsewhere(own: &Path) -> bool {
+fn enabled() -> bool {
+    systemctl(&["is-enabled", "--quiet", unit::NAME]).is_ok()
+}
+
+/// Whether systemd has a unit for it from anywhere.
+fn known() -> bool {
     let shown = Command::new("systemctl")
-        .args(["--user", "show", "--property=FragmentPath", "--value", UNIT])
+        .args(["--user", "show", "--property=FragmentPath", "--value"])
+        .arg(unit::NAME)
         .envs(folders::runtime().map(|folder| ("XDG_RUNTIME_DIR", folder)))
         .output();
-    let Ok(shown) = shown else {
-        return false;
-    };
-    let path = String::from_utf8_lossy(&shown.stdout);
-    let path = path.trim();
-    !path.is_empty() && Path::new(path) != own
+    shown.is_ok_and(|shown| !shown.stdout.trim_ascii().is_empty())
 }
 
-fn unit(program: &str) -> String {
-    format!(
-        "[Unit]\n\
-         Description=ParsecDisplay's virtual displays\n\
-         PartOf=graphical-session.target\n\
-         After=graphical-session.target\n\
-         \n\
-         [Service]\n\
-         ExecStart={program} service run --restore\n\
-         Restart=on-failure\n\
-         RestartSec=1\n\
-         \n\
-         [Install]\n\
-         WantedBy=graphical-session.target\n"
-    )
-}
-
-/// A path as a unit takes it, in quotes where it has spaces: none where it
-/// holds what is read as something else there.
-fn quoted(path: &Path) -> Option<String> {
-    let path = path.to_str()?;
-    let read_otherwise = ['"', '\'', '\\', '$', '%', ';'];
-    if path.contains(read_otherwise) || path.contains(char::is_control) {
-        return None;
+fn delete(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("Can't remove {}: {error}.", path.display()))
+        }
+        _ => Ok(()),
     }
-    Some(if path.contains(' ') {
-        format!("\"{path}\"")
-    } else {
-        path.to_string()
-    })
 }
 
 fn write(path: &Path, text: &str) -> Result<(), String> {
@@ -205,28 +188,5 @@ fn systemctl(args: &[&str]) -> Result<(), String> {
                 .into(),
         ),
         Err(error) => Err(format!("Can't run systemctl: {error}.")),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn quotes_paths_as_systemd_reads_them() {
-        let quoted = |path: &str| quoted(Path::new(path));
-        assert_eq!(quoted("/usr/bin/vdd").as_deref(), Some("/usr/bin/vdd"));
-        assert_eq!(quoted("/a b/vdd").as_deref(), Some("\"/a b/vdd\""));
-        for odd in ["/a%h/vdd", "/a$b/vdd", "/a'b/vdd", "/a\"b/vdd", "/a\nb/vdd"] {
-            assert_eq!(quoted(odd), None, "{odd:?}");
-        }
-        let unit = unit("\"/a b/vdd\"");
-        assert!(unit.contains("\nExecStart=\"/a b/vdd\" service run --restore\n"));
-    }
-
-    #[test]
-    fn writes_what_a_package_brings() {
-        let packaged = include_str!("../../../../setup/linux/parsec-display.service");
-        assert_eq!(unit("/usr/bin/vdd"), packaged);
     }
 }

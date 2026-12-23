@@ -3,11 +3,11 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 use log::{info, warn};
 use vdd_core::settings::{self, Settings, write_aside};
-use vdd_desktop::service;
+use vdd_desktop::{service, unit};
 use vdd_session::{entry, folders};
 
 use super::APP;
@@ -15,8 +15,6 @@ use crate::i18n;
 
 const LANGUAGE: &str = "language";
 const KEEP_SCREEN_ON: &str = "keep-screen-on";
-/// `vdd`'s unit, which `vdd service install` turns on.
-const UNIT: &str = "parsec-display.service";
 
 /// The language chosen, else the session's where there is a file for it, else
 /// English.
@@ -125,23 +123,29 @@ pub fn serve() {
     if !settings.restore && !settings.fallback {
         return;
     }
-    let quiet = |program: &Path, args: &[&str]| {
-        let mut command = Command::new(program);
-        command.args(args).stdin(Stdio::null());
-        command.output()
-    };
-    let systemctl = ["--user", "is-enabled", "--quiet", UNIT];
-    let there = quiet(Path::new("systemctl"), &systemctl);
-    let there = there.is_ok_and(|output| output.status.success());
     // One that had nothing to keep has ended since the sign-in: installing it
     // starts it again.
-    if there && (!settings.fallback || service::runs()) {
-        return;
+    if !starts_vdd() || (settings.fallback && !service::runs()) {
+        install_vdd();
     }
-    let installed = std::env::current_exe()
-        .map(|program| program.with_file_name("vdd"))
-        .and_then(|vdd| quiet(&vdd, &["service", "install"]));
-    match installed {
+}
+
+/// The same as for the app itself: have the session start the `vdd` beside it,
+/// where it starts one that was moved since, or gave way to a package.
+pub fn refresh_vdd() {
+    if vdd().is_ok_and(|vdd| unit::starts_another(&vdd)) && starts_vdd() {
+        install_vdd();
+    }
+}
+
+/// Whether the session starts some `vdd`.
+fn starts_vdd() -> bool {
+    let enabled = ["--user", "is-enabled", "--quiet", unit::NAME];
+    quiet(Path::new("systemctl"), &enabled).is_ok_and(|output| output.status.success())
+}
+
+fn install_vdd() {
+    match vdd().and_then(|vdd| quiet(&vdd, &["service", "install"])) {
         Ok(output) if output.status.success() => info!("vdd starts at sign-in from now on"),
         Ok(output) => {
             let why = String::from_utf8_lossy(&output.stderr);
@@ -149,6 +153,16 @@ pub fn serve() {
         }
         Err(error) => warn!("Can't run vdd to have it start at sign-in: {error}"),
     }
+}
+
+/// The one beside this app.
+fn vdd() -> io::Result<PathBuf> {
+    std::env::current_exe().map(|program| program.with_file_name("vdd"))
+}
+
+fn quiet(program: &Path, args: &[&str]) -> io::Result<Output> {
+    let mut command = Command::new(program);
+    command.args(args).stdin(Stdio::null()).output()
 }
 
 #[cfg(test)]
