@@ -1,12 +1,13 @@
 name: Publish
 
 # By hand, on the branch or tag picked when running it: the build workflow's checks and
-# release build, from scratch; the setup made from its files; the portable zip. Two boxes,
-# both unticked at first. "Sign through SignPath" has SignPath sign the files, then the
-# setup made from them. "Make the draft release" puts the setup and the zip in a new draft
-# GitHub release for the workspace's version, for the maintainer to check and publish; a
-# release must be signed, and its version not a development one. Without a release, what
-# the run made stays as its artifact: unsigned to try the workflow, signed to try SignPath.
+# release build, from scratch, with its Linux packages; the setup made from Windows' files;
+# the portable zip. Two boxes, both unticked at first. "Sign through SignPath" has SignPath
+# sign Windows' files, then the setup made from them. "Make the draft release" puts the
+# setup, the zip and the packages in a new draft GitHub release for the workspace's version,
+# for the maintainer to check and publish; a release must be signed, and its version not a
+# development one. Without a release, what the run made stays as its artifact: unsigned to
+# try the workflow, signed to try SignPath.
 on:
   workflow_dispatch:
     inputs:
@@ -215,26 +216,43 @@ jobs:
           }
           "setup.exe: $($signature.SignerCertificate.Subject)"
 
-      # The setup and the portable zip, which installs no service, with their hashes in the
-      # release's notes. The zip brings the license, which the setup shows.
+      # As the build workflow made them.
+      - name: Take the Linux packages
+        uses: actions/download-artifact@v8
+        with:
+          name: ParsecDisplay-linux-${{ github.sha }}
+          path: out/release
+
+      # The setup, the portable zip, which installs no service, and the Linux packages, with
+      # their hashes in the release's notes. The zip brings the license, which the setup shows.
       - name: The release's files
         env:
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          New-Item -ItemType Directory -Force out\release | Out-Null
           $setup = "ParsecDisplay-v$env:VERSION-setup.exe"
           $zip = "ParsecDisplay-v$env:VERSION-portable.zip"
+          $deb = "ParsecDisplay-v$env:VERSION-amd64.deb"
+          $arch = "ParsecDisplay-v$env:VERSION-x86_64.pkg.tar.zst"
+          $tar = "ParsecDisplay-v$env:VERSION-linux-x86_64.tar.gz"
           Copy-Item out\signed-setup\setup.exe "out\release\$setup"
           Copy-Item LICENSE out\LICENSE.txt
           Compress-Archive -Path out\signed\*, out\LICENSE.txt -DestinationPath "out\release\$zip"
-          $sums = foreach ($name in $setup, $zip) {
+          $sums = foreach ($name in $setup, $zip, $deb, $arch, $tar) {
             "$((Get-FileHash "out\release\$name" -Algorithm SHA256).Hash.ToLower())  $name"
           }
           @(
             "ParsecDisplay $env:VERSION, built from $env:GITHUB_SHA by $env:RUN."
             ''
-            "- ``$setup``: the setup, for 64-bit Windows 10 1703 or later."
+            'For 64-bit Windows 10 1703 or later:'
+            ''
+            "- ``$setup``: the setup."
             "- ``$zip``: the app and ``vdd`` to run without installing, with no service."
+            ''
+            'For Linux with KDE Plasma 6.3 or GNOME 50, or later:'
+            ''
+            "- ``$deb``: for Debian and Ubuntu."
+            "- ``$arch``: for Arch Linux and CachyOS."
+            "- ``$tar``: for any other, the app and ``vdd`` to run from a folder."
             ''
             'SHA-256:'
             ''
