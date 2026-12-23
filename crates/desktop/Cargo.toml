@@ -1,6 +1,6 @@
 [package]
 name = "vdd-desktop"
-description = "Virtual displays of a Linux desktop: what keeps them, what asks for them, and both as a vdd-core driver"
+description = "Virtual displays on whichever Linux desktop runs: what keeps them, and what asks for them"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
