@@ -16,7 +16,7 @@ macro_rules! say {
 mod service;
 
 use vdd_core::{Driver, Error, ModeChange, VirtualDisplay};
-use vdd_kwin::Kwin;
+use vdd_desktop::Kwin;
 
 const HELP: &str = "\
 vdd command [args...]

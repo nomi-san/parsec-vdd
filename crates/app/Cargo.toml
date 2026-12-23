@@ -59,6 +59,7 @@ log.workspace = true
 png.workspace = true
 vdd-core.workspace = true
 rustix = { workspace = true, features = ["fs"] }
+vdd-desktop.workspace = true
 vdd-kwin.workspace = true
 vdd-session.workspace = true
 wayland-backend.workspace = true

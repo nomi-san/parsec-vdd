@@ -43,7 +43,7 @@ cat > "$own/bus.conf" <<CONF
 CONF
 
 # Built outside: Cargo's own folders are the usual ones.
-cargo test --locked -p vdd-core -p vdd-session -p vdd-kwin -p vdd -p parsec-display
+cargo test --locked -p vdd-core -p vdd-session -p vdd-kwin -p vdd-desktop -p vdd -p parsec-display
 
 # Run a command in a session of its own, whose folders are below $own/NAME.
 session() {
@@ -58,7 +58,7 @@ session() {
         VDD_TEST_SESSION=1 dbus-run-session --config-file="$own/bus.conf" -- "$@"
 }
 
-session fake cargo test --locked -p vdd-session -p vdd-kwin --lib -- --ignored --test-threads=1
+session fake cargo test --locked -p vdd-session -p vdd-desktop --lib -- --ignored --test-threads=1
 [ "${1:-}" = --kwin ] || exit 0
 
 mkdir -p "$own/kwin/run"

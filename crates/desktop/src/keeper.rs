@@ -7,8 +7,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use log::{info, warn};
 use vdd_core::{Error, Mode};
+use vdd_kwin::{Fault, KWin, ONLY_RATE, output_name};
 
-use crate::kwin::{Fault, KWin, output_name};
 use crate::record::Entry;
 use crate::{LONGEST_NAME, MOST, modes, own_name, shown_name, valid_name};
 
@@ -177,10 +177,10 @@ impl Keeper {
         let output = output_name(&own_name(number));
         let shown = self.kwin.output(&output);
         if shown.is_some_and(|output| !output.takes_modes()) {
-            if mode.hz != modes::ONLY_RATE {
+            if mode.hz != ONLY_RATE {
                 return Err(Error::Failed(format!(
                     "KWin shows virtual displays at {} Hz alone before Plasma 6.6.1.",
-                    modes::ONLY_RATE
+                    ONLY_RATE
                 )));
             }
             if held.mode == mode {
@@ -331,7 +331,7 @@ impl Keeper {
         let own = own_name(number);
         let shown = name.clone().unwrap_or_else(|| shown_name(number));
         let first = Mode {
-            hz: modes::ONLY_RATE,
+            hz: ONLY_RATE,
             ..mode.unwrap_or(modes::FIRST)
         };
         let stream = self.kwin.add(&own, &shown, (first.width, first.height))?;
@@ -445,7 +445,7 @@ fn checked(name: &str) -> Result<String, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake::{Fake, Plasma, mode};
+    use vdd_kwin::fake::{Fake, Plasma, mode};
 
     const ONE: &str = "Virtual-ParsecDisplay-1";
     const TWO: &str = "Virtual-ParsecDisplay-2";

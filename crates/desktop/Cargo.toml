@@ -1,0 +1,22 @@
+[package]
+name = "vdd-desktop"
+description = "Virtual displays of a Linux desktop: what keeps them, what asks for them, and both as a vdd-core driver"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+log.workspace = true
+parsec-idd-proto.workspace = true
+vdd-core.workspace = true
+vdd-kwin.workspace = true
+vdd-session.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+vdd-kwin = { workspace = true, features = ["fake"] }
+
+[lints]
+workspace = true

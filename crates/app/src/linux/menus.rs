@@ -3,7 +3,7 @@
 use std::cmp::Reverse;
 
 use vdd_core::{Mode, Orientation, VirtualDisplay};
-use vdd_kwin::Offer;
+use vdd_desktop::Offer;
 use vdd_session::menu::Entry;
 
 use crate::i18n::{self, t};

@@ -10,10 +10,10 @@ use vdd_core::{
     DeviceState, Driver, DriverKind, DriverStatus, Error, Gpu, GpuApplied, GpuTarget, Mode,
     ModeChange, Orientation, VirtualDisplay,
 };
+use vdd_kwin::{Fault, KWin, ONLY_RATE, Output};
 use vdd_session::bus::{self, Bus, In, Out, Peer};
 use vdd_session::folders;
 
-use crate::kwin::{Fault, KWin, Output};
 use crate::record::Entry;
 use crate::service::{self, ADD, REMOVE, RENAME, SERVICE, SET_MODE};
 use crate::{MOST, modes, number_of, record, shown_name};
@@ -51,7 +51,7 @@ impl Kwin {
         } else {
             modes::offered(output.mode())
                 .into_iter()
-                .filter(|mode| mode.hz == modes::ONLY_RATE)
+                .filter(|mode| mode.hz == ONLY_RATE)
                 .collect()
         };
         // The largest first, and each once.
@@ -59,7 +59,7 @@ impl Kwin {
         modes.dedup();
         Ok(Offer {
             modes,
-            only_rate: (!takes_modes).then_some(modes::ONLY_RATE),
+            only_rate: (!takes_modes).then_some(ONLY_RATE),
         })
     }
 

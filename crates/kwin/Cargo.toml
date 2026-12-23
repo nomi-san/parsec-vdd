@@ -1,6 +1,6 @@
 [package]
 name = "vdd-kwin"
-description = "KDE Plasma's virtual displays: what asks KWin for them, what keeps them, and both as a vdd-core driver"
+description = "KWin, KDE Plasma's compositor, as a program of its session asks it"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,11 +8,16 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# A made-up KWin, for the tests of what is built on this.
+fake = []
+
 [target.'cfg(target_os = "linux")'.dependencies]
-log.workspace = true
-parsec-idd-proto.workspace = true
 vdd-core.workspace = true
 vdd-session.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+parsec-idd-proto.workspace = true
 
 [lints]
 workspace = true

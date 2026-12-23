@@ -12,13 +12,13 @@ use std::time::{Duration, Instant, SystemTime};
 use log::{info, warn};
 use vdd_core::settings::{self, Settings};
 use vdd_core::{Error, Mode};
+use vdd_kwin::permission::{self, Grant};
+use vdd_kwin::{Fault, KWin};
 use vdd_session::bus::{self, Bus, In, Message, Out, Peer};
 use vdd_session::folders;
 
 use crate::MOST;
 use crate::keeper::{Keeper, Pace};
-use crate::kwin::{Fault, KWin};
-use crate::permission::{self, Grant};
 use crate::record::{self, Entry};
 
 /// The service on the bus. The interface's number changes with what is said,
@@ -345,8 +345,8 @@ pub(crate) fn error(name: &str, text: String, number: u32) -> Error {
 mod tests {
     use super::*;
     use crate::Kwin;
-    use crate::fake::{Fake, Plasma, mode};
     use vdd_core::{Driver, ModeChange};
+    use vdd_kwin::fake::{Fake, Plasma, mode};
 
     /// The usual pauses, a tenth as long.
     const QUICK: Pace = Pace {

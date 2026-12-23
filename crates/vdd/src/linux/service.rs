@@ -7,8 +7,8 @@ use std::process::{Command, Stdio};
 
 use vdd_core::settings::{Settings, write_aside};
 use vdd_core::{Driver, settings};
-use vdd_kwin::Kwin;
-use vdd_kwin::service::{self, SERVICE};
+use vdd_desktop::Kwin;
+use vdd_desktop::service::{self, SERVICE};
 use vdd_session::bus::{self, Bus, Out};
 use vdd_session::{folders, logfile};
 

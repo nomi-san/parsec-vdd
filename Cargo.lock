@@ -1502,6 +1502,7 @@ dependencies = [
  "rustix 1.1.6",
  "tray-icon",
  "vdd-core",
+ "vdd-desktop",
  "vdd-kwin",
  "vdd-session",
  "wayland-backend",
@@ -2216,7 +2217,7 @@ dependencies = [
  "parsec-idd-proto",
  "parsec-vdd",
  "vdd-core",
- "vdd-kwin",
+ "vdd-desktop",
  "vdd-session",
  "windows-sys 0.61.2",
 ]
@@ -2232,10 +2233,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "vdd-kwin"
+name = "vdd-desktop"
 version = "2.0.0-beta.1"
 dependencies = [
  "log",
+ "parsec-idd-proto",
+ "vdd-core",
+ "vdd-kwin",
+ "vdd-session",
+]
+
+[[package]]
+name = "vdd-kwin"
+version = "2.0.0-beta.1"
+dependencies = [
  "parsec-idd-proto",
  "vdd-core",
  "vdd-session",

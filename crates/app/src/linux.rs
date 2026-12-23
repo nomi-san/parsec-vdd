@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use log::{info, warn};
 use vdd_core::settings::Settings;
 use vdd_core::{Driver, Error, ModeChange, VirtualDisplay};
-use vdd_kwin::{Kwin, LONGEST_NAME, modes, valid_name};
+use vdd_desktop::{Kwin, LONGEST_NAME, modes, valid_name};
 use vdd_session::logfile;
 use winit::application::ApplicationHandler;
 use winit::event::{StartCause, WindowEvent};

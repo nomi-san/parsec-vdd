@@ -81,7 +81,10 @@ fn parse_line(line: &str) -> Option<Entry> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake::mode;
+
+    const fn mode(width: u32, height: u32, hz: u32) -> Mode {
+        Mode { width, height, hz }
+    }
 
     fn entry(number: u32, mode: Mode, name: Option<&str>) -> Entry {
         Entry {
