@@ -25,15 +25,18 @@
 
 ## ℹ About
 
-**ParsecDisplay** adds virtual displays to Windows: monitors that exist only in
+**ParsecDisplay** adds virtual displays to Windows and Linux: monitors that exist only in
 software, at the resolution and refresh rate you need. It is a tray app and a command
-line, `vdd`, and it works with two drivers:
+line, `vdd`. On Windows it works with two drivers:
 
 - **Open Parsec Display**, this project's own driver, with HDR.
 - **Parsec VDD**, the driver that Parsec made for its own app, used here without that
   app.
 
 Each driver has a C/C++ header too, for adding displays from your own program.
+
+On Linux, KDE Plasma and GNOME make the displays themselves, so there is no driver. See
+[ParsecDisplay on Linux](./docs/VDD_LINUX_USAGE.md).
 
 ## 💡 Use cases
 
@@ -69,11 +72,20 @@ Each driver has a C/C++ header too, for adding displays from your own program.
   connected.
 - Add, change and remove displays from scripts, with [`vdd`](./docs/VDD_CLI_USAGE.md).
 
+That is the app on Windows. [On Linux](./docs/VDD_LINUX_USAGE.md#the-app) it has no mirror,
+HDR or choice of a GPU, and needs no custom modes added first.
+
 ### Installing
 
 Download ParsecDisplay from [Releases](https://github.com/nomi-san/parsec-vdd/releases).
 Version 2.0 is in beta, so pick the newest pre-release there. The one marked Latest,
-v0.45.1, is the old app, with Parsec VDD alone.
+v0.45.1, is the old app for Windows, with Parsec VDD alone.
+
+On Linux, with KDE Plasma 6.3 or GNOME 50, or later, take the `.deb` for Debian and Ubuntu,
+the `.pkg.tar.zst` for Arch Linux and CachyOS, or the `.tar.gz` for any other.
+[How to install them](./docs/VDD_LINUX_USAGE.md#installing).
+
+On Windows, take one of these:
 
 - **The setup** (`...-setup.exe`), for 64-bit Windows 10 1703 or later, asks which driver
   to install. It also replaces v0.45.1.

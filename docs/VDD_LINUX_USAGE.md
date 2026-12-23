@@ -5,10 +5,11 @@ that exist only in software, at the resolution and refresh rate you need. The de
 makes them itself, so there is no driver to install.
 
 There are two programs, as on Windows: the app, with a window and a tray icon, and
-`vdd`, the command line. No release has them yet: [build them](#building) from the
-source. For `vdd` on Windows see [VDD_CLI_USAGE.md](./VDD_CLI_USAGE.md).
+`vdd`, the command line. For `vdd` on Windows see
+[VDD_CLI_USAGE.md](./VDD_CLI_USAGE.md).
 
 - [What you need](#what-you-need)
+- [Installing](#installing)
 - [On KDE Plasma](#on-kde-plasma)
 - [On GNOME](#on-gnome)
 - [Building](#building)
@@ -34,6 +35,37 @@ desktop:
 | GNOME 50 or later     | 24 to 480 Hz | Is set in place if the app's menu lists it. Any other removes the display and adds it back |
 
 Virtual displays have no HDR on either desktop.
+
+## Installing
+
+Download the file for your system from
+[Releases](https://github.com/nomi-san/parsec-vdd/releases), for a 64-bit Intel or AMD
+processor. Version 2.0 is in beta, so pick the newest pre-release there.
+
+| Your system           | The file's name ends in | How to install it                                        |
+| :-------------------- | :---------------------- | :------------------------------------------------------- |
+| Debian or Ubuntu      | `amd64.deb`             | `sudo apt install ./ParsecDisplay-*-amd64.deb`           |
+| Arch Linux or CachyOS | `x86_64.pkg.tar.zst`    | `sudo pacman -U ParsecDisplay-*-x86_64.pkg.tar.zst`      |
+| Any other             | `linux-x86_64.tar.gz`   | Extract it, and start `ParsecDisplay` in the folder made |
+
+The first two put ParsecDisplay in your app menu. The third installs nothing, so leave
+its folder where it is: `vdd` starts from there at sign-in. On GNOME the app then adds
+itself to the menu, because GNOME shows a program's name and icon only from there.
+
+To update, install the newer file in the same way, then sign out and in again. Until
+then, the old `vdd` runs on in the background.
+
+To remove ParsecDisplay, turn off **Run on startup** in the tray's menu. Then have `vdd`
+stop, your displays with it, and remove the package:
+
+```sh
+vdd service remove
+sudo apt remove parsec-display   # on Debian or Ubuntu
+sudo pacman -R parsec-display    # on Arch Linux or CachyOS
+```
+
+With the `.tar.gz`, that is `./vdd service remove` in its folder, and then delete the
+folder. GNOME drops the app from its menu by the next sign-in.
 
 ## On KDE Plasma
 
@@ -73,8 +105,8 @@ gnome-extensions disable ding@rastersoft.com
 
 ## Building
 
-You need [rustup](https://rustup.rs), which fetches the right Rust, and a C compiler
-to link with. On Debian or Ubuntu:
+To build ParsecDisplay yourself, you need [rustup](https://rustup.rs), which fetches the
+right Rust, and a C compiler to link with. On Debian or Ubuntu:
 
 ```sh
 sudo apt install rustup build-essential
