@@ -46,11 +46,16 @@ const LINK_HOVER: Color32 = Color32::from_rgb(0x66, 0xb3, 0xff);
 /// v1's `#C222`, over the home page, for what lies on it.
 pub const SCRIM: Color32 = Color32::from_rgba_premultiplied(27, 27, 27, 204);
 /// WPF's text box border, and under the pointer, and with the keyboard.
+#[cfg(windows)]
 pub const BOX: Color32 = Color32::from_rgb(0xab, 0xad, 0xb3);
+#[cfg(windows)]
 pub const BOX_HOVER: Color32 = Color32::from_rgb(0x7e, 0xb4, 0xea);
+#[cfg(windows)]
 pub const BOX_FOCUS: Color32 = Color32::from_rgb(0x56, 0x9d, 0xe5);
+#[cfg(windows)]
 pub const DIM: Color32 = Color32::from_rgb(0xaa, 0xaa, 0xaa);
 /// Why something won't do: amber, on the dark scrim.
+#[cfg(windows)]
 pub const WARN: Color32 = Color32::from_rgb(0xff, 0xc0, 0x60);
 const HINT: Color32 = Color32::from_rgb(0xaa, 0xaa, 0xaa);
 

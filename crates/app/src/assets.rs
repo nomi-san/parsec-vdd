@@ -3,6 +3,7 @@
 use egui::{ColorImage, Context, TextureHandle, TextureOptions};
 
 pub struct Textures {
+    #[cfg(windows)]
     pub admin: TextureHandle,
     pub background: TextureHandle,
     pub icon: TextureHandle,
@@ -17,6 +18,7 @@ impl Textures {
             ctx.load_texture(name, decode(bytes), TextureOptions::LINEAR)
         };
         Self {
+            #[cfg(windows)]
             admin: load("admin", include_bytes!("../assets/admin.png")),
             background: load("background", include_bytes!("../assets/background.png")),
             icon: load("icon", include_bytes!("../assets/icon.png")),

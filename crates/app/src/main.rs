@@ -1,4 +1,5 @@
-//! ParsecDisplay: the tray and the window, for Parsec VDD and parsec-idd.
+//! ParsecDisplay: the tray and the window, for Parsec VDD and parsec-idd on
+//! Windows, and for KDE Plasma's own virtual displays on Linux.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -6,7 +7,7 @@
 mod app;
 #[cfg(windows)]
 mod ask;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod assets;
 #[cfg(windows)]
 mod capture;
@@ -20,12 +21,14 @@ mod elevate;
 mod fallback;
 #[cfg(windows)]
 mod gfx;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod home;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod i18n;
 #[cfg(windows)]
 mod instance;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(windows)]
 mod menus;
 #[cfg(windows)]
@@ -56,6 +59,8 @@ mod wide;
 fn main() {
     #[cfg(windows)]
     std::process::exit(app::run());
-    #[cfg(not(windows))]
-    eprintln!("ParsecDisplay runs on Windows only for now.");
+    #[cfg(target_os = "linux")]
+    std::process::exit(linux::run());
+    #[cfg(not(any(windows, target_os = "linux")))]
+    eprintln!("ParsecDisplay runs on Windows and Linux only.");
 }

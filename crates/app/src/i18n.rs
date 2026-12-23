@@ -57,6 +57,7 @@ pub fn set(code: &str) {
 }
 
 /// The language a name stands for, as v1 saved its choice: by the name.
+#[cfg(windows)]
 pub fn code_of(name: &str) -> Option<&'static str> {
     languages()
         .into_iter()
@@ -65,6 +66,7 @@ pub fn code_of(name: &str) -> Option<&'static str> {
 }
 
 /// A language's name for itself, as v1 saved it.
+#[cfg(windows)]
 pub fn name_of(code: &str) -> Option<String> {
     languages()
         .into_iter()
@@ -97,8 +99,9 @@ mod tests {
         // v1's but its question on exit, which went with the app's keeping;
         // the settings page's, the mirrors' and their menu's, the drivers',
         // the service's install, the word before Windows' driver prompt, the
-        // one on a copy with parts missing and the two while installing.
-        assert_eq!(table.len(), 83);
+        // one on a copy with parts missing, the two while installing, and
+        // Linux' own.
+        assert_eq!(table.len(), 85);
         assert_eq!(table["t_add_display"], "Add display");
         assert!(table["t_msg_update_available"].contains('\n'));
         assert_eq!(
@@ -129,6 +132,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn names_languages_as_v1_saved_them() {
         assert_eq!(code_of("English"), Some("en"));
