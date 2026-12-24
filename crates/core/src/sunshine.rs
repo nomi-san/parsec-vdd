@@ -29,9 +29,46 @@ fn mode_in(variable: impl Fn(&str) -> Option<String>) -> Option<String> {
     Some(format!("{width}x{height}@{hz}"))
 }
 
+/// Have `put` give a display the client's `mode`, or, where it can't have that
+/// refresh rate, the size alone at the rate it has: a stream needs that more.
+/// The mode it got, and why not all of it.
+pub fn fit<E>(mode: &str, put: impl Fn(&str) -> Result<(), E>) -> Result<(String, Option<E>), E> {
+    let Err(why) = put(mode) else {
+        return Ok((mode.into(), None));
+    };
+    let size = mode.split('@').next().unwrap_or(mode);
+    match put(size) {
+        Ok(()) => Ok((size.into(), Some(why))),
+        Err(_) => Err(why),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_display_without_the_clients_refresh_rate_gets_its_size() {
+        let display = |has: &'static [&'static str]| {
+            move |mode: &str| {
+                let known = has.contains(&mode);
+                known.then_some(()).ok_or(format!("no {mode}"))
+            }
+        };
+        let got = |mode: &str, but: Option<&str>| Ok((mode.to_string(), but.map(String::from)));
+        assert_eq!(
+            fit("2340x1080@90", display(&["2340x1080@90", "2340x1080"])),
+            got("2340x1080@90", None)
+        );
+        assert_eq!(
+            fit("2340x1080@90", display(&["2340x1080"])),
+            got("2340x1080", Some("no 2340x1080@90"))
+        );
+        assert_eq!(
+            fit("2340x1080@90", display(&[])),
+            Err("no 2340x1080@90".into())
+        );
+    }
 
     #[test]
     fn takes_the_clients_mode_where_sunshine_says_all_of_it() {

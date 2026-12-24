@@ -137,7 +137,10 @@ fn add(args: &[String], for_sunshine: bool) -> Result<(), String> {
     if for_sunshine {
         // The display is there whatever becomes of this, so the stream may start.
         if let Some(mode) = sunshine::client_mode() {
-            if let Err(why) = find(&displays, index).and_then(|display| put(display, &mode)) {
+            let set = find(&displays, index)
+                .and_then(|display| sunshine::fit(&mode, |mode| put(display, mode)))
+                .map(|(_, but)| but);
+            if let Err(why) | Ok(Some(why)) = set {
                 eprintln!("Warning: {why}");
             }
             // On GNOME another mode can come with another name.
@@ -231,8 +234,8 @@ fn name(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// For Sunshine, the mode is what its client asks for, and a display that can't
-/// have it now doesn't stop the stream.
+/// For Sunshine, the mode is what its client asks for, or its size at least, and
+/// a display that can't have it now doesn't stop the stream.
 fn set(args: &[String], for_sunshine: bool) -> Result<(), String> {
     let index = index(args.get(1).ok_or("Missing display index.")?)?;
     let mode = match (words(args, 2), for_sunshine) {
@@ -245,11 +248,25 @@ fn set(args: &[String], for_sunshine: bool) -> Result<(), String> {
         (None, false) => return Err("Missing resolution and/or refresh rate.".into()),
     };
     let displays = Desktop.displays().map_err(text)?;
-    match put(find(&displays, index)?, &mode) {
-        Ok(()) => say!("Display index {index} is set to '{mode}'."),
-        Err(why) if for_sunshine => eprintln!("Warning: {why}"),
-        Err(why) => return Err(why),
-    }
+    let display = find(&displays, index)?;
+    let mode = if for_sunshine {
+        match sunshine::fit(&mode, |mode| put(display, mode)) {
+            Ok((mode, but)) => {
+                if let Some(why) = but {
+                    eprintln!("Warning: {why}");
+                }
+                mode
+            }
+            Err(why) => {
+                eprintln!("Warning: {why}");
+                return Ok(());
+            }
+        }
+    } else {
+        put(display, &mode)?;
+        mode
+    };
+    say!("Display index {index} is set to '{mode}'.");
     Ok(())
 }
 

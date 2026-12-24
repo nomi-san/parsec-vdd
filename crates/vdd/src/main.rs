@@ -292,8 +292,10 @@ vdd [--driver parsec|idd] command [args...]
             // The display is there whatever becomes of this, so the stream may start.
             if let Some(mode) = sunshine::client_mode() {
                 let displays = driver.displays().unwrap_or_default();
-                let set = find(&displays, index).and_then(|display| put(&*driver, display, &mode));
-                if let Err(message) = set {
+                let set = find(&displays, index).and_then(|display| {
+                    sunshine::fit(&mode, |mode| put(&*driver, display, mode)).map(|(_, but)| but)
+                });
+                if let Err(message) | Ok(Some(message)) = set {
                     warn(&format!("Warning: {message}"));
                 }
             }
@@ -580,8 +582,9 @@ vdd [--driver parsec|idd] command [args...]
         }
     }
 
-    /// For Sunshine, the mode is what its client asks for, and a display that
-    /// can't have it now, as on a locked PC, doesn't stop the stream.
+    /// For Sunshine, the mode is what its client asks for, or its size at
+    /// least, and a display that can't have it now, as on a locked PC, doesn't
+    /// stop the stream.
     fn set(flag: Option<DriverKind>, args: &[String], for_sunshine: bool) -> Result<i32, String> {
         let arg_index = args.get(1).ok_or("Missing display index.")?;
         let arg_mode = match (args.len() > 2, for_sunshine) {
@@ -602,10 +605,21 @@ vdd [--driver parsec|idd] command [args...]
         if displays.is_empty() {
             return Err(format!("{} has no displays.", driver.kind().name()));
         }
-        match put(&*driver, find(&displays, index)?, &arg_mode) {
-            Ok(()) => println!("Display index {index} is set to '{arg_mode}'."),
-            Err(message) if for_sunshine => println!("Warning: {message}"),
-            Err(message) => return Err(message),
+        let display = find(&displays, index)?;
+        let done = |mode: &str| println!("Display index {index} is set to '{mode}'.");
+        if !for_sunshine {
+            put(&*driver, display, &arg_mode)?;
+            done(&arg_mode);
+            return Ok(0);
+        }
+        match sunshine::fit(&arg_mode, |mode| put(&*driver, display, mode)) {
+            Ok((mode, but)) => {
+                if let Some(message) = but {
+                    println!("Warning: {message}");
+                }
+                done(&mode);
+            }
+            Err(message) => println!("Warning: {message}"),
         }
         Ok(0)
     }
