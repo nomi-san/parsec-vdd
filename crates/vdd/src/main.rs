@@ -114,14 +114,17 @@ vdd [--driver parsec|idd] command [args...]
                 Some(other) => {
                     println!("Invalid command '{other}'");
                     println!("{HELP}");
-                    Ok(0)
+                    Ok(FAILED)
                 }
             });
         result.unwrap_or_else(|message| {
             println!("Error: {message}");
-            -1
+            FAILED
         })
     }
+
+    /// The exit code of a command that did nothing of what it was asked.
+    const FAILED: i32 = -1;
 
     /// Take `--driver NAME` or `--driver=NAME` from anywhere in `args`.
     fn take_driver(args: &mut Vec<String>) -> Result<Option<DriverKind>, String> {
@@ -485,8 +488,7 @@ vdd [--driver parsec|idd] command [args...]
         let driver = chosen(flag);
         let displays = driver.displays().map_err(text)?;
         if displays.is_empty() {
-            println!("{} has no displays.", driver.kind().name());
-            return Ok(0);
+            return Err(format!("{} has no displays.", driver.kind().name()));
         }
         let display = displays
             .iter()
@@ -737,5 +739,17 @@ vdd [--driver parsec|idd] command [args...]
             println!("- Version: {}", status.version.as_deref().unwrap_or("0.0"));
         }
         Ok(chosen(flag).status().state as i32)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// A script's misspelt command must not pass for done.
+        #[test]
+        fn a_command_it_doesnt_know_fails() {
+            assert_eq!(run(vec!["sett".into(), "0".into()]), FAILED);
+            assert_eq!(run(vec!["help".into()]), 0);
+        }
     }
 }
