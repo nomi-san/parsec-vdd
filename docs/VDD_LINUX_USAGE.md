@@ -107,6 +107,13 @@ GNOME treats a virtual display as sharing your screen:
   "Virtual display" for each, from the first sign-in after you installed a package. Until
   then, and with the `.tar.gz`, it can be "MetaVendor".
 
+- **Don't turn a virtual display off** in GNOME's settings, or with Super+P. GNOME crashes
+  then, and your session ends, whichever program the display is from. Remove it in
+  ParsecDisplay instead.
+- **In a virtual machine, GNOME can crash as soon as a display is added:** with VMware's
+  graphics, which VirtualBox has too, and with QXL. ParsecDisplay adds none there, and says
+  why.
+
 Whenever a display comes or goes, GNOME also arranges all your monitors anew. `vdd` then
 puts them back at once: resolution, refresh rate, scale, orientation, position and HDR.
 
