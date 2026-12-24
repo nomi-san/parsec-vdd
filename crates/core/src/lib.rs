@@ -26,6 +26,8 @@ pub mod removal;
 #[cfg(windows)]
 pub mod standby;
 #[cfg(windows)]
+pub mod sunshine;
+#[cfg(windows)]
 pub mod topology;
 #[cfg(windows)]
 pub mod upkeep;

@@ -294,6 +294,10 @@ impl Driver for Idd {
         ADAPTER_NAME
     }
 
+    fn hardware_id(&self) -> &str {
+        HARDWARE_ID
+    }
+
     fn monitor_id(&self) -> &str {
         MONITOR_ID
     }
@@ -491,4 +495,42 @@ fn refused(refusal: Refusal) -> Error {
         Refusal::Io(code) => format!("The driver answered error {code}."),
     };
     Error::Failed(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use vdd_core::sunshine;
+
+    use super::*;
+
+    /// **People have put these into Sunshine.** A driver whose EDID is another
+    /// one changes them, and Sunshine then streams the main screen instead.
+    #[test]
+    fn our_displays_keep_the_ids_that_sunshine_knows_them_by() {
+        let ids = |edid: Edid| {
+            [0u8, 1].map(|slot| {
+                let connector = 0x100 + u32::from(slot);
+                sunshine::id_of(
+                    edid.for_slot(slot).as_slice(),
+                    &format!(r"DISPLAY\{MONITOR_ID}\1&28A6823A&0&UID{connector}"),
+                )
+                .expect("an ID")
+            })
+        };
+        assert_eq!(
+            ids(Edid::own_hdr()),
+            [
+                "{73705d64-8b0f-5801-a7e9-5a5288d2ba74}",
+                "{fdb4b9d4-bdd9-511a-b498-33fc968192e1}",
+            ]
+        );
+        // Before Windows 11 23H2.
+        assert_eq!(
+            ids(Edid::own()),
+            [
+                "{d486207f-c619-5659-b76a-392843abbfcf}",
+                "{3d3f05ca-5b85-515f-b7e3-29a50d73ac25}",
+            ]
+        );
+    }
 }

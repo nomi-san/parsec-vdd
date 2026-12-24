@@ -6,13 +6,15 @@ use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
     CM_Get_DevNode_PropertyW, CM_Get_DevNode_Status, CM_Get_Device_IDW, CM_Get_Parent,
-    CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CM_PROB_DISABLED, CM_PROB_DISABLED_SERVICE,
-    CM_PROB_FAILED_POST_START, CM_PROB_HARDWARE_DISABLED, CM_PROB_NEED_RESTART, CR_SUCCESS,
-    DIGCF_PRESENT, DN_DRIVER_LOADED, DN_HAS_PROBLEM, DN_STARTED, HDEVINFO, SP_DEVINFO_DATA,
+    CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CM_Open_DevNode_Key, CM_PROB_DISABLED,
+    CM_PROB_DISABLED_SERVICE, CM_PROB_FAILED_POST_START, CM_PROB_HARDWARE_DISABLED,
+    CM_PROB_NEED_RESTART, CM_REGISTRY_HARDWARE, CR_SUCCESS, DIGCF_PRESENT, DN_DRIVER_LOADED,
+    DN_HAS_PROBLEM, DN_STARTED, HDEVINFO, RegDisposition_OpenExisting, SP_DEVINFO_DATA,
     SPDRP_HARDWAREID, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
     SetupDiGetDeviceInstanceIdW, SetupDiGetDeviceRegistryPropertyW,
 };
-use windows_sys::Win32::Foundation::{DEVPROPKEY, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{DEVPROPKEY, ERROR_SUCCESS, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::System::Registry::{HKEY, KEY_READ, RegCloseKey, RegQueryValueExW};
 use windows_sys::core::GUID;
 
 use crate::driver::{DeviceState, DriverStatus};
@@ -23,6 +25,11 @@ pub const DISPLAY_CLASS: GUID = GUID::from_u128(0x4d36e968_e325_11ce_bfc1_08002b
 
 /// The monitors' setup class.
 pub const MONITOR_CLASS: GUID = GUID::from_u128(0x4d36e96e_e325_11ce_bfc1_08002be10318);
+
+const HARDWARE_IDS: DEVPROPKEY = DEVPROPKEY {
+    fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
+    pid: 3,
+};
 
 const DRIVER_VERSION: DEVPROPKEY = DEVPROPKEY {
     fmtid: GUID::from_u128(0xa8b865dd_2e3d_4094_ad97_e593a70c75d6),
@@ -134,6 +141,50 @@ pub fn parent(devinst: u32) -> Option<(u32, String)> {
     Some((parent, from_wide(&buffer)))
 }
 
+/// A device's first hardware ID, such as `Root\parsec-idd`.
+pub fn hardware_id(devinst: u32) -> Option<String> {
+    string_property(devinst, &HARDWARE_IDS)
+}
+
+/// A monitor's EDID, as Windows keeps it.
+pub fn edid(devinst: u32) -> Option<Vec<u8>> {
+    let mut key: HKEY = null_mut();
+    // SAFETY: `key` takes the answer, closed below.
+    let opened = unsafe {
+        CM_Open_DevNode_Key(
+            devinst,
+            KEY_READ,
+            0,
+            RegDisposition_OpenExisting,
+            &mut key,
+            CM_REGISTRY_HARDWARE,
+        )
+    };
+    if opened != CR_SUCCESS {
+        return None;
+    }
+    let name = to_wide("EDID");
+    // The most there can be: a block that counts 255 more.
+    let mut edid = vec![0u8; 256 * 128];
+    let mut size = edid.len() as u32;
+    // SAFETY: the key opened above, a NUL-terminated name, and a buffer that
+    // takes at most `size` bytes.
+    let read = unsafe {
+        RegQueryValueExW(
+            key,
+            name.as_ptr(),
+            null(),
+            null_mut(),
+            edid.as_mut_ptr(),
+            &mut size,
+        )
+    };
+    // SAFETY: opened above, used no more.
+    unsafe { RegCloseKey(key) };
+    edid.truncate(size as usize);
+    (read == ERROR_SUCCESS && !edid.is_empty()).then_some(edid)
+}
+
 /// When the device last arrived, as a FILETIME; 0 when unknown. One just
 /// installed has no such date until it comes again: when that was, then.
 pub fn last_arrival(devinst: u32) -> u64 {
@@ -210,9 +261,10 @@ fn state(devinst: u32) -> DeviceState {
     }
 }
 
+/// A property's string, or the first where it has a list of them.
 fn string_property(devinst: u32, key: &DEVPROPKEY) -> Option<String> {
-    let mut buffer = [0u16; 128];
-    let mut size = size_of::<[u16; 128]>() as u32;
+    let mut buffer = [0u16; 512];
+    let mut size = size_of::<[u16; 512]>() as u32;
     let mut kind = 0u32;
     // SAFETY: `buffer` takes at most `size` bytes.
     let read = unsafe {

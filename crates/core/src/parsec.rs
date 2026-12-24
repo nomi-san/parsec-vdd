@@ -38,6 +38,10 @@ impl Driver for Parsec {
         ADAPTER_NAME
     }
 
+    fn hardware_id(&self) -> &str {
+        HARDWARE_ID
+    }
+
     fn monitor_id(&self) -> &str {
         MONITOR_ID
     }

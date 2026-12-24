@@ -363,7 +363,7 @@ fn instance_id(path: &str) -> Option<String> {
 }
 
 /// The digits after `UID`; 0 when there are none.
-fn uid(path: &str) -> u32 {
+pub(crate) fn uid(path: &str) -> u32 {
     let upper = path.to_ascii_uppercase();
     let Some(at) = upper.find("UID") else {
         return 0;

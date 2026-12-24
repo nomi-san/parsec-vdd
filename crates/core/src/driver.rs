@@ -265,6 +265,9 @@ pub trait Driver {
     /// The adapter's name in the device list.
     fn adapter_name(&self) -> &str;
 
+    /// The adapter's hardware ID.
+    fn hardware_id(&self) -> &str;
+
     /// The code in its monitors' hardware IDs.
     fn monitor_id(&self) -> &str;
 

@@ -35,7 +35,7 @@ mod cli {
     use vdd_core::parsec::{self as parsec, CustomMode};
     use vdd_core::{
         DeviceState, Driver, DriverKind, Error, GpuTarget, ModeChange, keeper, removal, settings,
-        topology,
+        sunshine, topology,
     };
     use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
 
@@ -46,7 +46,8 @@ vdd [--driver parsec|idd] command [args...]
     -r|remove        - Remove the last added virtual display
             X        - Remove the virtual display at index X (number)
             all      - Remove all the added virtual displays
-    -l|list          - Show all the added virtual displays and specs
+    -l|list          - Show all the added virtual displays and specs, with the ID that
+                        Sunshine takes for each
     -n|name X NAME   - Give the virtual display at index X a name, which its monitor
                         shows every program: up to 13 characters of plain text.
                         parsec-idd only; Windows takes it for a new monitor, so its
@@ -425,7 +426,8 @@ vdd [--driver parsec|idd] command [args...]
         };
         let mut count = 0;
         for kind in kinds {
-            let displays = match driver(kind).displays() {
+            let driver = driver(kind);
+            let displays = match driver.displays() {
                 Ok(displays) => displays,
                 Err(error) if flag.is_some() => return Err(text(error)),
                 Err(_) => continue,
@@ -438,6 +440,9 @@ vdd [--driver parsec|idd] command [args...]
                 println!("  - Name: {}", display.monitor_id);
                 if let Some(name) = &display.monitor_name {
                     println!("  - Monitor name: {name}");
+                }
+                if let Some(id) = sunshine::id(&*driver, display.index) {
+                    println!("  - Sunshine ID: {id}");
                 }
                 match display.mode {
                     Some(mode) if display.active => println!("  - Mode: {mode}"),
