@@ -22,7 +22,7 @@ If success, you will get the help:
 vdd [--driver parsec|idd] command [args...]
     -a|add [NAME]    - Add a virtual display; on Parsec VDD, only while the service runs;
                         on parsec-idd, showing NAME if given (see name)
-    -r|remove        - Remove the last added virtual display
+    -r|remove        - Remove the virtual display with the highest index
             X        - Remove the virtual display at index X (number)
             all      - Remove all the added virtual displays
     -l|list          - Show all the added virtual displays and specs
@@ -70,6 +70,8 @@ vdd [--driver parsec|idd] command [args...]
     --driver NAME    - The driver to use: parsec (Parsec VDD) or idd (Open Parsec
                         Display, parsec-idd, our own); without it, the preferred one
 ```
+
+A command that `vdd` doesn't know shows the help too, and exits with a negative code.
 
 ### Adding virtual display
 
@@ -194,7 +196,8 @@ the service to keep its displays.
 
 ### Removing virtual display
 
-Use command `-r` or `remove` to remove the last-added display.
+Use command `-r` or `remove` to remove the display with the highest index. That need not be
+the one added last, as a new display takes the lowest index that is free.
 
 ```sh
 vdd -r
@@ -311,7 +314,8 @@ On Powershell terminal, you should replace the symbol `@` with letter `r`.
 vdd set 1 1920x1080 r120
 ```
 
-The command will fail and exit with non-zero if the display mode is invalid.
+The command fails and exits with a negative code if the display mode is invalid, or if there
+is no such display.
 
 ### Turning HDR on or off
 
