@@ -60,9 +60,10 @@ vdd [--driver parsec|idd] command [args...]
     hdr X on|off     - Turn HDR on or off on the virtual display at index X, as
                         Windows' Settings does, where Windows offers it: on
                         parsec-idd's displays from Windows 11 23H2
-    -c|custom        - List Parsec VDD's custom modes and parent GPU, which the
-                        driver reads when it starts
-            WxH@R... - Save up to 5 custom modes, e.g 2560x1440@144 (as administrator)
+    -c|custom        - List Parsec VDD's custom modes, which displays added after have,
+                        and its parent GPU
+            WxH@R... - Save up to 5 custom modes, e.g 2560x1440@144 (as administrator);
+                        remove a display and add it again for it to have them
             clear    - Remove the custom modes (as administrator)
             --parent GPU - Save the parent GPU, auto, nvidia, amd or intel, and move
                         the virtual displays to it now (as administrator)
@@ -540,7 +541,7 @@ vdd [--driver parsec|idd] command [args...]
 
         if modes.is_empty() && !clear && parent.is_none() {
             let saved = parsec::custom_modes();
-            println!("Custom modes, which Parsec VDD reads when it starts:");
+            println!("Custom modes, for the displays added after they're saved:");
             for slot in 0..parsec::MAX_CUSTOM_MODES {
                 match saved.get(slot) {
                     Some(mode) => println!(
@@ -563,7 +564,8 @@ vdd [--driver parsec|idd] command [args...]
                 println!("Removed the custom modes.");
             } else {
                 println!(
-                    "Saved {} custom mode(s); the driver reads them when it next starts.",
+                    "Saved {} custom mode(s), for the displays added from now on: remove one \
+                     and add it again for it to have them.",
                     modes.len()
                 );
             }

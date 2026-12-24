@@ -101,8 +101,9 @@ mod tests {
         // the service's install, the word before Windows' driver prompt, the
         // one on a copy with parts missing, the two while installing, Linux'
         // own, why nothing can be changed from another session, the two on a
-        // display that's off, and the one on a monitor Windows turned off.
-        assert_eq!(table.len(), 99);
+        // display that's off, the one on a monitor Windows turned off, and when
+        // a custom mode counts.
+        assert_eq!(table.len(), 100);
         assert_eq!(table["t_add_display"], "Add display");
         assert!(table["t_msg_update_available"].contains('\n'));
         assert_eq!(

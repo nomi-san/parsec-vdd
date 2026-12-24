@@ -1,7 +1,8 @@
 //! Parsec VDD as a [`Driver`], behaving as v1 did.
 
-/// The settings the driver reads when its adapter starts: its custom modes
-/// and its parent GPU. Saving them needs administrator rights.
+/// The settings the driver reads from the registry: its custom modes, for each
+/// display plugged, and its parent GPU, when its adapter starts. Saving them
+/// needs administrator rights.
 pub use parsec_vdd::registry::{
     CustomMode, MAX_CUSTOM_MODES, custom_modes, parent_gpu_vendor, set_custom_modes,
     set_parent_gpu_vendor,

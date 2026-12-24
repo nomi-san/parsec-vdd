@@ -1,6 +1,6 @@
-//! The registry values the driver reads when its adapter starts: up to five
-//! custom modes, and the GPU to render on. Reading needs nothing; writing
-//! needs administrator rights.
+//! The registry values the driver reads: up to five custom modes, each time it
+//! plugs a display, and the GPU to render on, when its adapter starts. Reading
+//! needs nothing; writing needs administrator rights.
 
 use std::ffi::c_void;
 use std::io;
@@ -64,8 +64,8 @@ pub fn parent_gpu_vendor() -> Option<u32> {
 }
 
 /// Save the custom modes into slots 0 on, and remove the slots after them,
-/// as v1 did: an empty list removes them all. The driver reads them when its
-/// adapter starts.
+/// as v1 did: an empty list removes them all. A display has the ones there were
+/// when it was plugged: the driver reads them as Windows asks for its modes.
 pub fn set_custom_modes(modes: &[CustomMode]) -> io::Result<()> {
     if modes.len() > MAX_CUSTOM_MODES {
         return Err(io::Error::new(

@@ -337,6 +337,7 @@ impl Page {
             let top = 155.0 + at as f32 * ROW_PITCH;
             slot_row(ui, pos2(left, top), at, slot, "parsec");
         }
+        modes_hint(ui, 318.0);
         let label = galley_semibold(ui, &format!("{}:", t("t_parent_gpu")), 14.0);
         let combo = Rect::from_min_size(pos2(111.0, 400.0), vec2(80.0, 25.0));
         let at = pos2(26.0, combo.center().y - label.size().y / 2.0);
@@ -366,6 +367,8 @@ impl Page {
         if let Some(why) = &self.idd.unreadable {
             let words = home::text(ui, why.clone(), 12.0, DIM);
             ui.painter().galley(pos2(25.0, 310.0), words, DIM);
+        } else {
+            modes_hint(ui, 312.0);
         }
 
         // The EDID: the driver's own, or a file loaded here.
@@ -429,6 +432,14 @@ impl Page {
             self.idd.frames_for_all = !self.idd.frames_for_all;
         }
     }
+}
+
+/// Under the slots, which displays have their modes: Windows asks for a
+/// display's modes only as it's plugged in, with either driver.
+fn modes_hint(ui: &Ui, top: f32) {
+    let words = home::text(ui, t("t_hint_custom_modes"), 12.0, DIM);
+    let left = (SIZE.x - words.size().x) / 2.0;
+    ui.painter().galley(pos2(left, top), words, DIM);
 }
 
 /// A slot's mode, when its three fields are numbers.
