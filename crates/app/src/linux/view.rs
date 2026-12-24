@@ -36,6 +36,7 @@ pub struct View {
     textures: Textures,
     /// When egui wants the next frame, if it does.
     repaint_at: Option<Instant>,
+    opened: Instant,
     size: (u32, u32),
     /// The finger that is the pointer to the page: the first one down.
     finger: Option<Touch>,
@@ -92,6 +93,7 @@ impl View {
             painter,
             textures,
             repaint_at: None,
+            opened: Instant::now(),
             size,
             finger: None,
             touches: touches.ok(),
@@ -112,6 +114,10 @@ impl View {
 
     pub fn repaint_at(&self) -> Option<Instant> {
         self.repaint_at
+    }
+
+    pub fn opened(&self) -> Instant {
+        self.opened
     }
 
     /// Where the pointer is, or was last, on the page.

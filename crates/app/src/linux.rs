@@ -47,6 +47,10 @@ const APP: &str = "io.github.nomi_san.ParsecDisplay";
 const REPOSITORY: &str = "https://github.com/nomi-san/parsec-vdd";
 /// How long the desktop may take to be back after a crash.
 const BACK_WITHIN: Duration = Duration::from_secs(10);
+/// A window that is cut off within this of its opening never worked.
+const AT_ONCE: Duration = Duration::from_secs(5);
+/// Has Mesa draw without the graphics card, where it is set.
+const SOFTWARE: &str = "LIBGL_ALWAYS_SOFTWARE";
 /// The most characters a mode has: `7680x4320@480`, and some spaces.
 const LONGEST_MODE: usize = 20;
 
@@ -119,9 +123,10 @@ pub fn run() -> i32 {
     // It took the window's connection with it. KWin comes back by itself after
     // a crash, and so does the app.
     warn!("The desktop is gone ({error})");
-    let open = app.view.is_some();
+    let opened = app.view.as_ref().map(View::opened);
+    let at_once = opened.is_some_and(|opened| opened.elapsed() < AT_ONCE);
     drop(app);
-    again(open)
+    again(opened.is_some(), at_once)
 }
 
 /// Have GNOME, and the bars that people have on Hyprland, know the app's name
@@ -137,8 +142,11 @@ fn introduce() {
 }
 
 /// Start this program anew once there is a desktop again, its window too where
-/// one was open; not when the person signed out.
-fn again(open: bool) -> i32 {
+/// one was `open`; not when the person signed out. Where that was cut off
+/// `at_once` it may be for the pictures that the graphics driver hands over:
+/// Hyprland takes none of VMware's. Then it draws without the graphics card,
+/// and what it opens does too.
+fn again(open: bool, at_once: bool) -> i32 {
     use std::os::unix::process::CommandExt;
     let deadline = Instant::now() + BACK_WITHIN;
     while Watch::open().is_err() {
@@ -148,10 +156,20 @@ fn again(open: bool) -> i32 {
         }
         thread::sleep(Duration::from_millis(250));
     }
-    info!("The desktop is back: starting again");
     let program = vdd_session::program().unwrap_or_else(|_| "ParsecDisplay".into());
-    let silent = (!open).then_some("-silent");
-    let error = Command::new(program).args(silent).exec();
+    let mut command = Command::new(program);
+    command.args((!open).then_some("-silent"));
+    if !at_once {
+        info!("The desktop is back: starting again");
+    } else if std::env::var_os(SOFTWARE).is_none() {
+        info!("The window was cut off at once: starting again without the graphics card");
+        command.env(SOFTWARE, "1");
+    } else {
+        warn!("The window was cut off at once without the graphics card too");
+        eprintln!("ParsecDisplay can't show its window on this desktop.");
+        return 1;
+    }
+    let error = command.exec();
     warn!("Can't start again: {error}");
     1
 }
