@@ -41,6 +41,9 @@ stage() {
     local share="$1/usr/share"
     install -Dsm755 "$from/ParsecDisplay" "$from/vdd" -t "$1/usr/bin"
     install -Dm644 "setup/linux/$name.service" -t "$1/usr/lib/systemd/user"
+    # What GNOME calls virtual displays. Debian and Arch have udev take such a
+    # file up by themselves, whenever a package brings or removes one.
+    install -Dm644 "setup/linux/60-$name.hwdb" -t "$1/usr/lib/udev/hwdb.d"
     install -Dm644 "setup/linux/$id.desktop" "setup/linux/$id.vdd.desktop" -t "$share/applications"
     python3 setup/linux/icons.py crates/app/assets/icon.ico "$share/icons/hicolor" "$id"
     local type=stable date

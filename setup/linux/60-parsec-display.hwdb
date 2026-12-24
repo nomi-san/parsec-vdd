@@ -1,0 +1,4 @@
+# GNOME shows a monitor by its maker, whose name it looks up here. Its virtual
+# monitors all say "MetaVendor", whichever program they are for.
+acpi:MetaVendor:
+ ID_VENDOR_FROM_DATABASE=Virtual display

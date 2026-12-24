@@ -682,6 +682,15 @@ mod tests {
         }
     }
 
+    /// GNOME looks the maker of a monitor up as an ACPI one.
+    #[test]
+    fn has_its_maker_named_by_a_package() {
+        let packaged = include_str!("../../../setup/linux/60-parsec-display.hwdb");
+        let entry: Vec<_> = packaged.lines().filter(|l| !l.starts_with('#')).collect();
+        let maker = format!("acpi:{VENDOR}:");
+        assert_eq!(entry, [&maker, " ID_VENDOR_FROM_DATABASE=Virtual display"]);
+    }
+
     #[test]
     fn tells_a_gnome_that_can_from_one_that_cannot() {
         let fake = Fake::new();
