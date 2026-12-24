@@ -99,11 +99,19 @@ const INPUT: usize = 20;
 const INPUT_HDR: u8 = 0xb5;
 
 /// The extension the HDR EDID carries, up to its padding: a CTA-861 block of
-/// BT.2020 and HDR static metadata. No timings; the mode lists carry those.
-const HDR_EXTENSION: [u8; 15] = [
-    // CTA-861 revision 3; timings would start at byte 15, past the data
-    // blocks, though none follow; no underscan, audio or YCbCr.
-    0x02, 0x03, 0x0f, 0x00, //
+/// BT.2020 and HDR static metadata, after what `edid-decode --check` wants of
+/// any monitor's. The modes to pick from are in the mode lists, not here.
+const HDR_EXTENSION: [u8; 21] = [
+    // CTA-861 revision 3; timings would start at byte 21, past the data
+    // blocks, though none follow; underscanned, so that nothing at the edges
+    // is cut off; no audio or YCbCr; one native timing, the base block's.
+    0x02, 0x03, 0x15, 0x81, //
+    // Video: 1920x1080 at 60, native, and 640x480 at 60, which every monitor
+    // has to take.
+    0x42, 0x90, 0x01, //
+    // Video capability: RGB in full or limited range, as the source says;
+    // underscanned.
+    0xe2, 0x00, 0x4a, //
     // Colorimetry: BT.2020 RGB.
     0xe3, 0x05, 0x80, 0x00, //
     // HDR static metadata: SDR gamma and SMPTE ST 2084 (PQ), metadata type
@@ -738,6 +746,7 @@ mod tests {
         assert_eq!(hdr.name(), own.name(), "the same name");
         let extension = &hdr.as_slice()[LEN..];
         assert_eq!(&extension[..2], &[0x02, 0x03], "CTA-861, revision 3");
+        assert_eq!(extension[3], 0x81, "underscanned, one native timing");
         // The data blocks fill bytes 4 up to where timings would start, and
         // only padding follows them.
         let end = usize::from(extension[2]);
@@ -750,6 +759,14 @@ mod tests {
             extension[end..LEN - 1].iter().all(|&b| b == 0),
             "no timings"
         );
+        // What `edid-decode --check` wants of any monitor, HDR or not.
+        assert_eq!(
+            &extension[4..7],
+            &[0x42, 0x90, 0x01],
+            "1080p60, native, and 640x480p60"
+        );
+        let capability = extended_block(extension, 0x00).expect("video capability");
+        assert_eq!(capability, &[0x4a], "either RGB range, underscanned");
         let colorimetry = extended_block(extension, 0x05).expect("colorimetry");
         assert_eq!(colorimetry[0] & 0x80, 0x80, "BT.2020 RGB");
         let metadata = extended_block(extension, 0x06).expect("HDR static metadata");
