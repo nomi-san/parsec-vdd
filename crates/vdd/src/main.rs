@@ -186,7 +186,7 @@ vdd [--driver parsec|idd] command [args...]
     fn add(flag: Option<DriverKind>, args: &[String]) -> Result<i32, String> {
         let name = words(args, 1);
         let driver = chosen_for_add(flag);
-        // Our own driver's controller sees to copies itself.
+        // Our own driver's controller sees to it itself.
         let before = (driver.kind() == DriverKind::Parsec)
             .then(topology::before_add)
             .flatten();
@@ -214,8 +214,8 @@ vdd [--driver parsec|idd] command [args...]
                  Desktop, SSH), so Windows chooses the display's mode and place."
             );
         }
-        if let Some(Err(error)) = before.map(topology::Before::extend_copies) {
-            println!("Warning: could not extend the desktop ({error}).");
+        if let Some(Err(error)) = before.map(|before| parsec::settle(&before, index)) {
+            println!("Warning: could not turn it on or extend the desktop ({error}).");
         }
         Ok(index as i32)
     }
@@ -267,7 +267,7 @@ vdd [--driver parsec|idd] command [args...]
         }
         if !display.active || display.device_name.is_empty() {
             return Err(format!(
-                "Display index {index} is not on this session's desktop."
+                "Display index {index} is off; 'vdd set' turns it on."
             ));
         }
         if display.hdr.is_none() {
@@ -399,6 +399,13 @@ vdd [--driver parsec|idd] command [args...]
                 .filter(|&kind| installed(kind))
                 .collect(),
         };
+        // A display that isn't active is off, or on a desktop this session
+        // doesn't see.
+        let missing = if topology::on_the_screens() {
+            "off"
+        } else {
+            "not on this desktop"
+        };
         let mut count = 0;
         for kind in kinds {
             let displays = match driver(kind).displays() {
@@ -417,7 +424,9 @@ vdd [--driver parsec|idd] command [args...]
                 }
                 match display.mode {
                     Some(mode) if display.active => println!("  - Mode: {mode}"),
-                    _ => println!("  - Mode: (not on this desktop)"),
+                    // The one our own driver holds for it.
+                    Some(mode) => println!("  - Mode: {mode} ({missing})"),
+                    None => println!("  - Mode: ({missing})"),
                 }
                 println!(
                     "  - Orientation: {} ({} degrees)",

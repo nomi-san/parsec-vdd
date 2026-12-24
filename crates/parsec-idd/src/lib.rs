@@ -368,6 +368,11 @@ impl Driver for Idd {
         open()?.unplug(slot).map_err(refused)
     }
 
+    fn turn_on(&self, display: &VirtualDisplay) -> Result<(), Error> {
+        let slot = u8::try_from(display.index).map_err(|_| Error::NotFound(display.index))?;
+        open()?.turn_on(slot).map(drop).map_err(refused)
+    }
+
     /// The controller takes the monitor's own sides: a display turned a
     /// quarter shows them traded on the desktop, where the change was read.
     fn set_mode(&self, display: &VirtualDisplay, change: ModeChange) -> Result<(), Error> {

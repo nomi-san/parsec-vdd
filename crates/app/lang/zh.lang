@@ -93,4 +93,6 @@ t_hint_no_desktop = 此桌面环境没有虚拟显示器。KDE Plasma 6.3、GNOM
 t_status = 状态
 t_ok = 确定
 t_open_page = 打开页面
+t_turn_on = 开启此显示器
+t_not_from_here = 无法在此会话中操作
 t_msg_no_desktop = Windows 现在不允许此处的程序更改显示器：电脑已锁定，或者此会话不是电脑屏幕上的会话，例如通过远程桌面。

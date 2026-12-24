@@ -16,11 +16,17 @@ use crate::gpu::{Gpu, vendor};
 use crate::keeper;
 use crate::mode::ModeChange;
 use crate::pnp;
-use crate::topology;
+use crate::topology::{self, Before, Settled};
 
 /// Parsec VDD.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Parsec;
+
+/// Wait for the display just added at `index` and have it on, with a picture
+/// of its own ([`Before::settle`]). Our own driver's controller does as much.
+pub fn settle(before: &Before, index: u32) -> std::io::Result<Settled> {
+    before.settle(MONITOR_ID, INDEX_BASE + index)
+}
 
 impl Driver for Parsec {
     fn kind(&self) -> DriverKind {
@@ -99,20 +105,35 @@ impl Driver for Parsec {
         Err(Error::Unnamed)
     }
 
+    fn turn_on(&self, display: &VirtualDisplay) -> Result<(), Error> {
+        if !topology::may_arrange() {
+            return Err(Error::NoDesktop);
+        }
+        topology::turn_on(MONITOR_ID, INDEX_BASE + display.index).map_err(|error| {
+            Error::Failed(format!(
+                "Failed to turn on the display at index {} ({error}).",
+                display.index
+            ))
+        })
+    }
+
     fn set_mode(&self, display: &VirtualDisplay, change: ModeChange) -> Result<(), Error> {
         if !topology::may_arrange() {
             return Err(Error::NoDesktop);
         }
-        if !display.active || display.device_name.is_empty() {
-            return Err(Error::Failed(format!(
-                "Display index {} is not on this session's desktop.",
-                display.index
-            )));
-        }
-        if display::change(&display.device_name, change.size, change.hz, None) {
-            Ok(())
+        let name = if display.active {
+            Some(display.device_name.clone())
         } else {
-            Err(Error::ModeRefused)
+            self.turn_on(display)?;
+            // It has a name on the desktop only now.
+            self.displays()?
+                .into_iter()
+                .find(|now| now.index == display.index && now.active)
+                .map(|now| now.device_name)
+        };
+        match name {
+            Some(name) if display::change(&name, change.size, change.hz, None) => Ok(()),
+            _ => Err(Error::ModeRefused),
         }
     }
 

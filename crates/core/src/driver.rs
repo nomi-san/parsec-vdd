@@ -282,6 +282,11 @@ pub trait Driver {
 
     fn remove(&self, index: u32) -> Result<(), Error>;
 
+    /// Turn on a display that's off, beside what is on: Windows leaves one off
+    /// where somebody turned it off once beside the same monitors.
+    fn turn_on(&self, display: &VirtualDisplay) -> Result<(), Error>;
+
+    /// Set a display's mode; one that's off is turned on.
     fn set_mode(&self, display: &VirtualDisplay, change: ModeChange) -> Result<(), Error>;
 
     /// Give a display a name its monitor shows every program, or its own

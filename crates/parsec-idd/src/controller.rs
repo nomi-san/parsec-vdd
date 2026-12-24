@@ -383,6 +383,17 @@ impl Controller {
         .ok_or(Error::NotReady(slot))
     }
 
+    /// Have the system show the monitor at `slot`, which is off, beside what
+    /// is on now: at the mode and the place it chooses.
+    pub fn turn_on(&mut self, slot: u8) -> Result<Monitor, Error> {
+        let deadline = Instant::now() + BOUND;
+        let entry = self.entry(slot)?;
+        let kept = entry.flags & Entry::KEPT != 0;
+        let (adapter, target) = (entry.os_adapter_luid, entry.os_target_id);
+        self.show(slot, adapter, target, None, kept, None, deadline)?;
+        self.monitor(slot)
+    }
+
     /// Put a monitor this handle plugged, or a kept one, at `mode`: through
     /// the system's display configuration when the monitor lists it, by a
     /// replug with the mode added first when it does not.

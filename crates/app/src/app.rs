@@ -11,7 +11,8 @@ use tray_icon::menu::MenuId;
 use tray_icon::{MouseButton, TrayIconEvent};
 use vdd_core::awake::Awake;
 use vdd_core::settings::{self, Settings};
-use vdd_core::{DeviceState, DriverKind, keeper, logfile, topology};
+use vdd_core::topology::{self, Settled};
+use vdd_core::{DeviceState, DriverKind, keeper, logfile, parsec};
 use winit::application::ApplicationHandler;
 use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
@@ -163,7 +164,7 @@ struct App {
     /// VDD.
     installing: Option<DriverKind>,
     /// Puts the desktop right after the last add.
-    extending: Option<JoinHandle<()>>,
+    settling: Option<JoinHandle<()>>,
 }
 
 impl App {
@@ -186,7 +187,7 @@ impl App {
             renaming: None,
             checking: false,
             installing: None,
-            extending: None,
+            settling: None,
         }
     }
 
@@ -576,6 +577,7 @@ impl App {
                 return;
             }
             Pick::Add(kind) => self.add_display(kind),
+            Pick::TurnOn(target) => self.turn_on(target),
             Pick::Install => self.install_driver(),
             Pick::InstallService => self.install_service(),
             Pick::Remove(target) => self.remove_display(target),
@@ -841,21 +843,49 @@ impl App {
 
     fn add_display(&mut self, kind: DriverKind) {
         let driver = drivers::driver(kind);
-        // The last add's copies aren't someone's choice: let them go first.
-        if let Some(extending) = self.extending.take() {
-            let _ = extending.join();
+        // What Windows made of the last add isn't someone's choice: let it be
+        // put right first.
+        if let Some(settling) = self.settling.take() {
+            let _ = settling.join();
         }
-        // Our own driver's controller sees to copies itself.
+        // Our own driver's controller sees to it itself.
         let before = (kind == DriverKind::Parsec)
             .then(topology::before_add)
             .flatten();
         match driver.add(None) {
             Ok(index) => {
                 info!("Added {} display {index}", driver.kind().name());
-                self.extending =
-                    before.map(|before| thread::spawn(move || extended(before.extend_copies())));
+                self.settling = before
+                    .map(|before| thread::spawn(move || settled(parsec::settle(&before, index))));
             }
             Err(error) => dialog::warn(self.owner(), &drivers::message(&*driver, &error, true)),
+        }
+    }
+
+    /// Turn on a display that's off.
+    fn turn_on(&self, target: Target) {
+        let driver = drivers::driver(target.driver);
+        let displays = driver.displays().unwrap_or_default();
+        let Some(display) = displays
+            .into_iter()
+            .find(|display| display.index == target.index)
+        else {
+            return;
+        };
+        match driver.turn_on(&display) {
+            Ok(()) => info!(
+                "Turned on {} display {}",
+                driver.kind().name(),
+                target.index
+            ),
+            Err(error) => {
+                warn!("Can't turn on display {} ({error})", target.index);
+                let why = match error {
+                    vdd_core::Error::NoDesktop => t("t_msg_no_desktop"),
+                    _ => t1("t_msg_not_changed", error),
+                };
+                dialog::warn(self.owner(), &why);
+            }
         }
     }
 
@@ -1399,11 +1429,14 @@ pub(crate) fn find(target: Target) -> Option<vdd_core::VirtualDisplay> {
         .find(|display| display.index == target.index && !display.device_name.is_empty())
 }
 
-fn extended(result: std::io::Result<bool>) {
+fn settled(result: std::io::Result<Settled>) {
     match result {
-        Ok(true) => info!("The add made a monitor a copy of another: extended the desktop"),
-        Ok(false) => {}
-        Err(error) => warn!("Can't extend the desktop ({error})"),
+        Ok(Settled::AsItCame) => {}
+        Ok(Settled::TurnedOn) => info!("The display came up off: turned it on"),
+        Ok(Settled::Extended) => {
+            info!("The add made a monitor a copy of another: extended the desktop");
+        }
+        Err(error) => warn!("Can't turn it on or extend the desktop ({error})"),
     }
 }
 

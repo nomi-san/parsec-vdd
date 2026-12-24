@@ -2,8 +2,9 @@
 //! own, and which display is the primary one.
 //!
 //! Windows remembers an arrangement for every set of monitors, and puts it back
-//! when the set is there again. Windows 10 can also make an added display, or
-//! one that's already there, a copy of another monitor.
+//! when the set is there again. So an added display can come up off, as someone
+//! left it once, and Windows 10 can make it, or one that's already there, a
+//! copy of another monitor.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -33,9 +34,11 @@ use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 
 use crate::gpu::is_indirect;
 
-/// How long an added display may take to show on the desktop.
+/// How long an added display may take to come.
 const ARRIVAL: Duration = Duration::from_secs(5);
-/// How often to look for it.
+/// How long one that came is Windows' to turn on, before it's turned on here.
+const WINDOWS_OWN: Duration = Duration::from_secs(1);
+/// How often to look.
 const LOOK: Duration = Duration::from_millis(50);
 
 /// Whether this program's session is the one on the PC's own screens: not one
@@ -69,46 +72,99 @@ pub fn may_arrange() -> bool {
     on_the_screens() && answer.cast_unsigned() != ERROR_ACCESS_DENIED
 }
 
-/// The desktop before an add.
-#[derive(Debug)]
-pub struct Before {
-    /// How many monitors are on.
-    on: usize,
+/// What had to be done after an add for every monitor to show a picture of its
+/// own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Settled {
+    /// Nothing: Windows showed the display beside the others.
+    AsItCame,
+    /// The display came up off, and was turned on.
+    TurnedOn,
+    /// A monitor had become a copy of another, and the desktop was extended.
+    Extended,
 }
 
-/// Look at the desktop before an add, for [`Before::extend_copies`] after it.
-/// None where a monitor is a copy already, which is someone's choice, or
-/// where this program can't see the desktop or may not arrange it.
+/// The desktop before an add.
+pub struct Before(Layout);
+
+/// Look at the desktop before an add. None where this program can't see it, or
+/// may not arrange it after.
 pub fn before_add() -> Option<Before> {
-    let shown = paths(QDC_ONLY_ACTIVE_PATHS)?;
-    (!has_copies(&shown) && may_arrange()).then_some(Before { on: shown.len() })
+    layout().filter(|_| may_arrange()).map(Before)
 }
 
 impl Before {
-    /// Wait for the added display, and when a monitor became a copy of
-    /// another, extend the desktop over them all. Windows remembers that for
-    /// this set of monitors. Not where one is off, as it could come on. True
-    /// when it was needed and done.
-    pub fn extend_copies(self) -> io::Result<bool> {
-        let start = Instant::now();
+    /// Wait for the display just added, the monitor of `code` at the connector
+    /// `uid`, and have it on: Windows leaves it off where it was once turned
+    /// off beside these monitors. And when the add made a monitor a copy of
+    /// another, extend the desktop over them all; not where one was a copy
+    /// already, which is someone's choice, nor where one is off, as it could
+    /// come on. Windows remembers either for this set of monitors.
+    pub fn settle(&self, code: &str, uid: u32) -> io::Result<Settled> {
+        let failed = |code: u32| io::Error::from_raw_os_error(code.cast_signed());
+        let Some((adapter, target)) = until(ARRIVAL, || monitor(code, uid)) else {
+            return Ok(Settled::AsItCame);
+        };
         // While Windows rearranges the monitors it doesn't answer, so the
         // first look that has the display has where they all end up.
-        let shown = loop {
-            match paths(QDC_ONLY_ACTIVE_PATHS) {
-                Some(shown) if shown.len() > self.on => break shown,
-                _ if start.elapsed() > ARRIVAL => return Ok(false),
-                _ => thread::sleep(LOOK),
-            }
-        };
-        if !has_copies(&shown) || paths(QDC_ALL_PATHS).is_none_or(|all| has_one_off(&all)) {
-            return Ok(false);
+        let on = until(WINDOWS_OWN, || {
+            (is_on(adapter, target) || is_copy(adapter, target)).then_some(())
+        });
+        if on.is_none() {
+            activate(adapter, target, None, others_active(adapter)).map_err(failed)?;
+            return Ok(Settled::TurnedOn);
+        }
+        let copied = !has_copies(&self.0.paths)
+            && paths(QDC_ONLY_ACTIVE_PATHS).is_some_and(|shown| has_copies(&shown));
+        if !copied || paths(QDC_ALL_PATHS).is_none_or(|all| has_one_off(&all)) {
+            return Ok(Settled::AsItCame);
         }
         // SAFETY: no paths and no modes: they're Windows' to choose.
         match unsafe { SetDisplayConfig(0, null(), 0, null(), SDC_APPLY | SDC_TOPOLOGY_EXTEND) } {
-            0 => Ok(true),
+            0 => Ok(Settled::Extended),
             error => Err(io::Error::from_raw_os_error(error)),
         }
     }
+}
+
+/// Turn on the connected monitor of `code` at the connector `uid`, beside what
+/// is on. Windows remembers that for this set of monitors.
+pub(crate) fn turn_on(code: &str, uid: u32) -> io::Result<()> {
+    let (adapter, target) =
+        monitor(code, uid).ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+    activate(adapter, target, None, others_active(adapter))
+        .map_err(|code| io::Error::from_raw_os_error(code.cast_signed()))
+}
+
+/// Look until `ready` answers, or for `limit`.
+fn until<T>(limit: Duration, mut ready: impl FnMut() -> Option<T>) -> Option<T> {
+    let start = Instant::now();
+    loop {
+        if let Some(value) = ready() {
+            return Some(value);
+        }
+        if start.elapsed() >= limit {
+            return None;
+        }
+        thread::sleep(LOOK);
+    }
+}
+
+/// The adapter and the target of the connected monitor whose device has this
+/// `code`, such as `PSCCDD0`, at the connector `uid`.
+fn monitor(code: &str, uid: u32) -> Option<(u64, u32)> {
+    let code = format!("#{}#", code.to_ascii_uppercase());
+    paths(QDC_ALL_PATHS)?
+        .iter()
+        .filter(|path| path.targetInfo.targetAvailable != 0 && path.targetInfo.id == uid)
+        .find(|path| device(path).is_some_and(|path| path.to_ascii_uppercase().contains(&code)))
+        .map(|path| (joined(path.targetInfo.adapterId), uid))
+}
+
+/// Whether the monitor at `adapter`'s `target` has a picture of its own.
+fn is_on(adapter: u64, target: u32) -> bool {
+    paths(QDC_ONLY_ACTIVE_PATHS)
+        .is_some_and(|shown| shown.iter().any(|path| targets(path, adapter, target)))
 }
 
 /// The monitors that are on, what each shows and at which mode.

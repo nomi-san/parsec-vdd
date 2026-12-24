@@ -9,7 +9,7 @@ use tray_icon::menu::{
 };
 use vdd_core::display::{self, ModeSet};
 use vdd_core::mode::Orientation;
-use vdd_core::{DriverKind, VirtualDisplay};
+use vdd_core::{DriverKind, VirtualDisplay, topology};
 
 use crate::drivers::Adding;
 use crate::i18n::{t, t1};
@@ -25,6 +25,8 @@ pub struct Target {
 /// What a pick in one of these menus asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pick {
+    /// Turn on a display that's off.
+    TurnOn(Target),
     Size(Target, u32, u32),
     Rate(Target, u32),
     Turn(Target, Orientation),
@@ -85,6 +87,7 @@ impl Pick {
                     index: index.parse().ok()?,
                 };
                 match (*verb, rest) {
+                    ("on", []) => Some(Self::TurnOn(target)),
                     ("size", [size]) => {
                         let (width, height) = size.split_once('x')?;
                         Some(Self::Size(
@@ -132,7 +135,7 @@ pub fn rate_for(sets: &[ModeSet], (width, height): (u32, u32), current: u32) -> 
 }
 
 /// A tile's menu: what the display is, its sizes, rates and orientations,
-/// then what can be done with it.
+/// then what can be done with it; for one that's off, turning it on first.
 pub fn tile(display: &VirtualDisplay) -> Result<Menu, String> {
     let failed = |error: tray_icon::menu::Error| error.to_string();
     let target = format!("tile/{}/{}", display.driver.id(), display.index);
@@ -181,6 +184,17 @@ pub fn tile(display: &VirtualDisplay) -> Result<Menu, String> {
     .map_err(failed)?;
     menu.append(&PredefinedMenuItem::separator())
         .map_err(failed)?;
+    if !active {
+        // Another session than the one on the screens may turn none on.
+        let here = topology::on_the_screens();
+        let words = if here {
+            t("t_turn_on")
+        } else {
+            format!("{} ({})", t("t_turn_on"), t("t_not_from_here"))
+        };
+        menu.append(&MenuItem::with_id(id("on".into()), words, here, None))
+            .map_err(failed)?;
+    }
 
     let resolution = Submenu::new(t("t_resolution"), active);
     let rate = Submenu::new(t("t_refresh_rate"), active);
@@ -504,6 +518,10 @@ mod tests {
             index: 3,
         };
         assert_eq!(
+            Pick::from_id(&id("tile/idd/3/on")),
+            Some(Pick::TurnOn(target))
+        );
+        assert_eq!(
             Pick::from_id(&id("tile/idd/3/size/2560x1440")),
             Some(Pick::Size(target, 2560, 1440))
         );
@@ -589,6 +607,7 @@ mod tests {
         for inert in [
             "tile/parsec/0/info",
             "tile/parsec/0/mirror/1",
+            "tile/parsec/0/on/now",
             "tile/idd/0/hdr",
             "tile/idd/0/hdr/maybe",
             "exit",
@@ -617,13 +636,21 @@ mod tests {
             restore: None,
             monitor_name: None,
         };
-        // Offline: what it is, then its settings off, Remove on.
+        // Offline: what it is, turning it on, then its settings off, Remove on.
         let menu = tile(&display).unwrap();
-        assert_eq!(menu.items().len(), 13);
+        assert_eq!(menu.items().len(), 14);
+        let turns_on = |menu: &Menu| {
+            menu.items()
+                .iter()
+                .any(|item| item.id().as_ref() == "tile/parsec/2/on")
+        };
+        assert!(turns_on(&menu));
         // Active on a device that isn't there: its mode shown as unlisted.
         display.active = true;
         display.device_name = r"\\.\DISPLAY99".into();
-        assert_eq!(tile(&display).unwrap().items().len(), 14);
+        let menu = tile(&display).unwrap();
+        assert_eq!(menu.items().len(), 14);
+        assert!(!turns_on(&menu), "on already");
         // Parsec VDD's can't be renamed: greyed, with the reason.
         let enabled = |menu: &Menu, id: &str| {
             menu.items()
