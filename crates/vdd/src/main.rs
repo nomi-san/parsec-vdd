@@ -185,6 +185,8 @@ vdd [--driver parsec|idd] command [args...]
         (!text.is_empty()).then(|| text.to_string())
     }
 
+    /// The index is in the words alone: a host that runs this before a stream,
+    /// as Sunshine does, takes any exit code but 0 for a failure.
     fn add(flag: Option<DriverKind>, args: &[String]) -> Result<i32, String> {
         let name = words(args, 1);
         let driver = chosen_for_add(flag);
@@ -214,7 +216,7 @@ vdd [--driver parsec|idd] command [args...]
                      Desktop, SSH), so Windows chooses the display's mode and place."
                 );
             }
-            return Ok(index as i32);
+            return Ok(0);
         };
         // Our own driver's controller sees to it itself.
         if driver.kind() == DriverKind::Parsec
@@ -230,7 +232,7 @@ vdd [--driver parsec|idd] command [args...]
                  displays. To have it back, press Win+P and choose Extend."
             );
         }
-        Ok(index as i32)
+        Ok(0)
     }
 
     /// Our own driver's unless `--driver` says otherwise: only its displays
