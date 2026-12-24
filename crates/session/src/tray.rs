@@ -205,12 +205,23 @@ impl<P: Clone + PartialEq> Tray<P> {
                     true
                 }
                 Some("Event") => {
-                    let id = args.i32().unwrap_or(ROOT);
-                    if args.string() == Some("clicked")
-                        && let Some(pick) = self.picked(id)
-                    {
+                    if let Some(pick) = clicked(&mut args).and_then(|id| self.picked(id)) {
                         heard = Heard::Picked(pick);
                     }
+                    true
+                }
+                // Several at once, which is how Waybar tells of a single one.
+                Some("EventGroup") => {
+                    let events = args.array("(", |args| {
+                        let id = clicked(args.structure());
+                        args.pass_over("v")?;
+                        args.u32().map(|_| id)
+                    });
+                    let mut ids = events.unwrap_or_default().into_iter().flatten();
+                    if let Some(pick) = ids.find_map(|id| self.picked(id)) {
+                        heard = Heard::Picked(pick);
+                    }
+                    answer.array("i", |_| {});
                     true
                 }
                 // Whether to read it again first.
@@ -219,8 +230,17 @@ impl<P: Clone + PartialEq> Tray<P> {
                     answer.bool(!self.panel.read.contains(&id));
                     true
                 }
+                // Which of these to.
                 Some("AboutToShowGroup") => {
-                    answer.array("i", |_| {}).array("i", |_| {});
+                    let mut asked = args.i32s().unwrap_or_default();
+                    asked.retain(|id| !self.panel.read.contains(id));
+                    answer
+                        .array("i", |out| {
+                            for id in asked {
+                                out.i32(id);
+                            }
+                        })
+                        .array("i", |_| {});
                     true
                 }
                 _ => false,
@@ -415,6 +435,13 @@ impl<P: Clone + PartialEq> Tray<P> {
         };
         write(id, entry, entries, &number, out);
     }
+}
+
+/// The entry that an event is about, where it was clicked. What comes after
+/// says nothing more.
+fn clicked(event: &mut In) -> Option<i32> {
+    let id = event.i32()?;
+    (event.string()? == "clicked").then_some(id)
 }
 
 fn write<P>(
@@ -768,6 +795,22 @@ mod tests {
             Ok(Heard::Picked("exit")),
             "and nothing for the greyed out one"
         );
+        // The same as Waybar has it, where the pointer went over another first.
+        let group = [MENU_PATH, MENU, "EventGroup", "a(isvu)", "2"];
+        let hovered = ["1048579", "opened", "i", "0", "7"];
+        let picked = ["1", "clicked", "i", "0", "8"];
+        assert_eq!(busctl(&[&group[..], &hovered, &picked].concat()), "ai 0");
+        assert_eq!(heard.recv_timeout(soon), Ok(Heard::Picked("add")));
+        let shown = [
+            MENU_PATH,
+            MENU,
+            "AboutToShowGroup",
+            "ai",
+            "2",
+            "0",
+            "1048579",
+        ];
+        assert_eq!(busctl(&shown), "aiai 2 0 1048579 0", "a panel yet unknown");
         let layout = busctl(&[MENU_PATH, MENU, "GetLayout", "iias", "2", "-1", "0"]);
         assert!(layout.starts_with("u(ia{sv}av) 2 2 3 "), "{layout}");
         assert!(layout.contains("\"toggle-state\" i 0"), "{layout}");
