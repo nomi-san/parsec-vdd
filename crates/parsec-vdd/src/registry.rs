@@ -37,13 +37,19 @@ pub fn custom_modes() -> Vec<CustomMode> {
     (0..MAX_CUSTOM_MODES)
         .filter_map(|slot| {
             let key = format!(r"{MODES_KEY}\{slot}");
-            Some(CustomMode {
-                width: read_dword(&key, "width")?,
-                height: read_dword(&key, "height")?,
-                hz: read_dword(&key, "hz")?,
-            })
+            custom_mode(
+                read_dword(&key, "width")?,
+                read_dword(&key, "height")?,
+                read_dword(&key, "hz")?,
+            )
         })
         .collect()
+}
+
+/// The mode a slot holds. **One with a zero is an empty slot**: it's no mode, and
+/// ParsecVDisplay 0.45, which took a zero, had slots cleared so.
+fn custom_mode(width: u32, height: u32, hz: u32) -> Option<CustomMode> {
+    (width != 0 && height != 0 && hz != 0).then_some(CustomMode { width, height, hz })
 }
 
 /// The driver's switch for the parent GPU: it ships set, refusing any.
@@ -213,4 +219,22 @@ fn read_dword(key: &str, value: &str) -> Option<u32> {
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CustomMode, custom_mode};
+
+    #[test]
+    fn a_slot_cleared_with_zeros_is_empty() {
+        let mode = CustomMode {
+            width: 2560,
+            height: 1440,
+            hz: 120,
+        };
+        assert_eq!(custom_mode(2560, 1440, 120), Some(mode));
+        for (width, height, hz) in [(0, 0, 0), (2560, 1440, 0), (0, 1440, 120), (2560, 0, 120)] {
+            assert_eq!(custom_mode(width, height, hz), None);
+        }
+    }
 }

@@ -47,35 +47,45 @@ pub struct ParsecForm {
 impl ParsecForm {
     pub fn load() -> Self {
         let saved_modes = parsec::custom_modes();
-        let mut slots: [Slot; parsec::MAX_CUSTOM_MODES] = Default::default();
-        for (slot, mode) in slots.iter_mut().zip(&saved_modes) {
-            *slot = [
-                mode.width.to_string(),
-                mode.height.to_string(),
-                mode.hz.to_string(),
-            ];
-        }
         let saved_parent = parsec::parent_gpu_vendor();
         Self {
-            slots,
+            slots: Self::slots_of(&saved_modes),
             parent: saved_parent,
             saved_modes,
             saved_parent,
         }
     }
 
+    /// The slots as they show these modes.
+    fn slots_of(modes: &[CustomMode]) -> [Slot; parsec::MAX_CUSTOM_MODES] {
+        let mut slots: [Slot; parsec::MAX_CUSTOM_MODES] = Default::default();
+        for (slot, mode) in slots.iter_mut().zip(modes) {
+            *slot = [
+                mode.width.to_string(),
+                mode.height.to_string(),
+                mode.hz.to_string(),
+            ];
+        }
+        slots
+    }
+
     /// The words for `vdd` that save what changed; none when nothing did.
-    /// An error names the slot, from 1, that holds a mode out of bounds.
+    /// An error names the slot, from 1, that holds a mode out of bounds. **The
+    /// slots are judged only once somebody changed one**: whatever was saved
+    /// there before, both drivers' settings are applied with one button.
     pub fn changes(&self) -> Result<Option<Vec<String>>, usize> {
-        let modes = slot_modes(&self.slots)?;
-        let modes: Vec<CustomMode> = modes
-            .into_iter()
-            .map(|mode| CustomMode {
-                width: mode.width,
-                height: mode.height,
-                hz: mode.hz,
-            })
-            .collect();
+        let modes: Vec<CustomMode> = if self.slots == Self::slots_of(&self.saved_modes) {
+            self.saved_modes.clone()
+        } else {
+            slot_modes(&self.slots)?
+                .into_iter()
+                .map(|mode| CustomMode {
+                    width: mode.width,
+                    height: mode.height,
+                    hz: mode.hz,
+                })
+                .collect()
+        };
         let mut words = vec!["custom".to_string()];
         if modes != self.saved_modes {
             if modes.is_empty() {
@@ -667,5 +677,25 @@ mod tests {
             form.changes(),
             Ok(Some(vec!["custom".into(), "2560x1440@144".into()]))
         );
+    }
+
+    /// A mode somebody saved by hand, past what the page takes, holds up
+    /// nothing until its slot is changed.
+    #[test]
+    fn judges_no_slot_that_nobody_changed() {
+        let saved = vec![CustomMode {
+            width: 10240,
+            height: 4320,
+            hz: 60,
+        }];
+        let mut form = ParsecForm {
+            slots: ParsecForm::slots_of(&saved),
+            parent: None,
+            saved_modes: saved,
+            saved_parent: None,
+        };
+        assert_eq!(form.changes(), Ok(None));
+        form.slots[1] = slot("2560", "1440", "144");
+        assert_eq!(form.changes(), Err(1));
     }
 }
