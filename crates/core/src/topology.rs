@@ -3,8 +3,9 @@
 //!
 //! Windows remembers an arrangement for every set of monitors, and puts it back
 //! when the set is there again. So an added display can come up off, as someone
-//! left it once, and Windows 10 can make it, or one that's already there, a
-//! copy of another monitor.
+//! left it once; it can turn a real monitor off, where only the virtual display
+//! was used; and Windows 10 can make it, or one that's already there, a copy of
+//! another monitor.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -124,6 +125,45 @@ impl Before {
             0 => Ok(Settled::Extended),
             error => Err(io::Error::from_raw_os_error(error)),
         }
+    }
+
+    /// Whether a monitor that was on goes off `within` this time, and is still
+    /// connected: Windows put back an arrangement without it, such as "Second
+    /// screen only", which somebody chose once with these same monitors. Once
+    /// `enough` says so, it looks one last time.
+    pub fn goes_dark(&self, within: Duration, enough: impl Fn() -> bool) -> bool {
+        until(within, || {
+            let last = enough();
+            let dark = self.went_dark();
+            (dark || last).then_some(dark)
+        })
+        .unwrap_or(false)
+    }
+
+    /// The same, as it is now.
+    pub fn went_dark(&self) -> bool {
+        paths(QDC_ALL_PATHS).is_some_and(|now| {
+            dark(&self.0.paths, &now)
+                .into_iter()
+                // Windows 10's copies are on, as another adapter's monitors.
+                .any(|(adapter, target)| !is_copy(adapter, target))
+        })
+    }
+
+    /// Have the monitors back that went dark, each as it was, and the display
+    /// that turned them off beside them. Windows remembers that for this set
+    /// of monitors.
+    pub fn light_again(&self) -> io::Result<()> {
+        let failed = |code: u32| io::Error::from_raw_os_error(code.cast_signed());
+        let now = paths(QDC_ONLY_ACTIVE_PATHS).unwrap_or_default();
+        let before = &self.0.paths;
+        let added = now
+            .iter()
+            .find(|path| before.iter().all(|was| to(was) != to(path)))
+            .ok_or_else(|| io::Error::other("no added display"))?;
+        let adapter = joined(added.targetInfo.adapterId);
+        let save = has_real_beside(before, adapter);
+        activate(adapter, added.targetInfo.id, Some(&self.0), save).map_err(failed)
     }
 }
 
@@ -373,15 +413,33 @@ fn has_copies(shown: &[DISPLAYCONFIG_PATH_INFO]) -> bool {
 
 /// A connected monitor is on none of the paths in use.
 fn has_one_off(all: &[DISPLAYCONFIG_PATH_INFO]) -> bool {
-    let monitor =
-        |path: &DISPLAYCONFIG_PATH_INFO| end(path.targetInfo.adapterId, path.targetInfo.id);
-    let on: BTreeSet<_> = all
-        .iter()
-        .filter(|path| path.flags & DISPLAYCONFIG_PATH_ACTIVE != 0)
-        .map(monitor)
-        .collect();
+    let on = lit(all);
     all.iter()
-        .any(|path| path.targetInfo.targetAvailable != 0 && !on.contains(&monitor(path)))
+        .any(|path| path.targetInfo.targetAvailable != 0 && !on.contains(&to(path)))
+}
+
+/// The monitors that were on `before`, are still connected, and are on none of
+/// the paths in use of `all` there could be now: each its adapter and target.
+fn dark(before: &[DISPLAYCONFIG_PATH_INFO], all: &[DISPLAYCONFIG_PATH_INFO]) -> Vec<(u64, u32)> {
+    let on = lit(all);
+    let connected: BTreeSet<_> = all
+        .iter()
+        .filter(|path| path.targetInfo.targetAvailable != 0)
+        .map(to)
+        .collect();
+    before
+        .iter()
+        .filter(|path| connected.contains(&to(path)) && !on.contains(&to(path)))
+        .map(|path| (joined(path.targetInfo.adapterId), path.targetInfo.id))
+        .collect()
+}
+
+/// The monitors on the paths in use.
+fn lit(all: &[DISPLAYCONFIG_PATH_INFO]) -> BTreeSet<(i32, u32, u32)> {
+    all.iter()
+        .filter(|path| path.flags & DISPLAYCONFIG_PATH_ACTIVE != 0)
+        .map(to)
+        .collect()
 }
 
 /// Make the display `\\.\DISPLAYn` the primary one: every picture moves by
@@ -471,6 +529,11 @@ pub fn source_name(path: &DISPLAYCONFIG_PATH_INFO) -> String {
 /// A picture or a monitor: each adapter numbers its own.
 fn end(adapter: LUID, id: u32) -> (i32, u32, u32) {
     (adapter.HighPart, adapter.LowPart, id)
+}
+
+/// The monitor a path leads to.
+fn to(path: &DISPLAYCONFIG_PATH_INFO) -> (i32, u32, u32) {
+    end(path.targetInfo.adapterId, path.targetInfo.id)
 }
 
 /// Whether a path leads to the monitor at `adapter`'s `target`.
@@ -649,6 +712,34 @@ mod tests {
         // SAFETY: made above, and no thread is on it any more.
         unsafe { CloseDesktop(desktop) };
         assert!(!may);
+    }
+
+    /// Windows put back "Second screen only": the panel is connected and on no
+    /// path in use, where it was on before the display came.
+    #[test]
+    fn sees_a_monitor_the_add_turned_off() {
+        let before = [path((1, 0), PANEL, true)];
+        let beside = [path((1, 0), PANEL, true), path((2, 0), VIRTUAL, true)];
+        assert!(dark(&before, &beside).is_empty());
+        let mut only = [path((1, 0), PANEL, false), path((2, 0), VIRTUAL, true)];
+        assert_eq!(dark(&before, &only), [(1, 0x100)]);
+        // Off already, as someone had it: not the add's doing.
+        assert!(dark(&[], &only).is_empty());
+        // Unplugged meanwhile, or a laptop's lid closed: gone, not dark.
+        only[0].targetInfo.targetAvailable = 0;
+        assert!(dark(&before, &only).is_empty());
+    }
+
+    /// The next add doesn't wait for the last one's watch to end.
+    #[test]
+    fn watches_no_longer_than_told() {
+        let before = Before(Layout {
+            paths: Vec::new(),
+            modes: Vec::new(),
+        });
+        let start = Instant::now();
+        assert!(!before.goes_dark(Duration::from_secs(60), || true));
+        assert!(start.elapsed() < Duration::from_secs(30));
     }
 
     /// The display is lit from its own adapter's first free picture, and Windows

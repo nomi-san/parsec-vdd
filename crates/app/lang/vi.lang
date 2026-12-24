@@ -96,3 +96,4 @@ t_open_page = Mở trang
 t_turn_on = Bật màn hình này
 t_not_from_here = không thể từ phiên này
 t_msg_no_desktop = Lúc này Windows không cho chương trình nào ở đây thay đổi màn hình: PC đang khóa, hoặc phiên này không phải phiên đang hiện trên màn hình của PC, như khi dùng Remote Desktop.
+t_msg_monitor_back = Windows đã tắt màn hình của bạn và chỉ hiện trên màn hình mới, như nó đã ghi nhớ cho các màn hình này. ParsecDisplay đã bật lại màn hình của bạn.\n\nNếu chỉ muốn dùng màn hình ảo, hãy chọn "Chỉ hiển thị trên" số của nó trong cài đặt màn hình của Windows.

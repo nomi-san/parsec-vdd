@@ -3,6 +3,8 @@
 //! the service's to keep, never the app's.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -49,6 +51,8 @@ const RESTART_NEEDED: u32 = 3010;
 const MODEL_CHECK: Duration = Duration::from_secs(10);
 /// How long a burst of display changes settles before the window looks.
 const SETTLE: Duration = Duration::from_millis(150);
+/// How long after an add a monitor that goes off went off for it.
+const GOES_DARK: Duration = Duration::from_secs(2);
 /// How long leaving waits for the mirrors' threads.
 const MIRRORS_END: Duration = Duration::from_secs(1);
 const REPOSITORY: &str = "https://github.com/nomi-san/parsec-vdd";
@@ -77,6 +81,9 @@ pub enum UserEvent {
     Shot(Result<PathBuf, String>),
     /// A display's rename ended, or why it failed.
     Renamed(Result<(), String>),
+    /// Windows had turned a monitor off for an added display, and it's on
+    /// again.
+    LitAgain,
 }
 
 pub fn run() -> i32 {
@@ -163,8 +170,22 @@ struct App {
     /// The driver an install is running for: ours, or the service for Parsec
     /// VDD.
     installing: Option<DriverKind>,
-    /// Puts the desktop right after the last add.
-    settling: Option<JoinHandle<()>>,
+    settling: Option<Settling>,
+}
+
+/// What puts the desktop right after an add.
+struct Settling {
+    thread: JoinHandle<()>,
+    /// The next add is due: no more waiting for a monitor that may go off.
+    enough: Arc<AtomicBool>,
+}
+
+impl Settling {
+    /// Let it end now, what's left to put right included.
+    fn finish(self) {
+        self.enough.store(true, Ordering::Relaxed);
+        let _ = self.thread.join();
+    }
 }
 
 impl App {
@@ -846,17 +867,23 @@ impl App {
         // What Windows made of the last add isn't someone's choice: let it be
         // put right first.
         if let Some(settling) = self.settling.take() {
-            let _ = settling.join();
+            settling.finish();
         }
-        // Our own driver's controller sees to it itself.
-        let before = (kind == DriverKind::Parsec)
-            .then(topology::before_add)
-            .flatten();
+        let before = topology::before_add();
         match driver.add(None) {
             Ok(index) => {
                 info!("Added {} display {index}", driver.kind().name());
-                self.settling = before
-                    .map(|before| thread::spawn(move || settled(parsec::settle(&before, index))));
+                let proxy = self.proxy.clone();
+                self.settling = before.map(|before| {
+                    let enough = Arc::new(AtomicBool::new(false));
+                    let told = enough.clone();
+                    let thread = thread::spawn(move || {
+                        if settle(&before, kind, index, || told.load(Ordering::Relaxed)) {
+                            let _ = proxy.send_event(UserEvent::LitAgain);
+                        }
+                    });
+                    Settling { thread, enough }
+                });
             }
             Err(error) => dialog::warn(self.owner(), &drivers::message(&*driver, &error, true)),
         }
@@ -1239,6 +1266,12 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::PointerBack => self.bring_pointer_back(),
             UserEvent::Shot(taken) => self.shot(taken),
             UserEvent::Renamed(result) => self.renamed(result),
+            UserEvent::LitAgain => {
+                // Nothing is drawn behind the words: have the new display there.
+                self.refresh_model();
+                self.redraw(event_loop);
+                dialog::info(self.owner(), "ParsecDisplay", &t("t_msg_monitor_back"));
+            }
         }
     }
 
@@ -1429,14 +1462,39 @@ pub(crate) fn find(target: Target) -> Option<vdd_core::VirtualDisplay> {
         .find(|display| display.index == target.index && !display.device_name.is_empty())
 }
 
-fn settled(result: std::io::Result<Settled>) {
-    match result {
-        Ok(Settled::AsItCame) => {}
-        Ok(Settled::TurnedOn) => info!("The display came up off: turned it on"),
-        Ok(Settled::Extended) => {
-            info!("The add made a monitor a copy of another: extended the desktop");
+/// Have the display just added on, beside every monitor there was before it:
+/// true where Windows had turned one of those off, and it's on again. The
+/// person who adds a display here sits at that monitor, and would be left with
+/// a dark one. Once `enough` says so, it waits no longer for one to go off.
+fn settle(
+    before: &topology::Before,
+    kind: DriverKind,
+    index: u32,
+    enough: impl Fn() -> bool,
+) -> bool {
+    // Our own driver's controller sees to it itself.
+    if kind == DriverKind::Parsec {
+        match parsec::settle(before, index) {
+            Ok(Settled::AsItCame) => {}
+            Ok(Settled::TurnedOn) => info!("The display came up off: turned it on"),
+            Ok(Settled::Extended) => {
+                info!("The add made a monitor a copy of another: extended the desktop");
+            }
+            Err(error) => warn!("Can't turn it on or extend the desktop ({error})"),
         }
-        Err(error) => warn!("Can't turn it on or extend the desktop ({error})"),
+    }
+    if !before.goes_dark(GOES_DARK, enough) {
+        return false;
+    }
+    match before.light_again() {
+        Ok(()) => {
+            info!("Windows turned a monitor off for the display, as it remembered: on again");
+            true
+        }
+        Err(error) => {
+            warn!("Can't turn a monitor on again ({error})");
+            false
+        }
     }
 }
 

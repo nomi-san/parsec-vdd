@@ -186,10 +186,7 @@ vdd [--driver parsec|idd] command [args...]
     fn add(flag: Option<DriverKind>, args: &[String]) -> Result<i32, String> {
         let name = words(args, 1);
         let driver = chosen_for_add(flag);
-        // Our own driver's controller sees to it itself.
-        let before = (driver.kind() == DriverKind::Parsec)
-            .then(topology::before_add)
-            .flatten();
+        let before = topology::before_add();
         let index = driver
             .add(name.as_deref())
             .map_err(|error| match (driver.kind(), error) {
@@ -208,14 +205,28 @@ vdd [--driver parsec|idd] command [args...]
                 (_, error) => text(error),
             })?;
         println!("Added a virtual display with index {index}.");
-        if !topology::may_arrange() {
-            println!(
-                "The PC is locked, or this session isn't the one on its screen (Remote \
-                 Desktop, SSH), so Windows chooses the display's mode and place."
-            );
-        }
-        if let Some(Err(error)) = before.map(|before| parsec::settle(&before, index)) {
+        let Some(before) = before else {
+            if !topology::may_arrange() {
+                println!(
+                    "The PC is locked, or this session isn't the one on its screen (Remote \
+                     Desktop, SSH), so Windows chooses the display's mode and place."
+                );
+            }
+            return Ok(index as i32);
+        };
+        // Our own driver's controller sees to it itself.
+        if driver.kind() == DriverKind::Parsec
+            && let Err(error) = parsec::settle(&before, index)
+        {
             println!("Warning: could not turn it on or extend the desktop ({error}).");
+        }
+        // Left so, as a script may count on what Windows remembers; the app,
+        // where a person sits at the monitor, turns it on again.
+        if before.went_dark() {
+            println!(
+                "Warning: Windows turned another monitor off, as it remembers for these \
+                 displays. To have it back, press Win+P and choose Extend."
+            );
         }
         Ok(index as i32)
     }

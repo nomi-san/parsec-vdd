@@ -100,9 +100,9 @@ mod tests {
         // the settings page's, the mirrors' and their menu's, the drivers',
         // the service's install, the word before Windows' driver prompt, the
         // one on a copy with parts missing, the two while installing, Linux'
-        // own, why nothing can be changed from another session, and the two on
-        // a display that's off.
-        assert_eq!(table.len(), 98);
+        // own, why nothing can be changed from another session, the two on a
+        // display that's off, and the one on a monitor Windows turned off.
+        assert_eq!(table.len(), 99);
         assert_eq!(table["t_add_display"], "Add display");
         assert!(table["t_msg_update_available"].contains('\n'));
         assert_eq!(
