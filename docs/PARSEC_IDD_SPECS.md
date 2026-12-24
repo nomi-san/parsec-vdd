@@ -181,14 +181,14 @@ administrator with **Capture Global Win32** on. The driver's lines begin with `p
 6E 50 61 72 73 65 63 56  44 41 00 00 00 10 00 00
 00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 10
 00 00 00 00 00 00 00 00  00 00 00 00 00 00 01 53
-02 03 0F 00 E3 05 80 00  E6 06 05 01 8A 8A 00 00
+02 03 15 81 42 90 01 E2  00 4A E3 05 80 00 E6 06
+05 01 8A 8A 00 00 00 00  00 00 00 00 00 00 00 00
 00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00
 00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00
 00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00
 00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00
 00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00
-00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00
-00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 7E
+00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 F8
 ```
 
 Notes:
@@ -197,4 +197,4 @@ Notes:
   so Windows knows each display again and keeps its place and scale.
 - The second half says that the display can do HDR. Older Windows gets the first half alone,
   with `A5` for `B5` and, at its end, `00 64` for `01 53`.
-- Modes aren't in the EDID. The driver gives Windows its list beside it.
+- The modes to pick from aren't in the EDID. The driver gives Windows its list beside it.
