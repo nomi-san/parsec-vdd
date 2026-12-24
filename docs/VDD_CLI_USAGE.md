@@ -374,6 +374,16 @@ loses sight of it for certain. Where that can't be done, as from outside the des
 session, the command warns and exits with 1: set another mode for that display, or
 remove it.
 
+### Logs
+
+When something goes wrong, look here, and send these along when you report it:
+
+- `%LOCALAPPDATA%\ParsecDisplay\app.log`: what the app did.
+- `%ProgramData%\ParsecDisplay\service\service.log`: what the service did.
+  `vdd service status` shows its latest lines.
+- parsec-idd writes no file. [Its page](./PARSEC_IDD_SPECS.md#driver-implementation) says
+  how to watch it.
+
 ### Querying version
 
 Query the driver status and version.
