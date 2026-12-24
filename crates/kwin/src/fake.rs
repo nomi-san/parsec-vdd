@@ -10,9 +10,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use vdd_core::Mode;
+use vdd_session::wayland::{Args, Event, Reader, Wire};
 
 use crate::kwin::KWin;
-use crate::wire::{Args, Event, Reader, Wire};
 
 /// The versions that differ in how they are talked to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -198,7 +198,7 @@ impl Fake {
         };
         thread::spawn(move || {
             let mut server = Server {
-                wire: Wire::new(far).unwrap(),
+                wire: Wire::new(far, "KWin's client").unwrap(),
                 state,
                 number,
                 objects: HashMap::new(),

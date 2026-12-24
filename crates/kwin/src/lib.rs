@@ -8,7 +8,6 @@ mod kwin;
 mod modes;
 pub mod permission;
 mod shot;
-mod wire;
 
 /// A made-up KWin, for tests.
 #[cfg(any(test, feature = "fake"))]

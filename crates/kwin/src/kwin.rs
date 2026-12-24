@@ -19,14 +19,13 @@
 use std::collections::{BTreeMap, HashMap};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use vdd_core::{Mode, Orientation};
-use vdd_session::{Fault, folders};
+use vdd_session::Fault;
+use vdd_session::wayland::{Args, Event, Reader, Wire, sockets};
 
 use crate::modes;
-use crate::wire::{Args, Event, Reader, Wire};
 
 /// How long KWin may take to answer.
 const ANSWER: Duration = Duration::from_secs(5);
@@ -110,11 +109,6 @@ mod op {
 const POINTER_HIDDEN: u32 = 1;
 /// The capability of an output that takes custom modes.
 const CUSTOM_MODES: u32 = 0x2000;
-
-/// The connection failed.
-pub(crate) fn lost(error: std::io::Error) -> Fault {
-    Fault::Lost(format!("KWin is gone ({error})"))
-}
 
 /// One of KWin's outputs: a monitor, or a virtual display.
 #[derive(Debug, Clone, Default)]
@@ -230,7 +224,7 @@ impl KWin {
     /// The same over a connected stream, to whatever compositor.
     pub(crate) fn over(stream: UnixStream) -> Result<Self, Fault> {
         let mut kwin = Self {
-            wire: Wire::new(stream)?,
+            wire: Wire::new(stream, "KWin")?,
             registry: 0,
             objects: HashMap::new(),
             management: None,
@@ -688,33 +682,6 @@ impl Output {
 /// What KWin calls a virtual display of this name.
 pub fn output_name(name: &str) -> String {
     format!("Virtual-{name}")
-}
-
-/// The sockets a compositor of this user's session may be at.
-fn sockets() -> Vec<PathBuf> {
-    let folder = folders::runtime();
-    if let Some(named) = std::env::var_os("WAYLAND_DISPLAY").filter(|name| !name.is_empty()) {
-        let named = PathBuf::from(named);
-        return match folder {
-            Some(folder) if named.is_relative() => vec![folder.join(named)],
-            _ => vec![named],
-        };
-    }
-    let mut found: Vec<PathBuf> = folder
-        .and_then(|folder| std::fs::read_dir(folder).ok())
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            name.strip_prefix("wayland-")
-                .is_some_and(|number| number.bytes().all(|b| b.is_ascii_digit()))
-        })
-        .map(|entry| entry.path())
-        .collect();
-    found.sort();
-    found
 }
 
 #[cfg(test)]

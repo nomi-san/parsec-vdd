@@ -11,6 +11,7 @@ pub mod logfile;
 pub mod menu;
 mod socket;
 pub mod tray;
+pub mod wayland;
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;

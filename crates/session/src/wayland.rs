@@ -5,11 +5,10 @@
 
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::time::Instant;
 
-use vdd_session::{Fault, Socket};
-
-use crate::kwin;
+use crate::{Fault, Socket, folders};
 
 /// A message's fixed part: the object, then its size and its opcode.
 const HEADER: usize = 8;
@@ -18,6 +17,8 @@ const HEADER: usize = 8;
 #[derive(Debug)]
 pub struct Wire {
     socket: Socket,
+    /// The compositor's name, for a person.
+    other: &'static str,
     next: u32,
 }
 
@@ -30,9 +31,11 @@ pub struct Event {
 }
 
 impl Wire {
-    pub fn new(stream: UnixStream) -> Result<Self, Fault> {
+    /// Over a stream to the compositor that people know as `other`.
+    pub fn new(stream: UnixStream, other: &'static str) -> Result<Self, Fault> {
         Ok(Self {
-            socket: Socket::new(stream).map_err(kwin::lost)?,
+            socket: Socket::new(stream).map_err(|error| lost(other, &error))?,
+            other,
             // Object 1 is the connection itself.
             next: 2,
         })
@@ -48,12 +51,14 @@ impl Wire {
 
     pub fn send(&mut self, object: u32, opcode: u16, args: &Args) -> Result<(), Fault> {
         let size = u16::try_from(HEADER + args.0.len())
-            .map_err(|_| Fault::Refused("That's too long for KWin.".into()))?;
+            .map_err(|_| Fault::Refused(format!("That's too long for {}.", self.other)))?;
         let mut message = object.to_ne_bytes().to_vec();
         let packed = u32::from(size) << 16 | u32::from(opcode);
         message.extend_from_slice(&packed.to_ne_bytes());
         message.extend_from_slice(&args.0);
-        self.socket.write(&message).map_err(kwin::lost)
+        self.socket
+            .write(&message)
+            .map_err(|error| lost(self.other, &error))
     }
 
     /// The next event of what has come, if it's all there.
@@ -64,7 +69,8 @@ impl Wire {
         };
         let size = (packed >> 16) as usize;
         if size < HEADER {
-            return Err(Fault::Lost("KWin sent what is no message".into()));
+            let other = self.other;
+            return Err(Fault::Lost(format!("{other} sent what is no message")));
         }
         if self.socket.pending().len() < size {
             return Ok(None);
@@ -80,8 +86,15 @@ impl Wire {
 
     /// Wait until `deadline` for more to come: false when nothing did.
     pub fn read(&mut self, deadline: Instant) -> Result<bool, Fault> {
-        self.socket.read(deadline).map_err(kwin::lost)
+        self.socket
+            .read(deadline)
+            .map_err(|error| lost(self.other, &error))
     }
+}
+
+/// The connection failed.
+fn lost(other: &str, error: &std::io::Error) -> Fault {
+    Fault::Lost(format!("{other} is gone ({error})"))
 }
 
 impl AsFd for Wire {
@@ -151,6 +164,35 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// The sockets a compositor of this user's session may be at: the one
+/// `$WAYLAND_DISPLAY` names, else every one there is, as a shell over SSH
+/// lacks the variable.
+pub fn sockets() -> Vec<PathBuf> {
+    let folder = folders::runtime();
+    if let Some(named) = std::env::var_os("WAYLAND_DISPLAY").filter(|name| !name.is_empty()) {
+        let named = PathBuf::from(named);
+        return match folder {
+            Some(folder) if named.is_relative() => vec![folder.join(named)],
+            _ => vec![named],
+        };
+    }
+    let mut found: Vec<PathBuf> = folder
+        .and_then(|folder| std::fs::read_dir(folder).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.strip_prefix("wayland-")
+                .is_some_and(|number| number.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .map(|entry| entry.path())
+        .collect();
+    found.sort();
+    found
+}
+
 #[cfg(test)]
 impl Args {
     pub fn bytes(&self) -> &[u8] {
@@ -188,7 +230,7 @@ mod tests {
     #[test]
     fn takes_an_event_once_all_of_it_came() {
         let (near, mut far) = UnixStream::pair().unwrap();
-        let mut wire = Wire::new(near).unwrap();
+        let mut wire = Wire::new(near, "It").unwrap();
         let soon = || Instant::now() + Duration::from_millis(20);
         let mut message = 5u32.to_ne_bytes().to_vec();
         message.extend_from_slice(&(12u32 << 16 | 3).to_ne_bytes());
@@ -202,12 +244,15 @@ mod tests {
         assert_eq!((event.object, event.opcode), (5, 3));
         assert_eq!(Reader::new(&event.body).u32(), Some(42));
         assert_eq!(wire.event(), Ok(None));
+        drop(far);
+        let gone = wire.read(soon()).unwrap_err();
+        assert!(matches!(&gone, Fault::Lost(why) if why.starts_with("It is gone")));
     }
 
     #[test]
     fn numbers_objects_one_after_another() {
         let (near, _far) = UnixStream::pair().unwrap();
-        let mut wire = Wire::new(near).unwrap();
+        let mut wire = Wire::new(near, "It").unwrap();
         assert_eq!([wire.allocate(), wire.allocate()], [2, 3]);
     }
 }
