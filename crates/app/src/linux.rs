@@ -1,4 +1,4 @@
-//! The app on Linux, for KDE Plasma's own virtual displays: one event loop
+//! The app on Linux, for the desktop's own virtual displays: one event loop
 //! for the life of the process, holding the window while it's open, and a
 //! thread beside it with the tray ([`desk`]). The displays are the background
 //! `vdd`'s to keep, never the app's.
@@ -124,13 +124,15 @@ pub fn run() -> i32 {
     again(open)
 }
 
-/// Have GNOME know the app's name and icon. KDE has them from the window.
+/// Have GNOME, and the bars that people have on Hyprland, know the app's name
+/// and icon. KDE has them from the window.
 fn introduce() {
-    let gnome = Desktop
+    let by_file = [DriverKind::Mutter, DriverKind::Hyprland];
+    let wanted = Desktop
         .about()
-        .is_ok_and(|about| about.driver == DriverKind::Mutter);
-    if gnome && let Err(error) = desktop_file::settle() {
-        warn!("GNOME won't know the app's name and icon ({error})");
+        .is_ok_and(|about| by_file.contains(&about.driver));
+    if wanted && let Err(error) = desktop_file::settle() {
+        warn!("The desktop won't know the app's name and icon ({error})");
     }
 }
 
@@ -335,6 +337,10 @@ impl App {
                 why_not: None,
                 hint,
             },
+            no_settings: self
+                .about
+                .as_ref()
+                .is_some_and(|about| about.driver == DriverKind::Hyprland),
         };
         let settings = Settings::load();
         let standing = Standing {
@@ -505,6 +511,9 @@ impl App {
             Pick::Rate(hz) => self.set_mode(display, mode(None, Some(hz))),
             Pick::Turn(to) => self.work(What::Changed, move || {
                 Desktop.turn(&display, to).map_err(words)
+            }),
+            Pick::Scale(to) => self.work(What::Changed, move || {
+                Desktop.set_scale(&display, to).map(drop).map_err(words)
             }),
             Pick::Primary => self.work(What::Changed, move || {
                 Desktop.make_primary(&display).map_err(words)

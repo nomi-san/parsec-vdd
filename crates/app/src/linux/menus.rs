@@ -2,8 +2,8 @@
 
 use std::cmp::Reverse;
 
-use vdd_core::{Mode, Orientation, VirtualDisplay};
-use vdd_desktop::Offer;
+use vdd_core::{DriverKind, Mode, Orientation, VirtualDisplay};
+use vdd_desktop::{Offer, Scale};
 use vdd_session::menu::Entry;
 
 use crate::i18n::{self, t};
@@ -20,6 +20,7 @@ pub enum Pick {
     Custom,
     Rate(u32),
     Turn(Orientation),
+    Scale(Scale),
     Screenshot,
     Primary,
     /// Open the box that gives the display a name.
@@ -60,10 +61,24 @@ pub fn display(display: &VirtualDisplay, offer: &Offer) -> Vec<Entry<Pick>> {
         Entry::below(t("t_resolution"), resolution).enabled(on),
         Entry::below(t("t_refresh_rate"), rates).enabled(on),
         Entry::below(t("t_orientation"), turns).enabled(on),
+    ];
+    // Where the desktop has no settings of its own for it.
+    if let Some(scales) = &offer.scales {
+        let entry = |scale: &Scale| {
+            Entry::pick(scale.to_string(), Pick::Scale(*scale)).ticked(*scale == scales.now)
+        };
+        let scales = scales.offered.iter().map(entry).collect();
+        menu.push(Entry::below(t("t_scale"), scales).enabled(on));
+    }
+    menu.extend([
         Entry::Line,
         Entry::pick(t("t_take_screenshot"), Pick::Screenshot).enabled(on),
-        Entry::pick(t("t_set_primary"), Pick::Primary).enabled(on && !display.primary),
-    ];
+    ]);
+    // Hyprland has no primary monitor.
+    if display.driver != DriverKind::Hyprland {
+        let primary = Entry::pick(t("t_set_primary"), Pick::Primary);
+        menu.push(primary.enabled(on && !display.primary));
+    }
     if display.driver.names_displays() {
         menu.push(Entry::pick(t("t_rename"), Pick::Rename));
     }
@@ -165,6 +180,7 @@ pub fn tray(standing: Standing) -> Vec<Entry<TrayPick>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vdd_desktop::Scales;
 
     const fn mode(width: u32, height: u32, hz: u32) -> Mode {
         Mode { width, height, hz }
@@ -210,7 +226,7 @@ mod tests {
             scales: None,
         };
         let mut one = VirtualDisplay {
-            driver: vdd_core::DriverKind::Kwin,
+            driver: DriverKind::Kwin,
             index: 1,
             device_name: "Virtual-ParsecDisplay-1".into(),
             number: 1,
@@ -240,8 +256,34 @@ mod tests {
         assert!(enabled(&menu, Pick::Rename) && enabled(&menu, Pick::Remove));
         assert!(matches!(menu[3], Entry::Below { enabled: false, .. }));
         // GNOME has no names for them.
-        one.driver = vdd_core::DriverKind::Mutter;
+        one.driver = DriverKind::Mutter;
         let menu = display(&one, &offer);
         assert!(!enabled(&menu, Pick::Rename) && enabled(&menu, Pick::Remove));
+        // Hyprland neither, nor a primary monitor, nor settings for the scale.
+        one.driver = DriverKind::Hyprland;
+        one.active = true;
+        let scales = Scales {
+            now: Scale::DOUBLE,
+            offered: vec![Scale::PLAIN, Scale::DOUBLE],
+        };
+        let offer = Offer {
+            scales: Some(scales),
+            ..offer
+        };
+        let menu = display(&one, &offer);
+        assert!(!enabled(&menu, Pick::Primary) && !enabled(&menu, Pick::Rename));
+        let Entry::Below { entries, .. } = &menu[6] else {
+            panic!("the scales come after the orientation");
+        };
+        let ticked = |entry: &Entry<Pick>| {
+            matches!(
+                entry,
+                Entry::Pick {
+                    ticked: Some(true),
+                    ..
+                }
+            )
+        };
+        assert!(!ticked(&entries[0]) && ticked(&entries[1]));
     }
 }

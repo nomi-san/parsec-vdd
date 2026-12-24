@@ -88,6 +88,8 @@ pub struct Model {
     pub label: String,
     /// Adding on the driver new displays go on.
     pub adder: Adder,
+    /// The desktop has no settings for its displays, so there's no button.
+    pub no_settings: bool,
     /// The add button's menu: each installed driver, and ours to install when
     /// it's missing, the driver new displays go on first.
     #[cfg(windows)]
@@ -444,10 +446,12 @@ fn buttons(ui: &Ui, textures: &Textures, model: &Model, actions: &mut Vec<Action
     // Without the settings page, the two beside its button move up to the add
     // button.
     let left = if cfg!(windows) { 426.0 } else { 551.0 };
-    let settings = button(ui, place(left, 42.0), "settings", true);
-    picture(ui, settings.rect, textures.settings.id(), true);
-    if settings.clicked() {
-        actions.push(Action::DisplaySettings);
+    if !model.no_settings {
+        let settings = button(ui, place(left, 42.0), "settings", true);
+        picture(ui, settings.rect, textures.settings.id(), true);
+        if settings.clicked() {
+            actions.push(Action::DisplaySettings);
+        }
     }
     let sync = button(ui, place(left + 52.0, 42.0), "sync", true);
     picture(ui, sync.rect, textures.sync.id(), true);
