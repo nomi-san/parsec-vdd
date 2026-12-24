@@ -54,14 +54,17 @@ pub fn display(display: &VirtualDisplay, offer: &Offer) -> Vec<Entry<Pick>> {
         .into_iter()
         .map(|(to, key)| Entry::pick(t(key), Pick::Turn(to)).ticked(to == display.orientation))
         .collect();
-    let mut menu = vec![
-        Entry::title(name),
-        Entry::title(&display.device_name),
+    let mut menu = vec![Entry::title(name)];
+    // On Hyprland it has no other name.
+    if name != display.device_name {
+        menu.push(Entry::title(&display.device_name));
+    }
+    menu.extend([
         Entry::Line,
         Entry::below(t("t_resolution"), resolution).enabled(on),
         Entry::below(t("t_refresh_rate"), rates).enabled(on),
         Entry::below(t("t_orientation"), turns).enabled(on),
-    ];
+    ]);
     // Where the desktop has no settings of its own for it.
     if let Some(scales) = &offer.scales {
         let entry = |scale: &Scale| {
@@ -263,6 +266,8 @@ mod tests {
         assert!(!enabled(&menu, Pick::Rename) && enabled(&menu, Pick::Remove));
         // Hyprland neither, nor a primary monitor, nor settings for the scale.
         one.driver = DriverKind::Hyprland;
+        one.device_name = "ParsecDisplay-1".into();
+        one.monitor_name = Some(one.device_name.clone());
         one.active = true;
         let scales = Scales {
             now: Scale::DOUBLE,
@@ -274,7 +279,8 @@ mod tests {
         };
         let menu = display(&one, &offer);
         assert!(!enabled(&menu, Pick::Primary) && !enabled(&menu, Pick::Rename));
-        let Entry::Below { entries, .. } = &menu[6] else {
+        assert_eq!(menu[..2], [Entry::title("ParsecDisplay-1"), Entry::Line]);
+        let Entry::Below { entries, .. } = &menu[5] else {
             panic!("the scales come after the orientation");
         };
         let ticked = |entry: &Entry<Pick>| {
