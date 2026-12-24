@@ -482,6 +482,7 @@ impl Server {
             }
             (Obj::Memory, 0) => drop(self.objects.insert(args.u32()?, Obj::Pool)),
             (Obj::Pool, 0) => drop(self.objects.insert(args.u32()?, Obj::Buffer)),
+            (Obj::Pool, 1) => drop(self.objects.remove(&request.object)),
             (Obj::Places, 1) => {
                 let (place, output) = (args.u32()?, args.u32()?);
                 let Obj::Output(number) = self.objects.get(&output)?.clone() else {
@@ -520,11 +521,23 @@ impl Server {
             (Obj::Configuration(_), 4) => {
                 self.objects.remove(&request.object);
             }
-            (Obj::Copies, 1) => {
-                let copy = args.u32()?;
+            (Obj::Copies, opcode @ (0 | 1)) => {
+                let (copy, _pointer, output) = (args.u32()?, args.u32()?, args.u32()?);
+                let Obj::Output(number) = self.objects.get(&output)?.clone() else {
+                    panic!("a copy is an output's");
+                };
+                let (mut width, mut height) = self.told.get(&number)?.mode.0;
+                let upright = self.state.lock().unwrap().version == V0_57;
+                if upright && !self.told[&number].transform.is_multiple_of(2) {
+                    (width, height) = (height, width);
+                }
+                // The rest is a region, which is always one pixel here.
+                if opcode == 1 {
+                    (width, height) = (1, 1);
+                }
                 self.objects.insert(copy, Obj::Copy);
-                let layout = Args::default().u32(1).u32(1).u32(1).u32(4);
-                self.say(copy, 0, layout)?;
+                let layout = Args::default().u32(1).u32(width).u32(height);
+                self.say(copy, 0, layout.u32(width * 4))?;
             }
             (Obj::Copy, 0) => {
                 assert_eq!(self.objects.get(&args.u32()?), Some(&Obj::Buffer));
@@ -573,8 +586,11 @@ impl Server {
         self.stirred = false;
         self.tell()?;
         for object in waiting {
-            if matches!(self.objects.get(&object), Some(Obj::Configuration(_))) {
-                self.say(object, 0, Args::default())?;
+            match self.objects.get(&object) {
+                Some(Obj::Configuration(_)) => self.say(object, 0, Args::default())?,
+                // With the time it was made.
+                Some(Obj::Copy) => self.say(object, 2, Args::default().u32(0).u32(0).u32(0))?,
+                _ => {}
             }
         }
         Some(())

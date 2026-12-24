@@ -99,7 +99,8 @@ fn has_outputs_as_the_made_up_one_does() {
         hyprctl(&awake);
     }
 
-    // However it's turned, every program hears of it.
+    // However it's turned, it's pictured as a person would see it, and every
+    // program hears of it.
     let mut other = Hyprland::found().unwrap();
     for quarters in [2, 3, 0, 1] {
         let to = Orientation::from_raw(quarters);
@@ -110,6 +111,13 @@ fn has_outputs_as_the_made_up_one_does() {
         quick(&mut hyprland, turn);
         other.refresh().unwrap();
         assert_eq!(other.output(ONE).unwrap().orientation, to);
+        let (width, height) = [(1280, 720), (720, 1280)][quarters as usize % 2];
+        let asked = Instant::now();
+        let picture = Hyprland::found().unwrap().capture(ONE).unwrap();
+        println!("a picture: {:?}", asked.elapsed());
+        assert_eq!((picture.width, picture.height), (width, height), "{to:?}");
+        assert_eq!(picture.rgba.len(), 1280 * 720 * 4);
+        assert!(picture.rgba.chunks(4).all(|pixel| pixel[3] == 255));
     }
 
     // What was set holds through a reload of the configuration.

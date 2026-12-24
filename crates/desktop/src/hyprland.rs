@@ -99,8 +99,8 @@ impl Compositor for Hypr {
         })
     }
 
-    fn capture(&mut self, _: &str) -> Result<Picture, Fault> {
-        Err(Fault::Refused("There are no pictures here yet.".into()))
+    fn capture(&mut self, output: &str) -> Result<Picture, Fault> {
+        self.hyprland.capture(output)
     }
 
     fn may_add(&self) -> bool {

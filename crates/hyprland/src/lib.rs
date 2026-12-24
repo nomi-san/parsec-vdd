@@ -8,6 +8,7 @@ mod commands;
 mod hyprland;
 mod instance;
 mod scale;
+mod shot;
 
 /// A made-up Hyprland, for tests.
 #[cfg(any(test, feature = "fake"))]

@@ -19,23 +19,30 @@
 //! [`Hyprland::remove`].
 
 use std::collections::{BTreeMap, HashMap};
+use std::fs::File;
+use std::io::Read;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rustix::fs::{MemfdFlags, ftruncate, memfd_create};
 use vdd_core::{Mode, Orientation};
-use vdd_session::Fault;
 use vdd_session::wayland::{Args, Event, Reader, Wire};
+use vdd_session::{Fault, Picture};
 
 use crate::commands::Commands;
 use crate::instance::{self, Instance};
 use crate::scale::Scale;
+use crate::shot::{Layout, turned};
 
 /// How long Hyprland may take to answer.
 const ANSWER: Duration = Duration::from_secs(5);
+/// And to make a picture: some people have it ask them first, for each program.
+const PICTURED: Duration = Duration::from_secs(25);
 /// The oldest one that is known to work as is said above.
 const OLDEST: (u32, u32) = (0, 53);
+/// The first one whose pictures are the right way up.
+const TURNS_PICTURES: (u32, u32) = (0, 57);
 /// The first one that lets the pointer to where outputs moved.
 const FOLLOWS_MOVES: (u32, u32) = (0, 55);
 /// The output Hyprland makes by itself where there is no other: nobody's.
@@ -100,19 +107,24 @@ mod op {
     pub const SET_TRANSFORM: u16 = 3;
     pub const SET_SCALE: u16 = 4;
     // zwlr_screencopy_manager_v1, and the copy it makes
+    pub const COPY_OUTPUT: u16 = 0;
     pub const COPY_REGION: u16 = 1;
     pub const COPY: u16 = 0;
     pub const DESTROY_COPY: u16 = 1;
     pub const LAYOUT: u16 = 0;
+    pub const COPIED: u16 = 2;
     pub const COPY_FAILED: u16 = 3;
     // wl_shm, its pool, and the buffer in that
     pub const CREATE_POOL: u16 = 0;
     pub const CREATE_BUFFER: u16 = 0;
+    pub const DESTROY_POOL: u16 = 1;
     pub const DESTROY_BUFFER: u16 = 0;
 }
 
 /// The flag of an output's mode that is the one it has.
 const CURRENT: u32 = 1;
+/// The pointer is left out of a copy.
+const NO_POINTER: i32 = 0;
 /// Memory for a copy of one pixel, which is a few on the screen at a large
 /// scale.
 const PIXEL: u32 = 4096;
@@ -177,23 +189,14 @@ pub struct Change {
     pub orientation: Option<Orientation>,
 }
 
-/// How a picture is laid out in memory.
+/// How far a copy of an output is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Layout {
-    format: u32,
-    width: u32,
-    height: u32,
-    /// From one row to the next, in bytes.
-    stride: u32,
-}
-
-impl Layout {
-    /// What makes a buffer for one, at the start of a pool.
-    fn buffer(self, object: u32) -> Args {
-        let args = Args::default().u32(object).u32(0);
-        let args = args.u32(self.width).u32(self.height);
-        args.u32(self.stride).u32(self.format)
-    }
+enum Copying {
+    Asked,
+    /// It would be laid out so.
+    Offered(Layout),
+    Made,
+    Failed,
 }
 
 /// What an object is, by which its events are read.
@@ -208,9 +211,7 @@ enum Kind {
     Head,
     /// A configuration, and whether it was taken in, once that is said.
     Configuration(Option<bool>),
-    /// A copy, and how it would be laid out, once that is said: not at all
-    /// where there can be none.
-    Copy(Option<Option<Layout>>),
+    Copy(Copying),
 }
 
 /// A connection to Hyprland.
@@ -500,6 +501,73 @@ impl Hyprland {
         Ok(())
     }
 
+    /// A picture of what an output shows. The pointer is left out where that
+    /// can be: into a headless one Hyprland paints it itself.
+    pub fn capture(&mut self, name: &str) -> Result<Picture, Fault> {
+        let refused = |why: &str| Fault::Refused(format!("Hyprland gave no picture: {why}."));
+        let output = self.output(name).map(|one| (one.object, one.orientation));
+        let (Some((output, orientation)), Some(copies), Some(memory)) =
+            (output, self.copies, self.memory)
+        else {
+            return Err(refused("there is nothing to take one of"));
+        };
+        let copy = self.object(Kind::Copy(Copying::Asked));
+        let args = Args::default().u32(copy).i32(NO_POINTER).u32(output);
+        self.wire.send(copies, op::COPY_OUTPUT, &args)?;
+        let Some(layout) = self.offered(copy)? else {
+            return Err(refused("it can't be taken now"));
+        };
+        let unknown = || refused(&format!("it is of a kind unknown here ({layout:?})"));
+        let size = layout.size().ok_or_else(unknown)?;
+        let mut file = shared(size).map_err(|error| refused(&error.to_string()))?;
+        let pool = self.wire.allocate();
+        let args = Args::default().u32(pool).u32(size);
+        self.wire
+            .send_with(memory, op::CREATE_POOL, &args, file.as_fd())?;
+        let buffer = self.wire.allocate();
+        self.wire.send_all(&[
+            (pool, op::CREATE_BUFFER, layout.buffer(buffer)),
+            (pool, op::DESTROY_POOL, Args::default()),
+            (copy, op::COPY, Args::default().u32(buffer)),
+        ])?;
+        let made = self.until_within(PICTURED, |hyprland| {
+            let copy = hyprland.objects.get(&copy);
+            !matches!(copy, Some(Kind::Copy(Copying::Offered(_))))
+        });
+        let copied = self.objects.remove(&copy);
+        self.wire.send_all(&[
+            (copy, op::DESTROY_COPY, Args::default()),
+            (buffer, op::DESTROY_BUFFER, Args::default()),
+        ])?;
+        made?;
+        if copied != Some(Kind::Copy(Copying::Made)) {
+            return Err(refused("it may not be taken"));
+        }
+        let mut bytes = vec![0; size as usize];
+        file.read_exact(&mut bytes)
+            .map_err(|error| refused(&error.to_string()))?;
+        let picture = layout.picture(&bytes).ok_or_else(unknown)?;
+        // As the screen has it, which is mounted that way round.
+        Ok(if is_before(&self.version, TURNS_PICTURES) {
+            turned(picture, orientation as u32)
+        } else {
+            picture
+        })
+    }
+
+    /// How a copy that was asked for would be laid out: not at all where there
+    /// can be none.
+    fn offered(&mut self, copy: u32) -> Result<Option<Layout>, Fault> {
+        self.until(|hyprland| {
+            let copy = hyprland.objects.get(&copy);
+            !matches!(copy, Some(Kind::Copy(Copying::Asked)))
+        })?;
+        Ok(match self.objects.get(&copy) {
+            Some(Kind::Copy(Copying::Offered(layout))) => Some(*layout),
+            _ => None,
+        })
+    }
+
     /// Have Hyprland draw an output once. Asking for a copy of one pixel does
     /// that, asleep or not. It's given up in the same breath: once a copy is
     /// made, programs that show whether the screen is shared are told so.
@@ -512,13 +580,14 @@ impl Hyprland {
         let Some(pixel) = self.pixel()? else {
             return Ok(());
         };
-        let copy = self.object(Kind::Copy(None));
-        let (pointer, corner, size) = (0, [0, 0], [1, 1]);
-        let args = Args::default().u32(copy).i32(pointer).u32(output);
+        let copy = self.object(Kind::Copy(Copying::Asked));
+        let (corner, size) = ([0, 0], [1, 1]);
+        let args = Args::default().u32(copy).i32(NO_POINTER).u32(output);
         let args = corner.into_iter().chain(size).fold(args, Args::i32);
         self.wire.send(copies, op::COPY_REGION, &args)?;
-        self.until(|hyprland| !matches!(hyprland.objects.get(&copy), Some(Kind::Copy(None))))?;
-        if let Some(Kind::Copy(Some(Some(layout)))) = self.objects.remove(&copy)
+        let layout = self.offered(copy)?;
+        self.objects.remove(&copy);
+        if let Some(layout) = layout
             && layout.stride.saturating_mul(layout.height) <= PIXEL
         {
             let buffer = self.wire.allocate();
@@ -535,17 +604,14 @@ impl Hyprland {
     /// The memory for that one, made when it's first needed. Nobody ever
     /// reads it.
     fn pixel(&mut self) -> Result<Option<u32>, Fault> {
-        if self.pixel.is_none() {
-            let made = memfd_create("parsec-display", MemfdFlags::CLOEXEC);
-            if let (Some(memory), Ok(file)) = (self.memory, made)
-                && ftruncate(&file, PIXEL.into()).is_ok()
-            {
-                let pool = self.wire.allocate();
-                let args = Args::default().u32(pool).u32(PIXEL);
-                self.wire
-                    .send_with(memory, op::CREATE_POOL, &args, file.as_fd())?;
-                self.pixel = Some(pool);
-            }
+        if self.pixel.is_none()
+            && let (Some(memory), Ok(file)) = (self.memory, shared(PIXEL))
+        {
+            let pool = self.wire.allocate();
+            let args = Args::default().u32(pool).u32(PIXEL);
+            self.wire
+                .send_with(memory, op::CREATE_POOL, &args, file.as_fd())?;
+            self.pixel = Some(pool);
         }
         Ok(self.pixel)
     }
@@ -567,7 +633,15 @@ impl Hyprland {
 
     /// Take in what Hyprland says until `done`.
     fn until(&mut self, done: impl Fn(&Self) -> bool) -> Result<(), Fault> {
-        let deadline = Instant::now() + self.patience;
+        self.until_within(self.patience, done)
+    }
+
+    fn until_within(
+        &mut self,
+        within: Duration,
+        done: impl Fn(&Self) -> bool,
+    ) -> Result<(), Fault> {
+        let deadline = Instant::now() + within;
         while !done(self) {
             if let Some(event) = self.wire.event()? {
                 self.take(event)?;
@@ -663,16 +737,17 @@ impl Hyprland {
                 _ => {}
             },
             Kind::Configuration(taken) => *taken = Some(opcode == op::SUCCEEDED),
-            Kind::Copy(layout) => match opcode {
+            Kind::Copy(copying) => match opcode {
                 op::LAYOUT => {
-                    *layout = Some(Some(Layout {
+                    *copying = Copying::Offered(Layout {
                         format: args.u32()?,
                         width: args.u32()?,
                         height: args.u32()?,
                         stride: args.u32()?,
-                    }));
+                    });
                 }
-                op::COPY_FAILED => *layout = Some(None),
+                op::COPIED => *copying = Copying::Made,
+                op::COPY_FAILED => *copying = Copying::Failed,
                 _ => {}
             },
         }
@@ -759,6 +834,13 @@ impl AsFd for Hyprland {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.wire.as_fd()
     }
+}
+
+/// Memory of this many bytes that another program may write to.
+fn shared(size: u32) -> std::io::Result<File> {
+    let file = memfd_create("parsec-display", MemfdFlags::CLOEXEC)?;
+    ftruncate(&file, size.into())?;
+    Ok(File::from(file))
 }
 
 /// Whether a version is older than another. One that can't be read is new.
@@ -959,6 +1041,27 @@ mod tests {
         // It goes on from there.
         fake.state().away = false;
         second.set("One", at(mode(1280, 720, 60))).unwrap();
+    }
+
+    #[test]
+    fn takes_a_picture_of_what_a_display_shows() {
+        for version in VERSIONS {
+            let fake = Fake::new(version);
+            let mut hyprland = fake.connect();
+            hyprland.add("One").unwrap();
+            let turned = Change {
+                orientation: Some(Orientation::Portrait),
+                ..at(mode(1280, 720, 60))
+            };
+            hyprland.set("One", turned).unwrap();
+            let picture = hyprland.capture("One").unwrap();
+            assert_eq!((picture.width, picture.height), (720, 1280));
+            assert_eq!(picture.rgba.len(), 720 * 1280 * 4);
+            assert!(picture.rgba.chunks(4).all(|pixel| pixel == [0, 0, 0, 255]));
+            assert_eq!(fake.state().copied, 1);
+            let none = hyprland.capture("Two");
+            assert!(matches!(none, Err(Fault::Refused(_))), "{none:?}");
+        }
     }
 
     #[test]
