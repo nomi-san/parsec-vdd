@@ -50,15 +50,48 @@ impl Wire {
     }
 
     pub fn send(&mut self, object: u32, opcode: u16, args: &Args) -> Result<(), Fault> {
+        let message = self.message(object, opcode, args)?;
+        self.write(&message)
+    }
+
+    /// Several at once, so that the compositor does nothing else between them.
+    pub fn send_all(&mut self, requests: &[(u32, u16, Args)]) -> Result<(), Fault> {
+        let mut messages = Vec::new();
+        for (object, opcode, args) in requests {
+            messages.extend(self.message(*object, *opcode, args)?);
+        }
+        self.write(&messages)
+    }
+
+    /// The same, and give the compositor `file`, which has no place among the
+    /// arguments.
+    pub fn send_with(
+        &mut self,
+        object: u32,
+        opcode: u16,
+        args: &Args,
+        file: BorrowedFd<'_>,
+    ) -> Result<(), Fault> {
+        let message = self.message(object, opcode, args)?;
+        self.socket
+            .write_with(&message, file)
+            .map_err(|error| lost(self.other, &error))
+    }
+
+    fn write(&mut self, messages: &[u8]) -> Result<(), Fault> {
+        self.socket
+            .write(messages)
+            .map_err(|error| lost(self.other, &error))
+    }
+
+    fn message(&self, object: u32, opcode: u16, args: &Args) -> Result<Vec<u8>, Fault> {
         let size = u16::try_from(HEADER + args.0.len())
             .map_err(|_| Fault::Refused(format!("That's too long for {}.", self.other)))?;
         let mut message = object.to_ne_bytes().to_vec();
         let packed = u32::from(size) << 16 | u32::from(opcode);
         message.extend_from_slice(&packed.to_ne_bytes());
         message.extend_from_slice(&args.0);
-        self.socket
-            .write(&message)
-            .map_err(|error| lost(self.other, &error))
+        Ok(message)
     }
 
     /// The next event of what has come, if it's all there.
@@ -247,6 +280,27 @@ mod tests {
         drop(far);
         let gone = wire.read(soon()).unwrap_err();
         assert!(matches!(&gone, Fault::Lost(why) if why.starts_with("It is gone")));
+    }
+
+    #[test]
+    fn sends_several_as_one() {
+        let (near, far) = UnixStream::pair().unwrap();
+        let mut near = Wire::new(near, "It").unwrap();
+        let mut far = Wire::new(far, "It").unwrap();
+        let args = |number| Args::default().u32(number);
+        near.send_all(&[(2, 0, args(7)), (3, 1, Args::default())])
+            .unwrap();
+        let soon = Instant::now() + Duration::from_millis(20);
+        assert!(far.read(soon).unwrap());
+        let mut next = || far.event().unwrap();
+        let first = next().unwrap();
+        assert_eq!((first.object, first.opcode), (2, 0));
+        assert_eq!(Reader::new(&first.body).u32(), Some(7));
+        assert_eq!(
+            next().map(|event| (event.object, event.opcode)),
+            Some((3, 1))
+        );
+        assert_eq!(next(), None);
     }
 
     #[test]

@@ -141,8 +141,8 @@ jobs:
       - name: Lints
         run: >-
           cargo clippy --all-targets --locked
-          -p vdd-core -p vdd-session -p vdd-kwin -p vdd-mutter -p vdd-pipewire -p vdd-desktop
-          -p vdd -p parsec-display -- -D warnings
+          -p vdd-core -p vdd-session -p vdd-kwin -p vdd-mutter -p vdd-hyprland -p vdd-pipewire
+          -p vdd-desktop -p vdd -p parsec-display -- -D warnings
 
       - name: Tests
         run: scripts/test-linux.sh

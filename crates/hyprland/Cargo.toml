@@ -1,0 +1,21 @@
+[package]
+name = "vdd-hyprland"
+description = "Hyprland, as a program of its session asks it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# A made-up Hyprland, for the tests of what is built on this.
+fake = []
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix.workspace = true
+vdd-core.workspace = true
+vdd-session.workspace = true
+
+[lints]
+workspace = true
