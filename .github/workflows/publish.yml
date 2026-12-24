@@ -233,11 +233,12 @@ jobs:
           $zip = "ParsecDisplay-v$env:VERSION-portable.zip"
           $deb = "ParsecDisplay-v$env:VERSION-amd64.deb"
           $arch = "ParsecDisplay-v$env:VERSION-x86_64.pkg.tar.zst"
+          $rpm = "ParsecDisplay-v$env:VERSION-x86_64.rpm"
           $tar = "ParsecDisplay-v$env:VERSION-linux-x86_64.tar.gz"
           Copy-Item out\signed-setup\setup.exe "out\release\$setup"
           Copy-Item LICENSE out\LICENSE.txt
           Compress-Archive -Path out\signed\*, out\LICENSE.txt -DestinationPath "out\release\$zip"
-          $sums = foreach ($name in $setup, $zip, $deb, $arch, $tar) {
+          $sums = foreach ($name in $setup, $zip, $deb, $arch, $rpm, $tar) {
             "$((Get-FileHash "out\release\$name" -Algorithm SHA256).Hash.ToLower())  $name"
           }
           @(
@@ -252,6 +253,7 @@ jobs:
             ''
             "- ``$deb``: for Debian and Ubuntu."
             "- ``$arch``: for Arch Linux and CachyOS."
+            "- ``$rpm``: for openSUSE and Fedora."
             "- ``$tar``: for any other, the app and ``vdd`` to run from a folder."
             ''
             'SHA-256:'

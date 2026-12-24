@@ -130,12 +130,12 @@ jobs:
         if: ${{ !inputs.release }}
         uses: Swatinem/rust-cache@v2
 
-      # A message bus for the tests; Arch's packaging tool, with what it packs by.
+      # A message bus for the tests; Arch's packaging tool, with what it packs by, and rpmbuild.
       - name: Install what the tests and the packages need
         run: |
           sudo apt-get update
           sudo apt-get install -y dbus-daemon file libarchive-tools makepkg \
-            pacman-package-manager zstd
+            pacman-package-manager rpm zstd
 
       # The crates that run on Linux: those of scripts/test-linux.sh.
       - name: Lints
@@ -151,7 +151,7 @@ jobs:
         run: cargo build --release --locked -p parsec-display -p vdd
 
       - name: Packages
-        run: scripts/package-linux.sh tar deb arch
+        run: scripts/package-linux.sh tar deb arch rpm
 
       # As Windows' files are.
       - name: Name the packages
