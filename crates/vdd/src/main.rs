@@ -48,6 +48,7 @@ vdd [--driver parsec|idd] command [args...]
             all      - Remove all the added virtual displays
     -l|list          - Show all the added virtual displays and specs, with the ID that
                         Sunshine takes for each
+            X        - Show only the virtual display at index X
     -n|name X NAME   - Give the virtual display at index X a name, which its monitor
                         shows every program: up to 13 characters of plain text.
                         parsec-idd only; Windows takes it for a new monitor, so its
@@ -101,7 +102,7 @@ vdd [--driver parsec|idd] command [args...]
                 }
                 Some("-a" | "add") => add(driver, &args),
                 Some("-r" | "remove") => remove(driver, &args),
-                Some("-l" | "list") => list(driver),
+                Some("-l" | "list") => list(driver, &args),
                 Some("-n" | "name") => name(driver, &args),
                 Some("-s" | "set") => set(driver, &args),
                 Some("hdr") => hdr(driver, &args),
@@ -412,7 +413,15 @@ vdd [--driver parsec|idd] command [args...]
         Ok(0)
     }
 
-    fn list(flag: Option<DriverKind>) -> Result<i32, String> {
+    /// Every display, or the one at an index.
+    fn list(flag: Option<DriverKind>, args: &[String]) -> Result<i32, String> {
+        let only = match args.get(1) {
+            Some(arg) => Some(
+                arg.parse::<u32>()
+                    .map_err(|_| format!("Invalid display index '{arg}'."))?,
+            ),
+            None => None,
+        };
         let kinds: Vec<DriverKind> = match flag {
             Some(kind) => vec![kind],
             None => DriverKind::ALL
@@ -430,11 +439,12 @@ vdd [--driver parsec|idd] command [args...]
         let mut count = 0;
         for kind in kinds {
             let driver = driver(kind);
-            let displays = match driver.displays() {
+            let mut displays = match driver.displays() {
                 Ok(displays) => displays,
                 Err(error) if flag.is_some() => return Err(text(error)),
                 Err(_) => continue,
             };
+            displays.retain(|display| only.is_none_or(|only| only == display.index));
             for display in &displays {
                 println!("Index: {}", display.index);
                 println!("  - Driver: {}", kind.name());
@@ -469,10 +479,14 @@ vdd [--driver parsec|idd] command [args...]
             }
             count += displays.len();
         }
-        if count == 0 {
-            println!("No virtual displays present.");
+        match (count, only) {
+            (0, Some(index)) => Err(text(Error::NotFound(index))),
+            (0, None) => {
+                println!("No virtual displays present.");
+                Ok(0)
+            }
+            _ => Ok(count as i32),
         }
-        Ok(count as i32)
     }
 
     fn set(flag: Option<DriverKind>, args: &[String]) -> Result<i32, String> {
