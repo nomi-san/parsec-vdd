@@ -5,6 +5,7 @@
 //! watch. It goes with the connection that asked for it.
 
 use std::os::fd::{AsFd, BorrowedFd};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use vdd_core::{Mode, Orientation};
@@ -17,6 +18,14 @@ use crate::state::{Area, State};
 /// one is there only while its pictures are taken, in the size of who takes
 /// them.
 const OLDEST: u32 = 50;
+/// The graphics drivers of virtual machines that tell where their monitors
+/// want to be: VMware's, which VirtualBox has too, and QEMU's QXL. Whenever a
+/// monitor comes, Mutter then turns on none but those that tell. It crashes
+/// over a virtual one that it left off, which no other program can prevent:
+/// so do 50.0 to 51.2, and what is to come after them as of December 2026.
+const TELLING: [&str; 2] = ["vmwgfx", "qxl"];
+/// Where the kernel lists connectors, as `card0-DP-1`, each with its driver.
+const CONNECTORS: &str = "/sys/class/drm";
 
 const CONFIG: Peer<'static> = Peer {
     name: "org.gnome.Mutter.DisplayConfig",
@@ -145,6 +154,15 @@ impl Mutter {
             format!("{gone},arg0='{}'", CONFIG.name),
         ] {
             mutter.bus.listen(&rule).map_err(lost)?;
+        }
+        let state = mutter.listed()?;
+        let mut monitors = state.monitors.iter();
+        let telling = monitors.find_map(|one| telling(Path::new(CONNECTORS), &one.connector));
+        if let Some(driver) = telling {
+            return Err(Fault::Refused(format!(
+                "GNOME has a fault that ends your session when a display is added on a virtual \
+                 machine with {driver} graphics, so none is added here."
+            )));
         }
         Ok(Some(mutter))
     }
@@ -654,6 +672,22 @@ fn said(fault: bus::Fault) -> Fault {
     }
 }
 
+/// The driver of this connector's graphics card, where it's one of
+/// [`TELLING`]. Mutter calls the connectors of those as the kernel does.
+fn telling(connectors: &Path, name: &str) -> Option<&'static str> {
+    let entries = std::fs::read_dir(connectors).ok()?;
+    entries.flatten().find_map(|entry| {
+        let file = entry.file_name();
+        let (_, connector) = file.to_str()?.split_once('-')?;
+        if connector != name {
+            return None;
+        }
+        let driver = std::fs::read_link(entry.path().join("device/device/driver")).ok()?;
+        let driver = driver.file_name()?.to_str()?;
+        TELLING.into_iter().find(|one| *one == driver)
+    })
+}
+
 fn no_answer() -> Fault {
     Fault::Refused("GNOME gave no answer.".into())
 }
@@ -664,6 +698,7 @@ fn lost(fault: bus::Fault) -> Fault {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::symlink;
     use std::thread;
 
     use super::*;
@@ -700,6 +735,28 @@ mod tests {
             let answer = fake.try_connect().unwrap();
             assert_eq!(answer.is_some(), works, "{version}");
         }
+    }
+
+    #[test]
+    fn knows_the_graphics_that_gnome_crashes_over() {
+        let root = std::env::temp_dir().join(format!("pd-connectors-{}", std::process::id()));
+        for (connector, driver) in [("card0-Virtual-1", "vmwgfx"), ("card1-DP-1", "i915")] {
+            let card = root.join(connector).join("device/device");
+            std::fs::create_dir_all(&card).unwrap();
+            symlink(
+                format!("../../../bus/pci/drivers/{driver}"),
+                card.join("driver"),
+            )
+            .unwrap();
+        }
+        // The card itself is listed too, and other things.
+        std::fs::create_dir(root.join("card0")).unwrap();
+        std::fs::write(root.join("version"), "").unwrap();
+        assert_eq!(telling(&root, "Virtual-1"), Some("vmwgfx"));
+        assert_eq!(telling(&root, "DP-1"), None);
+        assert_eq!(telling(&root, "Meta-0"), None, "it's Mutter's own");
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(telling(&root, "Virtual-1"), None);
     }
 
     #[test]
