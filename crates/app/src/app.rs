@@ -609,7 +609,7 @@ impl App {
                     let sets = vdd_core::display::supported(&display.device_name);
                     let current = display.mode.map_or(60, |mode| mode.hz);
                     let hz = menus::rate_for(&sets, (width, height), current);
-                    changed(
+                    self.changed(
                         &display,
                         vdd_core::display::change(
                             &display.device_name,
@@ -622,7 +622,7 @@ impl App {
             }
             Pick::Rate(target, hz) => {
                 if let Some(display) = find(target) {
-                    changed(
+                    self.changed(
                         &display,
                         vdd_core::display::change(&display.device_name, None, Some(hz), None),
                     );
@@ -630,7 +630,7 @@ impl App {
             }
             Pick::Turn(target, orientation) => {
                 if let Some(display) = find(target) {
-                    changed(
+                    self.changed(
                         &display,
                         vdd_core::display::change(
                             &display.device_name,
@@ -643,7 +643,7 @@ impl App {
             }
             Pick::Hdr(target, on) => {
                 if let Some(display) = find(target) {
-                    changed(
+                    self.changed(
                         &display,
                         vdd_core::display::set_hdr(&display.device_name, on),
                     );
@@ -651,7 +651,7 @@ impl App {
             }
             Pick::Primary(target) => {
                 if let Some(display) = find(target) {
-                    changed(
+                    self.changed(
                         &display,
                         vdd_core::display::set_primary(&display.device_name),
                     );
@@ -913,6 +913,15 @@ impl App {
                 };
                 dialog::warn(self.owner(), &why);
             }
+        }
+    }
+
+    /// A change asked of Windows was `done`, or says that it wasn't.
+    fn changed(&self, display: &vdd_core::VirtualDisplay, done: bool) {
+        if !done {
+            warn!("{} refused the change", display.device_name);
+            let why = t1("t_msg_not_changed", t("t_windows_refused"));
+            dialog::warn(self.owner(), &why);
         }
     }
 
@@ -1500,12 +1509,6 @@ fn settle(
             warn!("Can't turn a monitor on again ({error})");
             false
         }
-    }
-}
-
-fn changed(display: &vdd_core::VirtualDisplay, done: bool) {
-    if !done {
-        warn!("{} refused the change", display.device_name);
     }
 }
 

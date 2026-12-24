@@ -97,4 +97,5 @@ t_turn_on = 开启此显示器
 t_not_from_here = 无法在此会话中操作
 t_msg_no_desktop = Windows 现在不允许此处的程序更改显示器：电脑已锁定，或者此会话不是电脑屏幕上的会话，例如通过远程桌面。
 t_msg_monitor_back = Windows 按照它为这些显示器记住的设置，关闭了您的显示器，只在新显示器上显示。ParsecDisplay 已重新开启您的显示器。\n\n如果只想使用虚拟显示器，请在 Windows 显示设置中选择仅在它的编号上显示。
+t_windows_refused = Windows 拒绝了更改。
 t_hint_custom_modes = 之后添加的显示器会有这些模式。对于已有的显示器，请先移除再重新添加。
