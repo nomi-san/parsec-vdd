@@ -46,6 +46,33 @@ pub struct Picture {
     pub rgba: Vec<u8>,
 }
 
+impl Picture {
+    /// One whose rows are `stride` bytes apart, with four bytes a pixel, of
+    /// which `color` tells the red, green and blue. A display has nothing
+    /// behind it, so every pixel is opaque.
+    pub fn of_rows(
+        (width, height): (u32, u32),
+        stride: u32,
+        bytes: &[u8],
+        color: impl Fn([u8; 4]) -> [u8; 3],
+    ) -> Self {
+        let rgba = bytes
+            .chunks_exact(stride as usize)
+            .take(height as usize)
+            .flat_map(|row| row[..width as usize * 4].as_chunks::<4>().0)
+            .flat_map(|pixel| {
+                let [red, green, blue] = color(*pixel);
+                [red, green, blue, u8::MAX]
+            })
+            .collect();
+        Self {
+            width,
+            height,
+            rgba,
+        }
+    }
+}
+
 /// Where this program is. After an update the system calls the one that runs
 /// deleted, and there is a new one in its place.
 pub fn program() -> std::io::Result<PathBuf> {

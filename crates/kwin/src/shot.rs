@@ -138,19 +138,10 @@ impl Layout {
         (row > 0 && row <= self.stride as usize && (1..=LARGEST).contains(&size)).then_some(size)
     }
 
-    /// A display has nothing behind it, so every pixel is opaque.
     fn picture(self, bytes: &[u8]) -> Picture {
-        let [red, green, blue] = self.order().unwrap_or([0, 1, 2]);
-        let rgba = bytes
-            .chunks_exact(self.stride as usize)
-            .flat_map(|row| row[..self.width as usize * 4].as_chunks::<4>().0)
-            .flat_map(|pixel| [pixel[red], pixel[green], pixel[blue], u8::MAX])
-            .collect();
-        Picture {
-            width: self.width,
-            height: self.height,
-            rgba,
-        }
+        let order = self.order().unwrap_or([0, 1, 2]);
+        let size = (self.width, self.height);
+        Picture::of_rows(size, self.stride, bytes, |pixel| order.map(|at| pixel[at]))
     }
 }
 
