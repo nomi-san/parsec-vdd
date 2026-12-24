@@ -35,8 +35,8 @@ line, `vdd`. On Windows it works with two drivers:
 
 Each driver has a C/C++ header too, for adding displays from your own program.
 
-On Linux, KDE Plasma and GNOME make the displays themselves, so there is no driver. See
-[ParsecDisplay on Linux](./docs/VDD_LINUX_USAGE.md).
+On Linux, KDE Plasma, GNOME and Hyprland make the displays themselves, so there is no
+driver. See [ParsecDisplay on Linux](./docs/VDD_LINUX_USAGE.md).
 
 ## 💡 Use cases
 
@@ -81,8 +81,9 @@ Download ParsecDisplay from [Releases](https://github.com/nomi-san/parsec-vdd/re
 Version 2.0 is in beta, so pick the newest pre-release there. The one marked Latest,
 v0.45.1, is the old app for Windows, with Parsec VDD alone.
 
-On Linux, with KDE Plasma 6.3 or GNOME 50, or later, take the `.deb` for Debian and Ubuntu,
-the `.pkg.tar.zst` for Arch Linux and CachyOS, or the `.tar.gz` for any other.
+On Linux, with KDE Plasma 6.3, GNOME 50 or Hyprland 0.53, or later, take the `.deb` for
+Debian and Ubuntu, the `.pkg.tar.zst` for Arch Linux and CachyOS, or the `.tar.gz` for any
+other.
 [How to install them](./docs/VDD_LINUX_USAGE.md#installing).
 
 On Windows, take one of these:

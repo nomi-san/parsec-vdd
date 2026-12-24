@@ -6,7 +6,7 @@ app and can put it on `PATH`; the portable zip has it beside the app. Both are
 on the [Releases page](https://github.com/nomi-san/parsec-vdd/releases).
 
 This page is about Windows. On Linux, `vdd` works with the virtual displays that KDE
-Plasma and GNOME have: see [VDD_LINUX_USAGE.md](./VDD_LINUX_USAGE.md).
+Plasma, GNOME and Hyprland have: see [VDD_LINUX_USAGE.md](./VDD_LINUX_USAGE.md).
 
 ## Usage
 

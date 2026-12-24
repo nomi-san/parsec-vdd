@@ -17,8 +17,9 @@ make a change. Most modules say more in the comment at their top.
 | [desktop](./desktop)               | `vdd-desktop`       | library             | Linux's virtual displays, on whichever desktop runs: what keeps them in the background, and how `vdd` and the app ask for them                                                                         |
 | [kwin](./kwin)                     | `vdd-kwin`          | library             | KWin, KDE Plasma's compositor: its outputs, virtual ones of our own, and pictures of them                                                                                                              |
 | [mutter](./mutter)                 | `vdd-mutter`        | library             | Mutter, GNOME's compositor: its monitors, virtual ones of our own, and how they are arranged                                                                                                           |
+| [hyprland](./hyprland)             | `vdd-hyprland`      | library             | Hyprland's outputs: headless ones of our own, how they are set, and pictures of them                                                                                                                   |
 | [pipewire](./pipewire)             | `vdd-pipewire`      | library             | PipeWire, by which Linux programs hand pictures to each other: one picture of a display, for a screenshot on GNOME                                                                                     |
-| [session](./session)               | `vdd-session`       | library             | What a program in a Linux session needs: its message bus (D-Bus), a tray icon with a menu over it, its folders and a log                                                                               |
+| [session](./session)               | `vdd-session`       | library             | What a program in a Linux session needs: its message bus (D-Bus), the framing of Wayland, a tray icon with a menu over it, its folders and a log                                                       |
 | [egui-directx11](./egui-directx11) | `egui-directx11`    | library             | The window's renderer, a [vendored crate](./egui-directx11/README.md)                                                                                                                                  |
 
 Some names are easy to mix up:
@@ -62,6 +63,7 @@ flowchart TD
   vdd --> desktop
   desktop --> kwin["kwin<br/>KDE Plasma"]
   desktop --> mutter["mutter<br/>GNOME"]
+  desktop --> hyprland
   desktop --> pipewire
   desktop --> proto[idd-proto]
 ```
@@ -75,7 +77,8 @@ flowchart TD
 | Virtual displays on Linux            | `desktop/src/keeper.rs` (which ones there are to be), `service.rs` (the `vdd` in the background), `unit.rs` (its start at sign-in), `client.rs` (asking it)                                     |
 | The same on KDE Plasma               | `desktop/src/kde.rs`, and `kwin/src/kwin.rs` for what KWin is asked                                                                                                                             |
 | The same on GNOME                    | `desktop/src/gnome.rs` and `gnome/layout.rs` (where the monitors were, as GNOME forgets it), `mutter/src/mutter.rs` for what Mutter is asked, and `pipewire/src/library.rs` for a picture       |
-| The same on one more desktop         | `desktop/src/compositor.rs`, the trait that `kde.rs` and `gnome.rs` are written to                                                                                                              |
+| The same on Hyprland                 | `desktop/src/hyprland.rs` and `hyprland/kept.rs` (how each display was set, as Hyprland forgets it), and `hyprland/src/hyprland.rs` for what Hyprland is asked                                  |
+| The same on one more desktop         | `desktop/src/compositor.rs`, the trait that `kde.rs`, `gnome.rs` and `hyprland.rs` are written to                                                                                               |
 | How a driver is installed            | `vdd/src/driver.rs`; for Parsec's own installer, `vdd/src/parsec_installer.rs`                                                                                                                  |
 | Keeping Parsec VDD's displays        | `core/src/upkeep.rs`, which the service (`vdd/src/service.rs`) runs                                                                                                                             |
 | The window, the tray, the menus      | `app/src/home.rs`, `page.rs` (settings), `tray.rs`, `menus.rs`                                                                                                                                  |
@@ -104,15 +107,17 @@ of it. CI also runs `cargo fmt --all --check` and
 `cargo clippy --workspace --all-targets -- -D warnings`.
 
 On Linux you need a C compiler to link with, and nothing else. The tests there have a
-script, as some want a message bus of their own. They run over a made-up KWin and a
-made-up GNOME, so any Linux will do. With `--kwin` or `--gnome` they also run over the
-KWin or the GNOME Shell installed there, without a screen and apart from your desktop:
+script, as some want a message bus of their own. They run over a made-up KWin, GNOME and
+Hyprland, so any Linux will do. With `--kwin`, `--gnome` or `--hyprland` they also run over
+the one installed there, without a screen and apart from your desktop. Hyprland needs
+KWin for that too, to have a window in:
 
 ```sh
 cargo build --release -p parsec-display -p vdd
 scripts/test-linux.sh
 scripts/test-linux.sh --kwin
 scripts/test-linux.sh --gnome
+scripts/test-linux.sh --hyprland
 ```
 
 `scripts/package-linux.sh tar` then makes a `.tar.gz` of the release build in

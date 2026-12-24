@@ -1,8 +1,8 @@
 # ParsecDisplay on Linux
 
-On KDE Plasma and GNOME, ParsecDisplay adds virtual displays to your desktop: monitors
-that exist only in software, at the resolution and refresh rate you need. The desktop
-makes them itself, so there is no driver to install.
+On KDE Plasma, GNOME and Hyprland, ParsecDisplay adds virtual displays to your desktop:
+monitors that exist only in software, at the resolution and refresh rate you need. The
+desktop makes them itself, so there is no driver to install.
 
 There are two programs, as on Windows: the app, with a window and a tray icon, and
 `vdd`, the command line. For `vdd` on Windows see
@@ -12,6 +12,7 @@ There are two programs, as on Windows: the app, with a window and a tray icon, a
 - [Installing](#installing)
 - [On KDE Plasma](#on-kde-plasma)
 - [On GNOME](#on-gnome)
+- [On Hyprland](#on-hyprland)
 - [Building](#building)
 - [The app](#the-app)
 - [The command line](#the-command-line)
@@ -20,21 +21,22 @@ There are two programs, as on Windows: the app, with a window and a tray icon, a
 
 ## What you need
 
-- KDE Plasma 6.3 or later, or GNOME 50 or later, in a Wayland session. ParsecDisplay
-  works with no other desktop yet, and not on X11.
+- KDE Plasma 6.3, GNOME 50 or Hyprland 0.53, or later, in a Wayland session.
+  ParsecDisplay works with no other desktop yet, and not on X11.
 - To be signed in. The displays are the desktop's, so there are none at the login
   screen.
 
 A display can have any resolution from 640x480 to 7680x4320. The rest depends on the
 desktop:
 
-| Desktop               | Refresh rate | A new mode                                                                                 |
-| :-------------------- | :----------- | :----------------------------------------------------------------------------------------- |
-| Plasma 6.6.1 or later | 24 to 480 Hz | Is set in place                                                                            |
-| Plasma 6.3 to 6.6.0   | 60 Hz only   | Removes the display and adds it back, at once                                              |
-| GNOME 50 or later     | 24 to 480 Hz | Is set in place if the app's menu lists it. Any other removes the display and adds it back |
+| Desktop                | Refresh rate                                         | A new mode                                                                                 |
+| :--------------------- | :--------------------------------------------------- | :----------------------------------------------------------------------------------------- |
+| Plasma 6.6.1 or later  | 24 to 480 Hz                                         | Is set in place                                                                            |
+| Plasma 6.3 to 6.6.0    | 60 Hz only                                           | Removes the display and adds it back, at once                                              |
+| GNOME 50 or later      | 24 to 480 Hz                                         | Is set in place if the app's menu lists it. Any other removes the display and adds it back |
+| Hyprland 0.53 or later | 24 to 480 Hz, [except on Ubuntu 26.04](#on-hyprland) | Is set in place                                                                            |
 
-Virtual displays have no HDR on either desktop.
+Virtual displays have no HDR on any of them.
 
 ## Installing
 
@@ -52,8 +54,9 @@ The packages are not signed. To check a download, compare what `sha256sum` says 
 the list in the release's notes.
 
 The first two put ParsecDisplay in your app menu. The third installs nothing, so leave
-its folder where it is: `vdd` starts from there at sign-in. On GNOME the app then adds
-itself to the menu, because GNOME shows a program's name and icon only from there.
+its folder where it is: `vdd` starts from there at sign-in. On GNOME and Hyprland the app
+then adds itself to the menu, as GNOME and most bars show a program's name and icon only
+from there.
 
 Nothing updates ParsecDisplay by itself. **Check for update** in the tray's menu tells you
 of a newer release and offers to open its page. While yours is a beta, that includes newer
@@ -113,6 +116,57 @@ again. If you don't need the icons, you can also turn them off:
 gnome-extensions disable ding@rastersoft.com
 ```
 
+## On Hyprland
+
+Hyprland keeps a few things simpler. Its displays are called `ParsecDisplay-1`,
+`ParsecDisplay-2` and so on, and you can't rename them. There is no primary monitor, and
+no page of display settings for the app to open.
+
+- **The scale is ParsecDisplay's to set**, as Hyprland has no settings for it. A new
+  display starts at 100%. The app's menu and [`vdd scale`](#setting-the-scale) change it.
+- **A new display is right of your monitors.** To have it elsewhere, give it a rule in
+  your configuration. A scale in it counts too, until you set another in ParsecDisplay:
+
+  ```
+  # hyprland.conf
+  monitor = ParsecDisplay-1, preferred, auto-left, 1.25
+  ```
+
+  ```lua
+  -- hyprland.lua
+  hl.monitor({ output = "ParsecDisplay-1", mode = "preferred", position = "auto-left", scale = 1.25 })
+  ```
+
+- **At sign-in, Hyprland starts only what its configuration names.** So the app has no
+  **Run on startup** there, and before 0.57 `vdd` can't bring your displays back by itself
+  either. Add a line for each that you want. With the `.tar.gz`, write the full paths:
+
+  ```
+  # hyprland.conf
+  exec-once = vdd service run --restore
+  exec-once = ParsecDisplay -silent
+  ```
+
+  ```lua
+  -- hyprland.lua
+  hl.on("hyprland.start", function()
+    hl.exec_cmd("vdd service run --restore")
+    hl.exec_cmd("ParsecDisplay -silent")
+  end)
+  ```
+
+  Where `uwsm` starts Hyprland, `vdd` needs no line.
+
+- **On Ubuntu 26.04, displays don't keep to their refresh rate.** They draw as fast as the
+  graphics card manages, whatever you set. That is a fault in aquamarine, a library of
+  Hyprland's, before its version 0.11.
+- **The tray icon needs a bar that has a tray**, such as Waybar.
+- **The app's window floats above tiled windows**, as Hyprland does with every window of a
+  fixed size.
+
+If you have Hyprland ask before programs see your screen
+(`ecosystem:enforce_permissions`), it also asks when you take a screenshot of a display.
+
 ## Building
 
 To build ParsecDisplay yourself, you need [rustup](https://rustup.rs), which fetches the
@@ -138,17 +192,19 @@ it is at. **Add display** adds one, and a click on a tile opens its menu:
 
 - **Resolution**, **Refresh rate** and **Orientation**. The list of resolutions ends
   with **Custom...**, which takes any mode, such as `1284x2778@120` for a phone.
+- **Scale**, on Hyprland. The other desktops have it in their own settings.
 - **Take screenshot** saves a picture of the display in the temporary folder, and opens
   it.
-- **Set as primary**, **Rename...** (on KDE Plasma) and **Remove**.
+- **Set as primary** (not on Hyprland), **Rename...** (on KDE Plasma) and **Remove**.
 
 Closing the window leaves the app in the tray. A click on its icon opens the window
 again, and a right click its menu, where **Exit** ends the app. Your displays stay
 either way: `vdd` has them, in the background.
 
 GNOME has a tray only with an extension, which Ubuntu comes with. There a click on the
-icon opens the menu, and a double click the window. Without a tray, as on Fedora,
-closing the window ends the app, and your displays stay all the same.
+icon opens the menu, and a double click the window. Hyprland has one only with a bar that
+brings it. Without a tray, as with GNOME on Fedora, closing the window ends the app, and
+your displays stay all the same.
 
 The tray's menu has the options too:
 
@@ -161,7 +217,8 @@ The tray's menu has the options too:
 
 For the second and the third, the app has `vdd` start at each sign-in by itself, as
 [`vdd service install`](#keeping-displays) does. Without a tray, set those two
-[in their file](#keeping-displays).
+[in their file](#keeping-displays). On Hyprland there is no **Run on startup**, and before
+0.57 the two need [a line in its configuration](#on-hyprland).
 
 Unlike on Windows, there is no mirror yet, no choice of a GPU, and no page of custom
 modes, as the desktop needs none added first.
@@ -182,6 +239,8 @@ vdd command [args...]
                         where X is index number, WxH is size, e.g 1920x1080
             X @R     - Set only the refresh rate R, e.g @60, @120 (hz)
             X WxH@R  - Set full display mode as above, e.g 1920x1080@144
+    scale   X S      - Set the scale of the virtual display at index X, e.g 1.5 or
+                        150%; on Hyprland alone, others have it in their settings
     -v|version       - Show the desktop's version, and whether vdd works with it
     -h|help          - Show this help
     service install  - Start vdd at each sign-in, to bring back the displays there
@@ -222,12 +281,29 @@ vdd set 1 1284x2778@120
 A mode needs no preparing, even an odd one such as a phone's. The desktop's own settings
 list the common modes for a virtual display too, except up to Plasma 6.6.0. Its scale,
 position and orientation are set there, as for any monitor.
+[On Hyprland](#on-hyprland), which has no such settings, ParsecDisplay sets them.
+
+### Setting the scale
+
+This is for Hyprland. The scale is a number such as `1.5` or in percent, from 50% to 400%:
+
+```sh
+vdd scale 1 150%
+```
+
+```
+Display index 1 is at a scale of 150%.
+```
+
+Hyprland takes only a scale that divides the resolution into whole pixels, so `vdd` sets
+the nearest one that does, and says so. At 2560x1440, 150% becomes 160%. If you change the
+resolution later, the display again gets the nearest to what you asked for.
 
 ### Naming a display
 
-This is for KDE Plasma, as GNOME has one name for all virtual displays. System Settings
-shows a display as "ParsecDisplay 1", or by the name you give it, of up to 64
-characters:
+This is for KDE Plasma. GNOME has one name for all virtual displays, and on Hyprland they
+are always `ParsecDisplay-1` and so on. System Settings shows a display as
+"ParsecDisplay 1", or by the name you give it, of up to 64 characters:
 
 ```sh
 vdd add Living room
@@ -262,8 +338,11 @@ Index: 1
 
 `Device` is the desktop's own name for the display. It is the one other programs take,
 such as `kscreen-doctor` and [Sunshine](#streaming-with-sunshine). On KDE Plasma it
-stays the same whatever the display shows. On GNOME it is `Meta-0`, `Meta-1` and so on,
-and can be another one once the display is added again.
+stays the same whatever the display shows, and on Hyprland it is `ParsecDisplay-1`. On
+GNOME it is `Meta-0`, `Meta-1` and so on, and can be another one once the display is added
+again.
+
+On Hyprland the list has the `Scale` of each display too.
 
 ## Keeping displays
 
@@ -272,7 +351,11 @@ The desktop removes a program's virtual displays when the program ends. So the f
 until you remove them. It adds them again if KWin crashes and restarts. If you end it,
 its displays go with it.
 
-They go when you sign out, too. To have them back at the next sign-in:
+Hyprland is different: there the displays stay until something removes them, but they lose
+their mode and their scale at the next change of your configuration if no `vdd` runs. The
+next command starts one, which takes them over and sets them right again.
+
+Displays go when you sign out, too. To have them back at the next sign-in:
 
 ```sh
 vdd service install
@@ -280,7 +363,8 @@ vdd service install
 
 This has systemd start `vdd` for you at each sign-in. It takes no `sudo`: the service
 is yours alone. `vdd service status` shows whether it runs and what it did last, and
-`vdd service remove` undoes it.
+`vdd service remove` undoes it. Before Hyprland 0.57, systemd isn't told of a sign-in, so
+`install` prints a line to add to [Hyprland's configuration](#on-hyprland).
 
 Two settings are in `~/.config/parsec-display/settings.conf`. The app's options are in
 it too, and without the app you make the file yourself. `vdd` notices a change within
@@ -298,7 +382,7 @@ It comes 5 seconds after the last monitor went, and goes as soon as one is back.
 
 `~/.local/state/parsec-display` holds the logs, `vdd.log` and the app's `app.log`, and
 the displays to bring back, `displays.conf`. On GNOME, `layouts.conf` there says how your
-monitors were arranged.
+monitors were arranged, and on Hyprland `outputs.conf` how each display was set.
 
 ## Streaming with Sunshine
 
@@ -311,7 +395,15 @@ capture = kwin
 output_name = Virtual-ParsecDisplay-1
 ```
 
-On GNOME, use its portal capture. We have not tested this yet:
+On Hyprland it's the `wlr` capture, in the same versions of Sunshine. We have not tested
+this yet:
+
+```
+capture = wlr
+output_name = ParsecDisplay-1
+```
+
+On GNOME, use its portal capture. We have not tested this either:
 
 ```
 capture = portal
