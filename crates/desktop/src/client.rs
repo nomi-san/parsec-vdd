@@ -10,14 +10,15 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use vdd_core::{DriverKind, Error, Mode, ModeChange, Orientation, VirtualDisplay};
+use vdd_hyprland::Scale;
 use vdd_session::bus::{self, Bus, In, Out};
 use vdd_session::{Fault, Picture, folders};
 
-use crate::compositor::{Compositor, connect};
+use crate::compositor::{Compositor, ELSEWHERE, connect};
 use crate::keeper::Pace;
 use crate::modes;
 use crate::service::{
-    self, ADD, EVERY, LIST, MAKE_PRIMARY, REMOVE, RENAME, SERVICE, SET_MODE, TURN,
+    self, ADD, EVERY, LIST, MAKE_PRIMARY, REMOVE, RENAME, SERVICE, SET_MODE, SET_SCALE, TURN,
 };
 
 /// How long a request may take: a first one also waits for the desktop to let
@@ -55,13 +56,41 @@ pub struct Offer {
     pub modes: Vec<Mode>,
     /// The one rate it has, where the desktop gives it no other.
     pub only_rate: Option<u32>,
+    /// None where the desktop has them in its own settings.
+    pub scales: Option<Scales>,
+}
+
+/// The scales to pick from for a display.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Scales {
+    pub now: Scale,
+    /// The smallest first, and each once.
+    pub offered: Vec<Scale>,
+}
+
+impl Scales {
+    /// What other desktops offer, as near as a display at this mode gets, and
+    /// the one it has.
+    pub(crate) fn new(now: Scale, mode: Mode) -> Self {
+        let usual = [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0].into_iter();
+        let usual = usual.filter_map(Scale::new);
+        let mut offered: Vec<_> = usual.map(|scale| scale.fitting(mode)).collect();
+        offered.push(now);
+        offered.sort_unstable();
+        offered.dedup();
+        Self { now, offered }
+    }
 }
 
 impl Offer {
     pub(crate) fn new(mut modes: Vec<Mode>, only_rate: Option<u32>) -> Self {
         modes.sort_by_key(|mode| std::cmp::Reverse((mode.width, mode.height, mode.hz)));
         modes.dedup();
-        Self { modes, only_rate }
+        Self {
+            modes,
+            only_rate,
+            scales: None,
+        }
     }
 }
 
@@ -170,6 +199,20 @@ impl Desktop {
             .u32(mode.hz);
         let left = self.is_left(display.index);
         ask(SET_MODE, &body, display.index, left).map(drop)
+    }
+
+    /// Set a display to a scale, or the nearest that its mode allows: the one
+    /// it has then.
+    pub fn set_scale(&self, display: &VirtualDisplay, to: Scale) -> Result<Scale, Error> {
+        if display.driver != DriverKind::Hyprland {
+            return Err(Error::Failed(ELSEWHERE.into()));
+        }
+        let mut body = Out::default();
+        body.u32(display.index).u32(to.steps());
+        let left = self.is_left(display.index);
+        let answer = ask(SET_SCALE, &body, display.index, left)?;
+        let set = In::new(&answer).u32().and_then(Scale::of_steps);
+        set.ok_or_else(|| Error::Failed("vdd answered with no scale.".into()))
     }
 
     pub fn turn(&self, display: &VirtualDisplay, to: Orientation) -> Result<(), Error> {
@@ -343,5 +386,32 @@ fn program() -> std::io::Result<PathBuf> {
             "there is none beside {}",
             this.display()
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offers_the_scales_that_fit() {
+        let offered = |now: f64, width, height| {
+            let hz = 60;
+            let scales = Scales::new(Scale::new(now).unwrap(), Mode { width, height, hz });
+            let words = scales.offered.iter().map(Scale::to_string);
+            words.collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(
+            offered(1.0, 1920, 1080),
+            "100% 125% 150% 167% 200% 250% 300%"
+        );
+        assert_eq!(
+            offered(1.0, 2560, 1440),
+            "100% 125% 160% 167% 200% 250% 320%"
+        );
+        assert_eq!(offered(1.0, 1284, 2778), "100% 120% 150% 200% 300%");
+        assert_eq!(offered(1.0, 1366, 768), "100% 200%");
+        // One that a rule of the person's has set is among them.
+        assert_eq!(offered(4.0, 1366, 768), "100% 200% 400%");
     }
 }

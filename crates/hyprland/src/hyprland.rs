@@ -30,6 +30,7 @@ use vdd_session::wayland::{Args, Event, Reader, Wire};
 
 use crate::commands::Commands;
 use crate::instance::{self, Instance};
+use crate::scale::Scale;
 
 /// How long Hyprland may take to answer.
 const ANSWER: Duration = Duration::from_secs(5);
@@ -168,10 +169,11 @@ struct Head {
 }
 
 /// What to set of an output. The rest stays as it is.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Change {
     pub mode: Option<Mode>,
-    pub scale: Option<f64>,
+    /// One that fits the mode ([`Scale::fitting`]).
+    pub scale: Option<Scale>,
     pub orientation: Option<Orientation>,
 }
 
@@ -227,6 +229,8 @@ pub struct Hyprland {
     copies: Option<u32>,
     /// The memory that [`Self::stir`] offers.
     pixel: Option<u32>,
+    /// How each output's scale was last said, by its name.
+    said: HashMap<String, i32>,
     /// What the manager last called the state of its outputs.
     serial: u32,
     /// By the globals they came as.
@@ -272,6 +276,7 @@ impl Hyprland {
             memory: None,
             copies: None,
             pixel: None,
+            said: HashMap::new(),
             serial: 0,
             outputs: BTreeMap::new(),
             heads: BTreeMap::new(),
@@ -316,11 +321,10 @@ impl Hyprland {
     }
 
     /// The scale an output is at, or would be.
-    pub fn scale(&self, name: &str) -> Option<f64> {
+    pub fn scale(&self, name: &str) -> Option<Scale> {
         let mut heads = self.heads.values();
         let head = heads.find(|head| head.name == name)?;
-        // It's told in 256ths, and set in 120ths.
-        Some((head.scale * 120.0).round() / 120.0)
+        Scale::new(head.scale)
     }
 
     /// Add a headless output, right of the others, or where a rule of the
@@ -384,7 +388,37 @@ impl Hyprland {
     }
 
     /// Set an output, which turns it on where it was off.
+    ///
+    /// Where nothing changes but the turn, 0.57 tells no program, whose
+    /// windows and pictures are of the wrong size then. So with a turn the
+    /// scale is always said too, each time in another way.
     pub fn set(&mut self, name: &str, change: Change) -> Result<(), Fault> {
+        self.configure(name, change)?;
+        if !self.is_set(name, change) && change.orientation.is_some() {
+            // Somebody before us may have said it in that very way.
+            self.configure(name, change)?;
+        }
+        if self.is_set(name, change) {
+            Ok(())
+        } else {
+            Err(Fault::Refused(format!(
+                "Hyprland keeps {name} as another program set it."
+            )))
+        }
+    }
+
+    /// Whether an output is as it was to be set. Hyprland heeds the first
+    /// program alone that set one, and tells the others that it did what they
+    /// asked.
+    fn is_set(&self, name: &str, change: Change) -> bool {
+        self.output(name).is_some_and(|output| {
+            change.mode.is_none_or(|mode| output.mode == mode)
+                && change.orientation.is_none_or(|to| output.orientation == to)
+                && change.scale.is_none_or(|to| self.scale(name) == Some(to))
+        })
+    }
+
+    fn configure(&mut self, name: &str, change: Change) -> Result<(), Fault> {
         let mut heads = self.heads.iter();
         let head = heads.find(|(_, head)| head.name == name).map(|(id, _)| *id);
         let head = head.ok_or_else(|| Fault::Refused(format!("Hyprland has no {name}.")))?;
@@ -407,8 +441,13 @@ impl Hyprland {
             let transform = Args::default().u32(orientation as u32);
             self.wire.send(settings, op::SET_TRANSFORM, &transform)?;
         }
-        if let Some(scale) = change.scale {
-            let scale = Args::default().fixed(scale);
+        let now = change.orientation.and_then(|_| self.scale(name));
+        if let Some(scale) = change.scale.or(now) {
+            let [other, nearest] = scale.sayings();
+            let said = self.said.get(name);
+            let saying = if said == Some(&other) { nearest } else { other };
+            self.said.insert(name.to_string(), saying);
+            let scale = Args::default().i32(saying);
             self.wire.send(settings, op::SET_SCALE, &scale)?;
         }
         self.wire.send(configuration, op::APPLY, &Args::default())?;
@@ -432,21 +471,7 @@ impl Hyprland {
         if answer != Some(Kind::Configuration(Some(true))) {
             return Err(Fault::Refused("Hyprland refuses that.".into()));
         }
-        self.settle()?;
-        // Hyprland heeds the first program alone that set an output, and tells
-        // the others that it did what they asked.
-        let output = self.output(name);
-        let is = |output: &Output| {
-            change.mode.is_none_or(|mode| output.mode == mode)
-                && change.orientation.is_none_or(|to| output.orientation == to)
-        };
-        if output.is_some_and(is) {
-            Ok(())
-        } else {
-            Err(Fault::Refused(format!(
-                "Hyprland keeps {name} as another program set it."
-            )))
-        }
+        self.settle()
     }
 
     /// Hear all that changed until now.
@@ -794,7 +819,7 @@ mod tests {
             let turned = hyprland.output("DP-2").unwrap();
             assert_eq!(turned.orientation, Orientation::Portrait);
             assert_eq!(turned.area, area(2560, 0, 1152, 2048));
-            assert_eq!(hyprland.scale("DP-2"), Some(1.25));
+            assert_eq!(hyprland.scale("DP-2"), Scale::new(1.25));
         }
     }
 
@@ -843,7 +868,7 @@ mod tests {
             let phone = mode(1284, 2778, 120);
             let all = Change {
                 mode: Some(phone),
-                scale: Some(1.5),
+                scale: Scale::new(1.5),
                 orientation: Some(Orientation::LandscapeFlipped),
             };
             hyprland.set("One", all).unwrap();
@@ -851,7 +876,7 @@ mod tests {
             assert_eq!(one.mode(), Some(phone));
             assert_eq!(one.orientation, Orientation::LandscapeFlipped);
             assert_eq!(one.area, area(2560, 0, 856, 1852));
-            assert_eq!(hyprland.scale("One"), Some(1.5));
+            assert_eq!(hyprland.scale("One"), Scale::new(1.5));
             // Each thing by itself leaves the others as they are.
             hyprland.set("One", at(mode(3840, 2160, 60))).unwrap();
             let set = fake.output("One").unwrap();
@@ -860,6 +885,34 @@ mod tests {
             assert_eq!(fake.state().copied, 0, "nobody was told of a shared screen");
             let none = hyprland.set("Two", at(phone));
             assert!(matches!(none, Err(Fault::Refused(_))), "{none:?}");
+        }
+    }
+
+    #[test]
+    fn tells_every_program_of_a_turn() {
+        for version in VERSIONS {
+            let fake = Fake::new(version);
+            let mut hyprland = fake.connect();
+            hyprland.add("One").unwrap();
+            hyprland.set("One", at(mode(1280, 720, 60))).unwrap();
+            let mut other = fake.connect();
+            for (turns, quarters) in [1, 2, 3, 0, 1, 2, 3].into_iter().enumerate() {
+                let to = Orientation::from_raw(quarters);
+                let turn = Change {
+                    orientation: Some(to),
+                    ..Change::default()
+                };
+                // At last by one that knows nothing of those before.
+                if turns > 4 {
+                    drop(hyprland);
+                    std::thread::sleep(Duration::from_millis(20));
+                    hyprland = fake.connect();
+                }
+                hyprland.set("One", turn).unwrap();
+                other.refresh().unwrap();
+                assert_eq!(other.output("One").unwrap().orientation, to, "{version}");
+                assert_eq!(hyprland.scale("One"), Some(Scale::DOUBLE), "as it was");
+            }
         }
     }
 
@@ -877,7 +930,7 @@ mod tests {
         hyprland.add("One").unwrap();
         assert!(hyprland.has("One") && hyprland.output("One").is_none());
         hyprland.set("One", at(mode(2560, 1440, 60))).unwrap();
-        assert_eq!(hyprland.scale("One"), Some(1.25));
+        assert_eq!(hyprland.scale("One"), Scale::new(1.25));
         // Nor does what it set go with the next look at the rules.
         fake.reload();
         hyprland.refresh().unwrap();

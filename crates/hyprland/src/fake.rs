@@ -41,6 +41,8 @@ pub struct FakeOutput {
     pub transform: u32,
     pub scale: f64,
     pub position: (i32, i32),
+    /// The scale that was asked for, however near to that one.
+    asked: Option<f64>,
     /// As it is without any rule.
     own: FakeMode,
 }
@@ -253,6 +255,7 @@ impl State {
             transform: 0,
             scale: 1.0,
             position: (0, 0),
+            asked: None,
             own,
         });
         self.look_up(self.outputs.len() - 1);
@@ -318,6 +321,7 @@ impl State {
         // An output that is of no size in millimetres is taken for a dense one.
         let auto = if output.headless { 2.0 } else { 1.0 };
         output.scale = divides(output.mode.0, rule.scale.unwrap_or(auto));
+        output.asked = rule.scale;
     }
 
     fn reload(&mut self) {
@@ -656,10 +660,22 @@ impl Server {
             if let (Some(manager), true) = (self.manager, heads.is_empty()) {
                 self.head(manager, &output)?;
             }
-            // Of an output that only moved, nothing but its place is told.
+            // Of an output that only moved, nothing but its place is told; nor
+            // from 0.57 on of one that was only turned.
+            let shortly = self.state.lock().unwrap().version == V0_57;
             let moved = told.is_some_and(|told| {
                 let position = output.position;
-                FakeOutput { position, ..told } == output
+                let transform = if shortly {
+                    output.transform
+                } else {
+                    told.transform
+                };
+                let moved = FakeOutput {
+                    position,
+                    transform,
+                    ..told
+                };
+                moved == output
             });
             if !moved {
                 for object in self.of(&Obj::Output(output.number)) {

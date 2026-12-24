@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 use log::{info, warn};
 use vdd_core::settings::{self, Settings};
 use vdd_core::{DriverKind, Error, Mode, Orientation, VirtualDisplay};
+use vdd_hyprland::Scale;
 use vdd_kwin::permission::{self, Grant};
 use vdd_session::bus::{self, Bus, In, Message, Out, Peer};
 use vdd_session::{Fault, folders};
@@ -38,6 +39,8 @@ pub(crate) const REMOVE: &str = "Remove";
 pub(crate) const RENAME: &str = "Rename";
 /// A number, a width, a height and a rate.
 pub(crate) const SET_MODE: &str = "SetMode";
+/// A number, and a scale in its steps; the one it has then.
+pub(crate) const SET_SCALE: &str = "SetScale";
 /// A number, and how many quarters it's to be turned.
 pub(crate) const TURN: &str = "Turn";
 /// A number.
@@ -338,6 +341,16 @@ impl Service {
             let mode = Mode { width, height, hz };
             let set = self.keeper.set_mode(number, mode);
             set.inspect(|()| info!("Set display {number} to {mode}"))
+        } else if call.is(SERVICE.interface, SET_SCALE) {
+            let (Some(number), Some(scale)) = (args.u32(), args.u32().and_then(Scale::of_steps))
+            else {
+                let due = "A number and a scale are due.";
+                return self.bus.refuse(call, bus::INVALID_ARGS, due);
+            };
+            self.keeper.set_scale(number, scale).map(|scale| {
+                info!("Set display {number} to a scale of {scale}");
+                answer.u32(scale.steps());
+            })
         } else if call.is(SERVICE.interface, TURN) {
             let (Some(number), Some(quarters)) = (args.u32(), args.u32()) else {
                 let due = "A number and a turn are due.";
@@ -645,6 +658,12 @@ mod tests {
         let display = Desktop.displays().unwrap().remove(1);
         assert_eq!(display.mode, Some(mode(1280, 800, 60)));
         assert_eq!(display.orientation, Orientation::Portrait);
+        // The nearest that fits.
+        let scale = |factor| Scale::new(factor).unwrap();
+        let set = Desktop.set_scale(&display, scale(1.3));
+        assert_eq!(set, Ok(scale(4.0 / 3.0)));
+        let scales = Desktop.offer(&display).unwrap().scales.unwrap();
+        assert_eq!(scales.now, scale(4.0 / 3.0));
         assert_eq!(Desktop.rename(&display, Some("Desk")), Err(Error::Unnamed));
         assert_eq!(Desktop.add(Some("Desk")), Err(Error::Unnamed));
 

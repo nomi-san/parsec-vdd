@@ -7,9 +7,11 @@
 mod commands;
 mod hyprland;
 mod instance;
+mod scale;
 
 /// A made-up Hyprland, for tests.
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
 
 pub use hyprland::{Area, Change, Hyprland, Output};
+pub use scale::Scale;

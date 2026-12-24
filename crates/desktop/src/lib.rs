@@ -17,7 +17,8 @@ mod record;
 pub mod service;
 pub mod unit;
 
-pub use client::{About, Desktop, Offer, Watch};
+pub use client::{About, Desktop, Offer, Scales, Watch};
+pub use vdd_hyprland::Scale;
 
 /// How many displays a person may have, numbered from 1.
 pub const MOST: u32 = 16;

@@ -4,7 +4,7 @@ use std::fmt::Debug;
 use std::os::fd::AsFd;
 
 use vdd_core::{DriverKind, Mode, Orientation, VirtualDisplay};
-use vdd_hyprland::Hyprland;
+use vdd_hyprland::{Hyprland, Scale};
 use vdd_kwin::KWin;
 use vdd_mutter::Mutter;
 use vdd_session::{Fault, Picture, folders};
@@ -27,6 +27,9 @@ pub(crate) enum Event {
     /// It may take displays again, where it did not before.
     Open,
 }
+
+/// Why a desktop isn't asked for a scale.
+pub(crate) const ELSEWHERE: &str = "This desktop has the scale in its own display settings.";
 
 /// A display that is to be there.
 #[derive(Debug, Clone, Copy)]
@@ -113,6 +116,12 @@ pub(crate) trait Compositor: AsFd + Debug + Send {
 
     /// Set a display to a mode: false where only a new one could have it.
     fn set_mode(&mut self, number: u32, mode: Mode) -> Result<bool, Fault>;
+
+    /// Have a display at the scale nearest to this one that it takes: that one.
+    /// Most desktops have it in their own settings, and leave it to them.
+    fn set_scale(&mut self, _: u32, _: Scale) -> Result<Scale, Fault> {
+        Err(Fault::Refused(ELSEWHERE.into()))
+    }
 
     fn turn(&mut self, number: u32, to: Orientation) -> Result<(), Fault>;
 

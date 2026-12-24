@@ -207,6 +207,7 @@ mod tests {
         let offer = Offer {
             modes: vec![mode(1920, 1080, 60)],
             only_rate: None,
+            scales: None,
         };
         let mut one = VirtualDisplay {
             driver: vdd_core::DriverKind::Kwin,

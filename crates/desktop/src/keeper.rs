@@ -2,11 +2,13 @@
 //! again when the desktop restarts, and the fallback display.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::time::{Duration, Instant, SystemTime};
 
 use log::{info, warn};
 use vdd_core::{Error, Mode, Orientation, VirtualDisplay};
+use vdd_hyprland::Scale;
 use vdd_session::Fault;
 
 use crate::compositor::{Compositor, Event, New};
@@ -50,6 +52,9 @@ impl Pace {
         start: Duration::from_secs(10),
     };
 }
+
+/// The scales a display may have.
+const SCALES: RangeInclusive<f64> = 0.5..=4.0;
 
 /// No fallback display this soon after the machine wakes: monitors take a
 /// moment to show up.
@@ -240,6 +245,18 @@ impl Keeper {
         }
     }
 
+    /// Set a display to a scale, or the nearest that its mode allows: the one
+    /// it has then.
+    pub fn set_scale(&mut self, number: u32, scale: Scale) -> Result<Scale, Error> {
+        if !SCALES.contains(&scale.factor()) {
+            let (least, most) = (SCALES.start() * 100.0, SCALES.end() * 100.0);
+            return Err(Error::Failed(format!(
+                "A display's scale is from {least}% to {most}%."
+            )));
+        }
+        self.change(number, |desktop| desktop.set_scale(number, scale))
+    }
+
     pub fn turn(&mut self, number: u32, to: Orientation) -> Result<(), Error> {
         self.change(number, |desktop| desktop.turn(number, to))
     }
@@ -248,11 +265,11 @@ impl Keeper {
         self.change(number, |desktop| desktop.make_primary(number))
     }
 
-    fn change(
+    fn change<T>(
         &mut self,
         number: u32,
-        change: impl FnOnce(&mut dyn Compositor) -> Result<(), Fault>,
-    ) -> Result<(), Error> {
+        change: impl FnOnce(&mut dyn Compositor) -> Result<T, Fault>,
+    ) -> Result<T, Error> {
         self.refresh()?;
         if !self.held.contains_key(&number) {
             return Err(Error::NotFound(number));

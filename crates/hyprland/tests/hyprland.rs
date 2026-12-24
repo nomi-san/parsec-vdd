@@ -9,7 +9,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use vdd_core::{Mode, Orientation};
-use vdd_hyprland::{Change, Hyprland};
+use vdd_hyprland::{Change, Hyprland, Scale};
 
 const fn mode(width: u32, height: u32, hz: u32) -> Mode {
     Mode { width, height, hz }
@@ -45,11 +45,15 @@ fn has_outputs_as_the_made_up_one_does() {
     const TWO: &str = "ParsecDisplay-2";
     hyprland.add(ONE).unwrap();
     assert_eq!(hyprland.outputs().count(), monitors + 1);
-    assert_eq!(hyprland.scale(ONE), Some(2.0), "what it makes of 'auto'");
+    assert_eq!(
+        hyprland.scale(ONE),
+        Some(Scale::DOUBLE),
+        "what it makes of 'auto'"
+    );
     assert!(hyprland.add(ONE).is_err(), "there is one of that name");
     let phone = mode(1284, 2778, 120);
     let whole = Change {
-        scale: Some(1.0),
+        scale: Some(Scale::PLAIN),
         ..at(phone)
     };
     hyprland.set(ONE, whole).unwrap();
@@ -72,14 +76,14 @@ fn has_outputs_as_the_made_up_one_does() {
     sleep(Duration::from_secs(2));
     let turned = Change {
         orientation: Some(Orientation::Portrait),
-        scale: Some(5.0 / 3.0),
+        scale: Scale::new(5.0 / 3.0),
         ..Change::default()
     };
     quick(&mut hyprland, turned);
     let one = hyprland.output(ONE).unwrap();
     assert_eq!(one.orientation, Orientation::Portrait);
     assert_eq!((one.area.width, one.area.height), (648, 1152));
-    assert_eq!(hyprland.scale(ONE), Some(5.0 / 3.0));
+    assert_eq!(hyprland.scale(ONE), Scale::new(5.0 / 3.0));
     for asleep in [
         ["dispatch", "dpms off"],
         ["dispatch", "hl.dsp.dpms({ action = 'off' })"],
@@ -87,7 +91,7 @@ fn has_outputs_as_the_made_up_one_does() {
         hyprctl(&asleep);
     }
     sleep(Duration::from_secs(2));
-    quick(&mut hyprland, at(mode(2560, 1440, 144)));
+    quick(&mut hyprland, at(mode(1280, 720, 144)));
     for awake in [
         ["dispatch", "dpms on"],
         ["dispatch", "hl.dsp.dpms({ action = 'on' })"],
@@ -95,12 +99,25 @@ fn has_outputs_as_the_made_up_one_does() {
         hyprctl(&awake);
     }
 
+    // However it's turned, every program hears of it.
+    let mut other = Hyprland::found().unwrap();
+    for quarters in [2, 3, 0, 1] {
+        let to = Orientation::from_raw(quarters);
+        let turn = Change {
+            orientation: Some(to),
+            ..Change::default()
+        };
+        quick(&mut hyprland, turn);
+        other.refresh().unwrap();
+        assert_eq!(other.output(ONE).unwrap().orientation, to);
+    }
+
     // What was set holds through a reload of the configuration.
     hyprctl(&["reload"]);
     sleep(Duration::from_millis(500));
     hyprland.refresh().unwrap();
     let one = hyprland.output(ONE).unwrap();
-    assert_eq!(one.mode(), Some(mode(2560, 1440, 144)));
+    assert_eq!(one.mode(), Some(mode(1280, 720, 144)));
     assert_eq!(one.orientation, Orientation::Portrait);
 
     // The pointer stays where it was, on a monitor that moves.

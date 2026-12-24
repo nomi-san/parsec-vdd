@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use log::warn;
 use vdd_core::settings::write_aside;
 use vdd_core::{Mode, Orientation};
-use vdd_hyprland::Change;
+use vdd_hyprland::{Change, Scale};
 
 use crate::MOST;
 
@@ -71,7 +71,8 @@ fn format(displays: &BTreeMap<u32, Change>) -> String {
             text += &format!(" mode {width}x{height}@{hz}");
         }
         if let Some(scale) = change.scale {
-            text += &format!(" scale {scale}");
+            // As exact as it needs to be, and no longer.
+            text += &format!(" scale {}", (scale.factor() * 1e4).round() / 1e4);
         }
         if let Some(orientation) = change.orientation {
             text += &format!(" turn {}", orientation.degrees());
@@ -101,10 +102,7 @@ fn parse_line(line: &str) -> Option<(u32, Change)> {
                     hz: mode.refresh_hz,
                 });
             }
-            "scale" => {
-                let scale: f64 = value.parse().ok()?;
-                change.scale = (0.5..=10.0).contains(&scale).then_some(scale);
-            }
+            "scale" => change.scale = Scale::parse(value),
             "turn" => {
                 let degrees: u32 = value.parse().ok()?;
                 change.orientation = Some(Orientation::from_raw(degrees / 90));
@@ -142,7 +140,7 @@ mod tests {
         kept.note(3, turned);
         // One thing leaves the others as they were.
         let scaled = Change {
-            scale: Some(5.0 / 3.0),
+            scale: Scale::new(5.0 / 3.0),
             ..Change::default()
         };
         kept.note(1, scaled);
@@ -163,7 +161,12 @@ mod tests {
         let scales: Vec<_> = read.iter().map(|(n, one)| (*n, one.scale)).collect();
         assert_eq!(
             scales,
-            [(1, Some(2.0)), (2, Some(1.25)), (4, None), (5, None)]
+            [
+                (1, Some(Scale::DOUBLE)),
+                (2, Scale::new(1.25)),
+                (4, None),
+                (5, None)
+            ]
         );
         assert_eq!(read[&2].mode, None, "too small to be one");
         assert_eq!(read[&5].orientation, Some(Orientation::PortraitFlipped));

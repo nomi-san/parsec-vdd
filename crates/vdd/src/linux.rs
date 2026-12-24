@@ -16,7 +16,7 @@ macro_rules! say {
 mod service;
 
 use vdd_core::{DeviceState, Error, ModeChange, VirtualDisplay};
-use vdd_desktop::Desktop;
+use vdd_desktop::{Desktop, Scale};
 
 const HELP: &str = "\
 vdd command [args...]
@@ -32,6 +32,8 @@ vdd command [args...]
                         where X is index number, WxH is size, e.g 1920x1080
             X @R     - Set only the refresh rate R, e.g @60, @120 (hz)
             X WxH@R  - Set full display mode as above, e.g 1920x1080@144
+    scale   X S      - Set the scale of the virtual display at index X, e.g 1.5 or
+                        150%; on Hyprland alone, others have it in their settings
     -v|version       - Show the desktop's version, and whether vdd works with it
     -h|help          - Show this help
     service install  - Start vdd at each sign-in, to bring back the displays there
@@ -50,6 +52,7 @@ pub fn run(args: Vec<String>) -> i32 {
         Some("-l" | "list") => list(),
         Some("-n" | "name") => name(&args),
         Some("-s" | "set") => set(&args),
+        Some("scale") => scale(&args),
         Some("-v" | "--version" | "version") => version(),
         Some("service") => service::main(&args[1..]),
         Some(other) => match for_windows(other) {
@@ -159,6 +162,11 @@ fn list() -> Result<(), String> {
             display.orientation.name(),
             display.orientation.degrees()
         );
+        // Only a desktop without settings of its own for it says so here.
+        let offer = Desktop.offer(display).ok();
+        if let Some(scales) = offer.and_then(|offer| offer.scales) {
+            say!("  - Scale: {}", scales.now);
+        }
         say!(
             "  - Primary: {}",
             if display.primary { "yes" } else { "no" }
@@ -196,6 +204,23 @@ fn set(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn scale(args: &[String]) -> Result<(), String> {
+    let index = index(args.get(1).ok_or("Missing display index.")?)?;
+    let asked = args.get(2).ok_or("Missing scale.")?;
+    let scale =
+        Scale::parse(asked).ok_or_else(|| format!("'{asked}' is no scale: try 1.5 or 150%."))?;
+    let displays = Desktop.displays().map_err(text)?;
+    let set = Desktop
+        .set_scale(find(&displays, index)?, scale)
+        .map_err(text)?;
+    if set == scale {
+        say!("Display index {index} is at a scale of {set}.");
+    } else {
+        say!("Display index {index} is at a scale of {set}, the nearest that fits its size.");
+    }
+    Ok(())
+}
+
 fn version() -> Result<(), String> {
     // Says why, where it doesn't work.
     let about = Desktop.about().map_err(text)?;
@@ -228,6 +253,7 @@ mod tests {
         }
         assert_eq!(run(args("ad")), 2, "no command at all");
         assert_eq!(run(args("set")), 1, "no index");
+        assert_eq!(run(args("scale")), 1, "likewise");
         assert_eq!(run(args("help")), 0);
     }
 }

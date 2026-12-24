@@ -10,16 +10,16 @@ use std::path::PathBuf;
 
 use log::warn;
 use vdd_core::{DriverKind, Mode, Orientation, VirtualDisplay};
-use vdd_hyprland::{Change, Hyprland, Output};
+use vdd_hyprland::{Change, Hyprland, Output, Scale};
 use vdd_session::{Fault, Picture};
 
 use self::kept::Kept;
 use crate::compositor::{Compositor, Event};
-use crate::{Offer, modes, number_of, own_name};
+use crate::{Offer, Scales, modes, number_of, own_name};
 
 /// The scale Hyprland gives an output of no size in millimetres, where the
 /// person's configuration leaves it to Hyprland.
-const AUTO: f64 = 2.0;
+const AUTO: Scale = Scale::DOUBLE;
 
 #[derive(Debug)]
 pub(crate) struct Hypr {
@@ -53,20 +53,15 @@ impl Hypr {
         let found = found.filter(|mode| modes::valid(*mode));
         let mode = mode.or(kept.mode).or(found).unwrap_or(modes::FIRST);
         // One that another vdd left at 1 is to stay so, too.
-        let plain = self.hyprland.scale(&name);
-        let plain = plain.is_none_or(|scale| scale == AUTO || scale == 1.0);
+        let now = self.hyprland.scale(&name);
+        let plain = now.is_none_or(|scale| scale == AUTO || scale == Scale::PLAIN);
+        let set = kept.scale.map(|scale| scale.fitting(mode));
         let change = Change {
             mode: Some(mode),
-            scale: kept.scale.or(plain.then_some(1.0)),
+            scale: set.or(plain.then_some(Scale::PLAIN)),
             orientation: kept.orientation,
         };
         self.hyprland.set(&name, change)
-    }
-
-    fn set(&mut self, number: u32, change: Change) -> Result<(), Fault> {
-        self.hyprland.set(&own_name(number), change)?;
-        self.kept.note(number, change);
-        Ok(())
     }
 }
 
@@ -95,7 +90,13 @@ impl Compositor for Hypr {
     /// Hyprland takes any mode.
     fn offer(&self, output: &str) -> Option<Offer> {
         let mode = self.hyprland.output(output)?.mode();
-        Some(Offer::new(modes::offered(mode), None))
+        let offer = Offer::new(modes::offered(mode), None);
+        let now = self.hyprland.scale(output)?;
+        let scales = Scales::new(now, mode.unwrap_or(modes::FIRST));
+        Some(Offer {
+            scales: Some(scales),
+            ..offer
+        })
     }
 
     fn capture(&mut self, _: &str) -> Result<Picture, Fault> {
@@ -157,11 +158,30 @@ impl Compositor for Hypr {
     }
 
     fn set_mode(&mut self, number: u32, mode: Mode) -> Result<bool, Fault> {
-        let mode = Change {
+        let wanted = Change {
             mode: Some(mode),
             ..Change::default()
         };
-        self.set(number, mode).map(|()| true)
+        // The scale that was asked for may fit this mode where it didn't fit
+        // the one before, and the other way round.
+        let scale = self.kept.of(number).scale;
+        let scale = scale.map(|scale| scale.fitting(mode));
+        let whole = Change { scale, ..wanted };
+        self.hyprland.set(&own_name(number), whole)?;
+        self.kept.note(number, wanted);
+        Ok(true)
+    }
+
+    fn set_scale(&mut self, number: u32, scale: Scale) -> Result<Scale, Fault> {
+        let mode = self.mode(number).unwrap_or(modes::FIRST);
+        let of = |scale| Change {
+            scale: Some(scale),
+            ..Change::default()
+        };
+        let fitting = scale.fitting(mode);
+        self.hyprland.set(&own_name(number), of(fitting))?;
+        self.kept.note(number, of(scale));
+        Ok(fitting)
     }
 
     fn turn(&mut self, number: u32, to: Orientation) -> Result<(), Fault> {
@@ -169,7 +189,9 @@ impl Compositor for Hypr {
             orientation: Some(to),
             ..Change::default()
         };
-        self.set(number, turned)
+        self.hyprland.set(&own_name(number), turned)?;
+        self.kept.note(number, turned);
+        Ok(())
     }
 
     fn make_primary(&mut self, _: u32) -> Result<(), Fault> {
@@ -310,6 +332,31 @@ mod tests {
         assert_eq!(how(fake.output(ONE)), (1280, 720, 60, 1.25, 3));
         keeper.turn(1, Orientation::Landscape).unwrap();
         assert_eq!(how(fake.output(ONE)), (1280, 720, 60, 1.25, 0));
+    }
+
+    #[test]
+    fn scales_a_display_as_its_size_allows() {
+        let (fake, folder) = (Fake::new(V0_57), Folder::new("scale"));
+        let mut keeper = folder.keeper(&fake);
+        keeper.add(None).unwrap();
+        let scale = |factor| Scale::new(factor).unwrap();
+        assert_eq!(keeper.set_scale(1, scale(1.5)), Ok(scale(1.5)));
+        assert_eq!(how(fake.output(ONE)), (1920, 1080, 60, 1.5, 0));
+        // At another size it's the nearest that fits, and then again itself.
+        keeper.set_mode(1, mode(2560, 1440, 60)).unwrap();
+        assert_eq!(how(fake.output(ONE)), (2560, 1440, 60, 1.6, 0));
+        keeper.set_mode(1, mode(3840, 2160, 60)).unwrap();
+        assert_eq!(how(fake.output(ONE)), (3840, 2160, 60, 1.5, 0));
+        assert_eq!(keeper.set_scale(1, scale(1.45)), Ok(scale(1.5)));
+        // It lasts, and what makes no sense is refused.
+        keeper.remove(1).unwrap();
+        keeper.add(None).unwrap();
+        assert_eq!(how(fake.output(ONE)), (3840, 2160, 60, 1.5, 0));
+        assert!(matches!(
+            keeper.set_scale(1, scale(9.0)),
+            Err(Error::Failed(_))
+        ));
+        assert_eq!(keeper.set_scale(2, scale(1.0)), Err(Error::NotFound(2)));
     }
 
     #[test]
