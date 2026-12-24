@@ -28,14 +28,14 @@ mod cli {
 
 #[cfg(windows)]
 mod cli {
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use parsec_idd::frames as direct;
     use vdd_core::gpu::{self, vendor};
     use vdd_core::parsec::{self as parsec, CustomMode};
     use vdd_core::{
-        DeviceState, Driver, DriverKind, Error, GpuTarget, ModeChange, keeper, removal, settings,
-        sunshine, topology,
+        DeviceState, Driver, DriverKind, Error, GpuTarget, ModeChange, VirtualDisplay, keeper,
+        removal, settings, sunshine, topology,
     };
     use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
 
@@ -91,20 +91,24 @@ vdd [--driver parsec|idd] command [args...]
                         parsec-vdd-0.41.0.0.exe or -0.45.0.0.exe, its files checked
             remove   - Remove it and its displays (as administrator)
     --driver NAME    - The driver to use: parsec (Parsec VDD) or idd (Open Parsec
-                        Display, parsec-idd, our own); without it, the preferred one";
+                        Display, parsec-idd, our own); without it, the preferred one
+    --sunshine       - For list and add: show nothing but the ID that Sunshine takes.
+                        For add and set, when Sunshine runs them: use the resolution
+                        and refresh rate that its client asks for, in place of WxH@R";
 
     pub fn run(mut args: Vec<String>) -> i32 {
-        let result =
-            take_driver(&mut args).and_then(|driver| match args.first().map(String::as_str) {
+        let result = take_driver(&mut args).and_then(|driver| {
+            let sunshine = take_sunshine(&mut args);
+            match args.first().map(String::as_str) {
                 None | Some("-h" | "help") => {
                     println!("{HELP}");
                     Ok(0)
                 }
-                Some("-a" | "add") => add(driver, &args),
+                Some("-a" | "add") => add(driver, &args, sunshine),
                 Some("-r" | "remove") => remove(driver, &args),
-                Some("-l" | "list") => list(driver, &args),
+                Some("-l" | "list") => list(driver, &args, sunshine),
                 Some("-n" | "name") => name(driver, &args),
-                Some("-s" | "set") => set(driver, &args),
+                Some("-s" | "set") => set(driver, &args, sunshine),
                 Some("hdr") => hdr(driver, &args),
                 Some("-c" | "custom") => custom(driver, &args),
                 Some("-g" | "gpu") => set_gpu(driver, &args),
@@ -117,7 +121,8 @@ vdd [--driver parsec|idd] command [args...]
                     println!("{HELP}");
                     Ok(FAILED)
                 }
-            });
+            }
+        });
         result.unwrap_or_else(|message| {
             println!("Error: {message}");
             FAILED
@@ -144,6 +149,16 @@ vdd [--driver parsec|idd] command [args...]
         DriverKind::parse(&name)
             .map(Some)
             .ok_or_else(|| format!("Invalid driver '{name}': use parsec or idd."))
+    }
+
+    /// Take `--sunshine` from the commands that know it.
+    fn take_sunshine(args: &mut Vec<String>) -> bool {
+        let knows = matches!(
+            args.first().map(String::as_str),
+            Some("-a" | "add" | "-l" | "list" | "-s" | "set")
+        );
+        let at = args.iter().position(|arg| arg == "--sunshine");
+        at.filter(|_| knows).map(|at| args.remove(at)).is_some()
     }
 
     fn driver(kind: DriverKind) -> Box<dyn Driver> {
@@ -192,7 +207,17 @@ vdd [--driver parsec|idd] command [args...]
 
     /// The index is in the words alone: a host that runs this before a stream,
     /// as Sunshine does, takes any exit code but 0 for a failure.
-    fn add(flag: Option<DriverKind>, args: &[String]) -> Result<i32, String> {
+    ///
+    /// For Sunshine, the output is the display's ID and nothing else, for a
+    /// script to take, and the display has the mode that a client asks for.
+    fn add(flag: Option<DriverKind>, args: &[String], for_sunshine: bool) -> Result<i32, String> {
+        let warn = |text: &str| {
+            if for_sunshine {
+                eprintln!("{text}");
+            } else {
+                println!("{text}");
+            }
+        };
         let name = words(args, 1);
         let driver = chosen_for_add(flag);
         let before = topology::before_add();
@@ -213,31 +238,60 @@ vdd [--driver parsec|idd] command [args...]
                 }
                 (_, error) => text(error),
             })?;
-        println!("Added a virtual display with index {index}.");
-        let Some(before) = before else {
-            if !topology::may_arrange() {
-                println!(
-                    "The PC is locked, or this session isn't the one on its screen (Remote \
-                     Desktop, SSH), so Windows chooses the display's mode and place."
+        if !for_sunshine {
+            println!("Added a virtual display with index {index}.");
+        }
+        if let Some(before) = before {
+            // Our own driver's controller sees to it itself.
+            if driver.kind() == DriverKind::Parsec
+                && let Err(error) = parsec::settle(&before, index)
+            {
+                warn(&format!(
+                    "Warning: could not turn it on or extend the desktop ({error})."
+                ));
+            }
+            // Left so, as a script may count on what Windows remembers; the app,
+            // where a person sits at the monitor, turns it on again.
+            if before.went_dark() {
+                warn(
+                    "Warning: Windows turned another monitor off, as it remembers for these \
+                     displays. To have it back, press Win+P and choose Extend.",
                 );
             }
-            return Ok(0);
-        };
-        // Our own driver's controller sees to it itself.
-        if driver.kind() == DriverKind::Parsec
-            && let Err(error) = parsec::settle(&before, index)
-        {
-            println!("Warning: could not turn it on or extend the desktop ({error}).");
-        }
-        // Left so, as a script may count on what Windows remembers; the app,
-        // where a person sits at the monitor, turns it on again.
-        if before.went_dark() {
-            println!(
-                "Warning: Windows turned another monitor off, as it remembers for these \
-                 displays. To have it back, press Win+P and choose Extend."
+        } else if !topology::may_arrange() {
+            warn(
+                "The PC is locked, or this session isn't the one on its screen (Remote \
+                 Desktop, SSH), so Windows chooses the display's mode and place.",
             );
         }
+        if for_sunshine {
+            // The display is there whatever becomes of this, so the stream may start.
+            if let Some(mode) = sunshine::client_mode() {
+                let displays = driver.displays().unwrap_or_default();
+                let set = find(&displays, index).and_then(|display| put(&*driver, display, &mode));
+                if let Err(message) = set {
+                    warn(&format!("Warning: {message}"));
+                }
+            }
+            match id_of_new(&*driver, index) {
+                Some(id) => println!("{id}"),
+                None => warn("Warning: Windows hasn't the display yet, so it has no ID."),
+            }
+        }
         Ok(0)
+    }
+
+    /// The ID Sunshine takes for a display just added, whose monitor may still
+    /// be on its way.
+    fn id_of_new(driver: &dyn Driver, index: u32) -> Option<String> {
+        let start = Instant::now();
+        loop {
+            let id = sunshine::id(driver, index);
+            if id.is_some() || start.elapsed() > Duration::from_secs(3) {
+                return id;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     /// Our own driver's unless `--driver` says otherwise: only its displays
@@ -413,8 +467,9 @@ vdd [--driver parsec|idd] command [args...]
         Ok(0)
     }
 
-    /// Every display, or the one at an index.
-    fn list(flag: Option<DriverKind>, args: &[String]) -> Result<i32, String> {
+    /// Every display, or the one at an index. For Sunshine, their IDs and
+    /// nothing else, for a script to take.
+    fn list(flag: Option<DriverKind>, args: &[String], for_sunshine: bool) -> Result<i32, String> {
         let only = match args.get(1) {
             Some(arg) => Some(
                 arg.parse::<u32>()
@@ -445,6 +500,16 @@ vdd [--driver parsec|idd] command [args...]
                 Err(_) => continue,
             };
             displays.retain(|display| only.is_none_or(|only| only == display.index));
+            if for_sunshine {
+                for id in displays
+                    .iter()
+                    .filter_map(|display| sunshine::id(&*driver, display.index))
+                {
+                    println!("{id}");
+                    count += 1;
+                }
+                continue;
+            }
             for display in &displays {
                 println!("Index: {}", display.index);
                 println!("  - Driver: {}", kind.name());
@@ -481,20 +546,29 @@ vdd [--driver parsec|idd] command [args...]
         }
         match (count, only) {
             (0, Some(index)) => Err(text(Error::NotFound(index))),
+            (0, None) if for_sunshine => Err("No virtual displays present.".into()),
             (0, None) => {
                 println!("No virtual displays present.");
                 Ok(0)
             }
+            _ if for_sunshine => Ok(0),
             _ => Ok(count as i32),
         }
     }
 
-    fn set(flag: Option<DriverKind>, args: &[String]) -> Result<i32, String> {
+    /// For Sunshine, the mode is what its client asks for, and a display that
+    /// can't have it now, as on a locked PC, doesn't stop the stream.
+    fn set(flag: Option<DriverKind>, args: &[String], for_sunshine: bool) -> Result<i32, String> {
         let arg_index = args.get(1).ok_or("Missing display index.")?;
-        if args.len() < 3 {
-            return Err("Missing resolution and/or refresh rate.".into());
-        }
-        let arg_mode = args[2..].join(" ");
+        let arg_mode = match (args.len() > 2, for_sunshine) {
+            (true, false) => args[2..].join(" "),
+            (false, true) => sunshine::client_mode().ok_or(
+                "Sunshine says no resolution and refresh rate: --sunshine is for commands that \
+                 Sunshine runs.",
+            )?,
+            (true, true) => return Err("Give either a mode or --sunshine, not both.".into()),
+            (false, false) => return Err("Missing resolution and/or refresh rate.".into()),
+        };
         let index: u32 = arg_index
             .parse()
             .map_err(|_| format!("Invalid display index '{arg_index}'."))?;
@@ -504,21 +578,32 @@ vdd [--driver parsec|idd] command [args...]
         if displays.is_empty() {
             return Err(format!("{} has no displays.", driver.kind().name()));
         }
-        let display = displays
+        match put(&*driver, find(&displays, index)?, &arg_mode) {
+            Ok(()) => println!("Display index {index} is set to '{arg_mode}'."),
+            Err(message) if for_sunshine => println!("Warning: {message}"),
+            Err(message) => return Err(message),
+        }
+        Ok(0)
+    }
+
+    fn find(displays: &[VirtualDisplay], index: u32) -> Result<&VirtualDisplay, String> {
+        displays
             .iter()
             .find(|display| display.index == index)
-            .ok_or_else(|| text(Error::NotFound(index)))?;
-        let change = ModeChange::parse(&arg_mode).ok_or("Nothing to do, recheck your syntax.")?;
-        match driver.set_mode(display, change) {
-            Ok(()) => {
-                println!("Display index {index} is set to '{arg_mode}'.");
-                Ok(0)
-            }
-            Err(Error::ModeRefused) => Err(format!(
-                "Failed to set, display mode '{arg_mode}' is not supported."
-            )),
-            Err(error) => Err(text(error)),
-        }
+            .ok_or_else(|| text(Error::NotFound(index)))
+    }
+
+    /// Put a display at the mode that `mode` says.
+    fn put(driver: &dyn Driver, display: &VirtualDisplay, mode: &str) -> Result<(), String> {
+        let change = ModeChange::parse(mode).ok_or("Nothing to do, recheck your syntax.")?;
+        driver
+            .set_mode(display, change)
+            .map_err(|error| match error {
+                Error::ModeRefused => {
+                    format!("Failed to set, display mode '{mode}' is not supported.")
+                }
+                error => text(error),
+            })
     }
 
     /// The largest custom mode, as v1 allowed: 8K.
@@ -758,6 +843,24 @@ vdd [--driver parsec|idd] command [args...]
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn takes_sunshine_from_the_commands_that_know_it() {
+            let take = |words: &[&str]| {
+                let mut args: Vec<String> = words.iter().map(|word| word.to_string()).collect();
+                let taken = take_sunshine(&mut args);
+                (taken, args.join(" "))
+            };
+            let taken = |left: &str| (true, left.to_string());
+            assert_eq!(take(&["list", "--sunshine"]), taken("list"));
+            assert_eq!(take(&["-l", "--sunshine", "1"]), taken("-l 1"));
+            assert_eq!(take(&["add", "Desk", "--sunshine"]), taken("add Desk"));
+            assert_eq!(take(&["set", "0", "--sunshine"]), taken("set 0"));
+            assert!(!take(&["set", "0", "@60"]).0);
+            // A display may be named so.
+            let name = ["name", "0", "--sunshine"];
+            assert_eq!(take(&name), (false, name.join(" ")));
+        }
 
         /// A script's misspelt command must not pass for done.
         #[test]
