@@ -176,6 +176,17 @@ pub(crate) fn turn_on(code: &str, uid: u32) -> io::Result<()> {
         .map_err(|code| io::Error::from_raw_os_error(code.cast_signed()))
 }
 
+/// Whether the monitor of `code` at the connector `uid` goes `within` this
+/// time. While Windows rearranges the ones that are left it doesn't answer, so
+/// they are where they stay once it has gone.
+pub(crate) fn goes(code: &str, uid: u32, within: Duration) -> bool {
+    until(within, || {
+        let all = paths(QDC_ALL_PATHS)?;
+        find(&all, code, uid).is_none().then_some(())
+    })
+    .is_some()
+}
+
 /// Look until `ready` answers, or for `limit`.
 fn until<T>(limit: Duration, mut ready: impl FnMut() -> Option<T>) -> Option<T> {
     let start = Instant::now();
@@ -193,9 +204,13 @@ fn until<T>(limit: Duration, mut ready: impl FnMut() -> Option<T>) -> Option<T> 
 /// The adapter and the target of the connected monitor whose device has this
 /// `code`, such as `PSCCDD0`, at the connector `uid`.
 fn monitor(code: &str, uid: u32) -> Option<(u64, u32)> {
+    find(&paths(QDC_ALL_PATHS)?, code, uid)
+}
+
+/// The same, among `all` the paths there could be.
+fn find(all: &[DISPLAYCONFIG_PATH_INFO], code: &str, uid: u32) -> Option<(u64, u32)> {
     let code = format!("#{}#", code.to_ascii_uppercase());
-    paths(QDC_ALL_PATHS)?
-        .iter()
+    all.iter()
         .filter(|path| path.targetInfo.targetAvailable != 0 && path.targetInfo.id == uid)
         .find(|path| device(path).is_some_and(|path| path.to_ascii_uppercase().contains(&code)))
         .map(|path| (joined(path.targetInfo.adapterId), uid))

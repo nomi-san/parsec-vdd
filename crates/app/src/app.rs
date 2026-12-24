@@ -14,7 +14,7 @@ use tray_icon::{MouseButton, TrayIconEvent};
 use vdd_core::awake::Awake;
 use vdd_core::settings::{self, Settings};
 use vdd_core::topology::{self, Settled};
-use vdd_core::{DeviceState, DriverKind, keeper, logfile, parsec};
+use vdd_core::{DeviceState, DriverKind, keeper, logfile, parsec, removal};
 use winit::application::ApplicationHandler;
 use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
@@ -1097,7 +1097,12 @@ impl App {
 
     fn remove_display(&mut self, target: Target) {
         let driver = drivers::driver(target.driver);
-        match driver.remove(target.index) {
+        if let Some(settling) = self.settling.take() {
+            settling.finish();
+        }
+        // The others stay as they are, which Windows alone doesn't see to.
+        let drivers = DriverKind::ALL.map(drivers::driver);
+        match removal::remove(&*driver, target.index, &drivers) {
             Ok(()) => {
                 info!("Removed {} display {}", driver.kind().name(), target.index);
                 self.close_mirrors(|mirror| mirror.target == target);

@@ -22,6 +22,8 @@ pub mod parsec;
 #[cfg(windows)]
 pub mod pnp;
 #[cfg(windows)]
+pub mod removal;
+#[cfg(windows)]
 pub mod standby;
 #[cfg(windows)]
 pub mod topology;

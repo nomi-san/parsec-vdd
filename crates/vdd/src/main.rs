@@ -34,7 +34,8 @@ mod cli {
     use vdd_core::gpu::{self, vendor};
     use vdd_core::parsec::{self as parsec, CustomMode};
     use vdd_core::{
-        DeviceState, Driver, DriverKind, Error, GpuTarget, ModeChange, keeper, settings, topology,
+        DeviceState, Driver, DriverKind, Error, GpuTarget, ModeChange, keeper, removal, settings,
+        topology,
     };
     use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
 
@@ -397,7 +398,9 @@ vdd [--driver parsec|idd] command [args...]
             Some(index) => displays.iter().find(|display| display.index == index),
         };
         let display = display.ok_or_else(|| text(Error::NotFound(index.unwrap_or_default())))?;
-        driver.remove(display.index).map_err(text)?;
+        // The others stay as they are, which Windows alone doesn't see to.
+        removal::remove(&*driver, display.index, &DriverKind::ALL.map(self::driver))
+            .map_err(text)?;
         println!("Removed display at index {}.", display.index);
         Ok(0)
     }
