@@ -82,8 +82,8 @@ Version 2.0 is in beta, so pick the newest pre-release there. The one marked Lat
 v0.45.1, is the old app for Windows, with Parsec VDD alone.
 
 On Linux, with KDE Plasma 6.3, GNOME 50 or Hyprland 0.53, or later, take the `.deb` for
-Debian and Ubuntu, the `.pkg.tar.zst` for Arch Linux and CachyOS, or the `.tar.gz` for any
-other.
+Debian and Ubuntu, the `.pkg.tar.zst` for Arch Linux and CachyOS, the `.rpm` for openSUSE
+and Fedora, or the `.tar.gz` for any other.
 [How to install them](./docs/VDD_LINUX_USAGE.md#installing).
 
 On Windows, take one of these:

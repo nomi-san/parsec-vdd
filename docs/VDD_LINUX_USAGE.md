@@ -44,16 +44,18 @@ Download the file for your system from
 [Releases](https://github.com/nomi-san/parsec-vdd/releases), for a 64-bit Intel or AMD
 processor. Version 2.0 is in beta, so pick the newest pre-release there.
 
-| Your system           | The file's name ends in | How to install it                                        |
-| :-------------------- | :---------------------- | :------------------------------------------------------- |
-| Debian or Ubuntu      | `amd64.deb`             | `sudo apt install ./ParsecDisplay-*-amd64.deb`           |
-| Arch Linux or CachyOS | `x86_64.pkg.tar.zst`    | `sudo pacman -U ParsecDisplay-*-x86_64.pkg.tar.zst`      |
-| Any other             | `linux-x86_64.tar.gz`   | Extract it, and start `ParsecDisplay` in the folder made |
+| Your system           | The file's name ends in | How to install it                                                       |
+| :-------------------- | :---------------------- | :---------------------------------------------------------------------- |
+| Debian or Ubuntu      | `amd64.deb`             | `sudo apt install ./ParsecDisplay-*-amd64.deb`                          |
+| Arch Linux or CachyOS | `x86_64.pkg.tar.zst`    | `sudo pacman -U ParsecDisplay-*-x86_64.pkg.tar.zst`                     |
+| openSUSE              | `x86_64.rpm`            | `sudo zypper install --allow-unsigned-rpm ./ParsecDisplay-*-x86_64.rpm` |
+| Fedora                | `x86_64.rpm`            | `sudo dnf install ./ParsecDisplay-*-x86_64.rpm`                         |
+| Any other             | `linux-x86_64.tar.gz`   | Extract it, and start `ParsecDisplay` in the folder made                |
 
 The packages are not signed. To check a download, compare what `sha256sum` says of it with
 the list in the release's notes.
 
-The first two put ParsecDisplay in your app menu. The third installs nothing, so leave
+The packages put ParsecDisplay in your app menu. The `.tar.gz` installs nothing, so leave
 its folder where it is: `vdd` starts from there at sign-in. On GNOME and Hyprland the app
 then adds itself to the menu, as GNOME and most bars show a program's name and icon only
 from there.
@@ -72,8 +74,10 @@ Then have `vdd` stop, your displays with it, and remove the package:
 
 ```sh
 vdd service remove
-sudo apt remove parsec-display   # on Debian or Ubuntu
-sudo pacman -R parsec-display    # on Arch Linux or CachyOS
+sudo apt remove parsec-display      # on Debian or Ubuntu
+sudo pacman -R parsec-display       # on Arch Linux or CachyOS
+sudo zypper remove parsec-display   # on openSUSE
+sudo dnf remove parsec-display      # on Fedora
 ```
 
 With the `.tar.gz`, that is `./vdd service remove` in its folder, and then delete the

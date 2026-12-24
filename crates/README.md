@@ -121,7 +121,8 @@ scripts/test-linux.sh --hyprland
 ```
 
 `scripts/package-linux.sh tar` then makes a `.tar.gz` of the release build in
-`target/packages`. It also makes the packages for Debian and Arch, given their tools.
+`target/packages`. It also makes the packages for Debian, for Arch and for openSUSE and
+Fedora, given their tools.
 
 To see the window without opening it, a debug build draws it into a file:
 
