@@ -34,6 +34,11 @@ const LAST_ARRIVAL_DATE: DEVPROPKEY = DEVPROPKEY {
     pid: 102,
 };
 
+const FIRST_INSTALL_DATE: DEVPROPKEY = DEVPROPKEY {
+    fmtid: LAST_ARRIVAL_DATE.fmtid,
+    pid: 101,
+};
+
 /// Longest device instance ID, `MAX_DEVICE_ID_LEN`.
 const MAX_DEVICE_ID: usize = 200;
 
@@ -129,8 +134,17 @@ pub fn parent(devinst: u32) -> Option<(u32, String)> {
     Some((parent, from_wide(&buffer)))
 }
 
-/// When the device last arrived, as a FILETIME; 0 when unknown.
+/// When the device last arrived, as a FILETIME; 0 when unknown. One just
+/// installed has no such date until it comes again: when that was, then.
 pub fn last_arrival(devinst: u32) -> u64 {
+    match date(devinst, &LAST_ARRIVAL_DATE) {
+        0 => date(devinst, &FIRST_INSTALL_DATE),
+        arrival => arrival,
+    }
+}
+
+/// A date Windows keeps of the device, as a FILETIME; 0 where it has none.
+fn date(devinst: u32, key: &DEVPROPKEY) -> u64 {
     let mut value = 0u64;
     let mut size = size_of::<u64>() as u32;
     let mut kind = 0u32;
@@ -138,7 +152,7 @@ pub fn last_arrival(devinst: u32) -> u64 {
     let read = unsafe {
         CM_Get_DevNode_PropertyW(
             devinst,
-            &LAST_ARRIVAL_DATE,
+            key,
             &mut kind,
             (&raw mut value).cast(),
             &mut size,
