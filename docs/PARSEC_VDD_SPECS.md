@@ -156,16 +156,9 @@ to these modes.
 
 ![Parsec's Privacy Mode setting](https://i.imgur.com/C74IRgC.png)
 
-With Parsec's "Privacy Mode" on, adding virtual displays can turn your main display
-off. Windows remembers that, and does it again each time the same displays are there.
-Turn the option off, then have the main display back in one of these ways, which
-Windows remembers in its place:
-
-- Add a display in ParsecDisplay's window. It turns on again what goes off with that.
-- Press Win+P and choose **Extend**. With the main display off, the choice shows on the
-  virtual one.
-
-If neither helps, clear the saved display layouts under:
+With Parsec's "Privacy Mode" on, adding virtual displays can turn your main
+display off, and it is hard to turn back on. Turn the option off, then clear
+the saved display layouts under:
 
 ```
 HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\GraphicsDrivers\Connectivity
