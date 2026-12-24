@@ -87,8 +87,8 @@ Added a virtual display with index 0.
 
 The index names the display in the other commands, such as `vdd remove 0`.
 
-The exit code is 0 when the display was added, and negative when it wasn't. Up to
-v0.45.1, it was the display's index.
+The exit code is 0 when the display was added, and negative when it wasn't. In the
+development builds before 2.0, it was the display's index.
 
 So Sunshine can run `vdd add` as an application's Do Command, and `vdd remove` as its
 Undo Command: it gives a stream up when a Do Command exits with anything but 0. It looks
