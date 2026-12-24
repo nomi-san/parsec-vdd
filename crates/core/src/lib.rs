@@ -6,6 +6,7 @@ pub mod driver;
 pub mod gpu;
 pub mod mode;
 pub mod settings;
+pub mod sunshine;
 
 #[cfg(windows)]
 pub mod awake;
@@ -25,8 +26,6 @@ pub mod pnp;
 pub mod removal;
 #[cfg(windows)]
 pub mod standby;
-#[cfg(windows)]
-pub mod sunshine;
 #[cfg(windows)]
 pub mod topology;
 #[cfg(windows)]
