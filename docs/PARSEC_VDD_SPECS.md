@@ -171,13 +171,14 @@ If neither helps, clear the saved display layouts under:
 HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\GraphicsDrivers\Connectivity
 ```
 
-### Windows 10 forgets modes when a display goes
+### Removing a display can change the others
 
-Windows 10 saves a layout for each combination of connected displays. Removing
-a display from the middle leaves a combination it hasn't seen, so the rest
-fall back to default modes. The service before sleep and `vdd remove all` avoid
-this by removing the newest display first
-([issue #23](https://github.com/nomi-san/parsec-vdd/issues/23)).
+Windows 10 saves a layout for each combination of connected displays, and goes back to
+it when the same ones are left. So where it has seen those before, at other modes, the
+rest change to these as a display goes
+([issue #23](https://github.com/nomi-san/parsec-vdd/issues/23)). ParsecDisplay and
+`vdd remove` put the other virtual displays back to the modes they had. A program of your
+own has to do that itself, or remove the newest display first.
 
 ## Driver implementation
 

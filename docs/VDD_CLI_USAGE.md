@@ -199,6 +199,8 @@ Remove the added virtual display at index `0`.
 vdd -r 0
 ```
 
+The other virtual displays keep their modes.
+
 To remove all added displays, replace the index with `all` or `*`.
 
 ```
