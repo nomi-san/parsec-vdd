@@ -12,8 +12,9 @@
 //! refresh rate isn't drawn while nothing on it moves, so on a quiet desktop,
 //! or one whose screens sleep, that may be never: see [`Hyprland::stir`].
 //!
-//! Before 0.54 an output draws at whatever rate it can instead, and a new one
-//! has no rate at all before its first mode is set.
+//! That is so from aquamarine 0.11 on, the library Hyprland has its outputs
+//! from. Before, a headless one draws at whatever rate it can, and has none at
+//! all to say until its first mode is set.
 //!
 //! Before 0.55 the pointer can't get to where others moved as one went: see
 //! [`Hyprland::remove`].
@@ -930,7 +931,7 @@ mod tests {
             hyprland.add("One").unwrap();
             let one = hyprland.output("One").unwrap();
             assert_eq!(one.area, area(2560, 0, 960, 540), "at scale 2");
-            // Older ones give it none.
+            // An older aquamarine gives it none.
             let first = (version == V0_57).then_some(mode(1920, 1080, 60));
             assert_eq!(one.mode(), first);
             let twice = hyprland.add("One");

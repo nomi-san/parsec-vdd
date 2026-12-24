@@ -14,7 +14,8 @@ use vdd_session::wayland::{Args, Event, Reader, Wire};
 use crate::commands::Commands;
 use crate::hyprland::Hyprland;
 
-/// The versions that differ in how they are talked to.
+/// The versions that differ in how they are talked to: the first is Ubuntu
+/// 26.04's, with an aquamarine of before 0.11.
 pub const V0_53: &str = "0.53.3";
 pub const V0_57: &str = "0.57.2";
 
@@ -355,7 +356,7 @@ impl State {
                 return "Name already taken".into();
             }
             ["/output", "create", "headless", name] => {
-                // Before 0.54 without a rate.
+                // That aquamarine takes the 60 for mHz.
                 let rate = if lua { 60_000 } else { 60 };
                 self.add(name, ((1920, 1080), rate), true);
             }

@@ -60,8 +60,25 @@ fn install() -> Result<(), String> {
     if Settings::load().fallback && !service::runs() {
         systemctl(&["start", unit::NAME])?;
     }
-    say!("From the next sign-in on, vdd starts by itself and brings back your displays.");
+    let Some(desktop) = silent() else {
+        say!("From the next sign-in on, vdd starts by itself and brings back your displays.");
+        return Ok(());
+    };
+    let program = vdd_session::program().map_err(|error| error.to_string())?;
+    let program = program.display();
+    say!("{desktop} does not tell systemd when you sign in, so systemd can't start vdd then.");
+    say!("Have the desktop run it, to bring back your displays. On Hyprland that is one more");
+    say!("line in ~/.config/hypr/hyprland.conf:");
+    say!("  exec-once = {program} service run --restore");
     Ok(())
+}
+
+/// The desktop that runs, where it doesn't tell systemd of its sessions, as
+/// Hyprland doesn't before 0.57: nothing starts `vdd` then.
+fn silent() -> Option<String> {
+    let about = Desktop.about().ok()?;
+    let told = systemctl(&["is-active", "--quiet", "graphical-session.target"]);
+    told.is_err().then(|| about.to_string())
 }
 
 /// Have systemd start `vdd` at each sign-in: a package's, else this very one.
@@ -111,7 +128,11 @@ fn remove() -> Result<(), String> {
 
 fn status() -> Result<(), String> {
     let yes = |yes: bool| if yes { "yes" } else { "no" };
-    say!("Starts at sign-in: {}", yes(enabled()));
+    let enabled = enabled();
+    match silent().filter(|_| enabled) {
+        Some(desktop) => say!("Starts at sign-in: not by systemd on {desktop}"),
+        None => say!("Starts at sign-in: {}", yes(enabled)),
+    }
     say!("Runs now: {}", yes(service::runs()));
     if let Ok(displays) = Desktop.displays() {
         say!("Displays: {}", displays.len());
