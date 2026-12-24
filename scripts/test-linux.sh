@@ -3,15 +3,17 @@
 # too: on a bus of their own and in folders of their own, so that the desktop
 # you are at sees nothing of them.
 #
-#   scripts/test-linux.sh          over a made-up KWin and a made-up GNOME; any
-#                                  Linux will do
-#   scripts/test-linux.sh --kwin   and over the KWin that is installed, run
-#                                  beside your desktop, without a screen
-#   scripts/test-linux.sh --gnome  the same over the GNOME Shell
+#   scripts/test-linux.sh             over a made-up KWin, GNOME and Hyprland;
+#                                     any Linux will do
+#   scripts/test-linux.sh --kwin      and over the KWin that is installed, run
+#                                     beside your desktop, without a screen
+#   scripts/test-linux.sh --gnome     the same over the GNOME Shell
+#   scripts/test-linux.sh --hyprland  the same over Hyprland
 #
 # Needs dbus-run-session. For --kwin also KWin 6.5.4 or later, the first to have
 # virtual displays without a screen; for --gnome also GNOME 50 or later; and a
-# session with PipeWire for either.
+# session with PipeWire for either. For --hyprland also Hyprland 0.53 or later,
+# and that KWin, as Hyprland needs a screen or a window.
 
 set -euo pipefail
 
@@ -23,12 +25,23 @@ since() {
     [ "$(printf '%s\n' "$1" "$2" | sort -V | head -n 1)" = "$1" ]
 }
 
-case "${1:-}" in
-"") ;;
---kwin)
+needs_kwin() {
+    local version
     version="$(kwin_wayland --version | tr -cd '0-9.')"
     if ! since 6.5.4 "$version"; then
         echo "KWin $version has no virtual displays without a screen; 6.5.4 has" >&2
+        exit 1
+    fi
+}
+
+case "${1:-}" in
+"") ;;
+--kwin) needs_kwin ;;
+--hyprland)
+    needs_kwin
+    version="$(Hyprland --version | awk 'NR == 1 { print $2 }')"
+    if ! since 0.53 "$version"; then
+        echo "Hyprland $version is older than vdd knows; 0.53 is not" >&2
         exit 1
     fi
     ;;
@@ -40,12 +53,14 @@ case "${1:-}" in
     fi
     ;;
 *)
-    echo "usage: scripts/test-linux.sh [--kwin | --gnome]" >&2
+    echo "usage: scripts/test-linux.sh [--kwin | --gnome | --hyprland]" >&2
     exit 2
     ;;
 esac
 
-own="$(mktemp -d)"
+# Short, as the path of a socket is to have 107 letters at most, and Hyprland puts
+# its own below a name of 62.
+own="$(mktemp -d /tmp/vdd.XXXX)"
 trap 'rm -rf "$own"' EXIT
 
 # A bus that starts nothing by itself: no portal or other service of a desktop.
@@ -82,6 +97,30 @@ session() {
 
 session fake cargo test --locked -p vdd-session -p vdd-desktop --lib -- --ignored --test-threads=1
 [ -n "${1:-}" ] || exit 0
+
+if [ "$1" = --hyprland ]; then
+    # It takes its window for a monitor, and is to ask for no other screen.
+    export LIBSEAT_BACKEND=seatd HYPRLAND_NO_SD_VARS=1 HYPRLAND_NO_CRASHREPORTER=1
+    # shellcheck disable=SC2016
+    session hypr bash -c '
+        kwin_wayland --virtual --no-lockscreen --no-global-shortcuts --no-kactivities \
+            --socket outer > "$XDG_RUNTIME_DIR/kwin.log" 2>&1 &
+        kwin=$!
+        trap "kill $kwin; wait $kwin" EXIT
+        for _ in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/outer" ] && break; sleep 0.1; done
+        WAYLAND_DISPLAY=outer Hyprland > "$XDG_RUNTIME_DIR/hyprland.log" 2>&1 &
+        hyprland=$!
+        trap "kill -9 $hyprland; wait $hyprland 2> /dev/null; kill $kwin; wait $kwin" EXIT
+        for _ in $(seq 100); do
+            hyprctl -i 0 monitors 2> /dev/null | grep -q WAYLAND && break
+            sleep 0.1
+        done
+        HYPRLAND_INSTANCE_SIGNATURE="$(basename "$XDG_RUNTIME_DIR"/hypr/*/)"
+        export HYPRLAND_INSTANCE_SIGNATURE
+        cargo test --locked -p vdd-hyprland --test hyprland -- --ignored --nocapture
+    '
+    exit 0
+fi
 
 name="${1#--}"
 mkdir -p "$own/$name/run"
