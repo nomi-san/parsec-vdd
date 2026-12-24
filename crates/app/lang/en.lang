@@ -96,6 +96,6 @@ t_open_page = Open page
 t_turn_on = Turn on
 t_not_from_here = not from this session
 t_msg_no_desktop = Windows lets no program here change a display now: the PC is locked, or this session isn't the one on its screen, as over Remote Desktop.
-t_msg_monitor_back = Windows had turned your monitor off and shown only the new display, as it remembered for these displays. ParsecDisplay turned your monitor on again.\n\nTo use only the virtual display, choose "Show only on" its number in Windows' display settings.
+t_msg_monitor_back = Windows had turned your monitor off and shown only the new display, as it remembered for these displays. ParsecDisplay turned your monitor on again.\n\nTo use only the virtual display, open Windows' display settings and choose "Show only on" with its number.
 t_windows_refused = Windows refused it.
 t_hint_custom_modes = Displays you add from now on have these modes. For one that's already there, remove it and add it again.
