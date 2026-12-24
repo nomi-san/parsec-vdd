@@ -43,7 +43,7 @@ mod cli {
 vdd [--driver parsec|idd] command [args...]
     -a|add [NAME]    - Add a virtual display; on Parsec VDD, only while the service runs;
                         on parsec-idd, showing NAME if given (see name)
-    -r|remove        - Remove the last added virtual display
+    -r|remove        - Remove the virtual display with the highest index
             X        - Remove the virtual display at index X (number)
             all      - Remove all the added virtual displays
     -l|list          - Show all the added virtual displays and specs, with the ID that
