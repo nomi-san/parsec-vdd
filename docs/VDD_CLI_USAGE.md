@@ -27,6 +27,7 @@ vdd [--driver parsec|idd] command [args...]
             all      - Remove all the added virtual displays
     -l|list          - Show all the added virtual displays and specs, with the ID that
                         Sunshine takes for each
+            X        - Show only the virtual display at index X
     -n|name X NAME   - Give the virtual display at index X a name, which its monitor
                         shows every program: up to 13 characters of plain text.
                         parsec-idd only; Windows takes it for a new monitor, so its
@@ -70,6 +71,9 @@ vdd [--driver parsec|idd] command [args...]
             remove   - Remove it and its displays (as administrator)
     --driver NAME    - The driver to use: parsec (Parsec VDD) or idd (Open Parsec
                         Display, parsec-idd, our own); without it, the preferred one
+    --sunshine       - For list and add: show nothing but the ID that Sunshine takes.
+                        For add and set, when Sunshine runs them: use the resolution
+                        and refresh rate that its client asks for, in place of WxH@R
 ```
 
 A command that `vdd` doesn't know shows the help too, and exits with a negative code.
@@ -223,13 +227,14 @@ individual removal failed.
 
 ### Listing added displays
 
-List all added virtual displays.
+List all added virtual displays, or the one at index `0`.
 
 ```sh
 vdd -l
+vdd -l 0
 ```
 
-The exit code is the number of added virtual displays.
+The exit code is the number of virtual displays it shows.
 
 Example of output:
 
@@ -247,9 +252,9 @@ Index: 0
   - HDR: off
 ```
 
-`Device` is Windows' name for the display now. Windows gives it another number each time
-the display comes back. `Sunshine ID` stays the same, and is the name that
-[Sunshine](#streaming-with-sunshine) takes.
+`Device` is Windows' name for the display now. Its number can be another one when the
+display comes back. `Sunshine ID` stays the same, and is the name that
+[Sunshine](#streaming-with-sunshine) takes. `vdd list --sunshine` shows the IDs alone.
 
 `Monitor name` and `Restore` show for parsec-idd's displays. `Monitor name` is
 the name the display shows other programs: the one given it, else
@@ -368,11 +373,11 @@ displays on another GPU, the command fails and names it.
 ### Streaming with Sunshine
 
 [Sunshine](https://github.com/LizardByte/Sunshine) streams the main display until you name
-another one. Add a display, leave it there, and look up its `Sunshine ID`:
+another one. Add a display, leave it there, and get the ID that Sunshine takes for it:
 
 ```sh
 vdd add
-vdd list
+vdd list --sunshine
 ```
 
 Then open Sunshine's settings, **Configuration**, **Audio/Video**:
@@ -397,29 +402,33 @@ name and index. It can also change when you remove the driver and install it aga
 
 **For a mode that the display doesn't list,** such as a phone's 2340 x 1080 or a handheld's
 90 Hz, Sunshine changes nothing at all. `vdd set` gives a parsec-idd display any mode, and
-Sunshine can run it. Choose **Do not change resolution** and **Do not change refresh rate** in
-Sunshine's display device options, and make this the **Do Command** of the application you
-stream, with the display's index in place of `0`:
+with `--sunshine` it takes the one that Moonlight asks for. Choose **Do not change resolution**
+and **Do not change refresh rate** in Sunshine's display device options, and make this the
+**Do Command** of the application you stream, with the display's index in place of `0`:
 
 ```
-cmd /C ""C:\Program Files\ParsecDisplay\vdd.exe" set 0 %SUNSHINE_CLIENT_WIDTH%x%SUNSHINE_CLIENT_HEIGHT%@%SUNSHINE_CLIENT_FPS% & exit 0"
+"C:\Program Files\ParsecDisplay\vdd.exe" set 0 --sunshine
 ```
 
-Keep the `& exit 0`. Sunshine refuses to stream when a Do Command exits with anything else,
-and `vdd set` fails while the PC is locked. Parsec VDD's displays take the modes they list and
-[your custom ones](./PARSEC_VDD_SPECS.md#custom-modes) alone.
+The stream starts all the same when the display can't have that mode, as while the PC is
+locked. Without such a display, it doesn't start. Parsec VDD's displays take the modes they
+list and [your custom ones](./PARSEC_VDD_SPECS.md#custom-modes) alone.
 
-**To have the display only during a stream,** add it with the Do Command and remove it with the
-**Undo Command**. It has the same ID each time:
+**To have the display only during a stream,** add it with the Do Command, which gives it that
+mode as well, and remove it with the **Undo Command**:
 
 ```
-"C:\Program Files\ParsecDisplay\vdd.exe" add
+"C:\Program Files\ParsecDisplay\vdd.exe" add --sunshine
 "C:\Program Files\ParsecDisplay\vdd.exe" remove 0
 ```
 
-Leave **Device configuration** disabled then, as Sunshine does that part before it runs the
-command. This doesn't work on a PC without a monitor: Sunshine looks for a display even
-earlier, and gives up when there is none.
+It has the same ID each time that it gets the same index, which is the lowest one free: `0`,
+unless you have another display there. Leave **Device configuration** disabled, as Sunshine
+does that part before it runs the command. After a restart during a stream the display is
+there again, so remove it then, or turn **Restore displays** off in the app.
+
+This doesn't work on a PC without a monitor: Sunshine looks for a display even earlier, and
+gives up when there is none.
 
 ### Opening direct frames to other programs
 
