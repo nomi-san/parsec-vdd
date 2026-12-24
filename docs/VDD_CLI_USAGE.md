@@ -112,6 +112,12 @@ On parsec-idd, a name after `add` is the name the display shows other programs
 vdd add Living room
 ```
 
+Windows remembers how displays were arranged, for each set of them, and arranges
+them so again when that set is back. Where you once turned the display off, it comes
+up off, and `vdd add` turns it on. Where you once used the virtual display alone, your
+real monitor goes off instead. `vdd add` leaves it so and warns: to have it back,
+press Win+P and choose **Extend**. The app turns it on again by itself.
+
 ### Over Remote Desktop or SSH
 
 A Remote Desktop session has a screen of its own, and shows none of the PC's displays,
@@ -237,6 +243,9 @@ comes back when Windows starts; Parsec VDD's come back through the service.
 `HDR` shows where Windows offers HDR on the display, `on` or `off` (see
 [Turning HDR on or off](#turning-hdr-on-or-off)).
 
+`Mode` says `(off)` for a display that is off, which `vdd set` turns on. So does
+**Turn on** in the display's menu in the app.
+
 ### Naming a display
 
 A parsec-idd display can be given a name of its own, which Windows' display
@@ -266,7 +275,8 @@ Removing a display removes its name, so the next display added starts as
 ### Setting display mode
 
 A resolution is the display dimension (width x height) in pixels. A display mode
-extends it plus a refresh rate such as 1920 x 1080 @ 60 Hz.
+extends it plus a refresh rate such as 1920 x 1080 @ 60 Hz. A display that is off is
+turned on as well.
 
 Set resolution for a virtual display at index 1.
 
