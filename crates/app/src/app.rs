@@ -1446,9 +1446,17 @@ pub(crate) fn model_for(chosen: Option<DriverKind>, installing: Option<DriverKin
     model
         .displays
         .sort_by_key(|display| (display.number == 0, display.number));
+    model.scales = model.displays.iter().map(scale).collect();
     model.elsewhere = !topology::on_the_screens();
     model.adders.sort_by_key(|(kind, _)| *kind != preferred);
     model
+}
+
+/// How large a display shows text and windows, in percent; 100 where it isn't
+/// on this desktop.
+fn scale(display: &vdd_core::VirtualDisplay) -> u32 {
+    crate::view::screen(&display.device_name)
+        .map_or(100, |place| (place.scale * 100.0).round() as u32)
 }
 
 /// The app's own folder, `%LOCALAPPDATA%\ParsecDisplay`, for its log.

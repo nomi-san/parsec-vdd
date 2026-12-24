@@ -84,6 +84,9 @@ pub struct Adder {
 pub struct Model {
     /// Every driver's displays, by their number.
     pub displays: Vec<VirtualDisplay>,
+    /// How large each shows text and windows, in percent, in the same order:
+    /// 100 as it is, or where that isn't known.
+    pub scales: Vec<u32>,
     /// This session isn't the one on the PC's screens, as over Remote Desktop:
     /// it doesn't see how the displays are there.
     pub elsewhere: bool,
@@ -198,7 +201,8 @@ pub fn show(
         } else {
             "[offline]"
         };
-        let bottom = bottom_line(display, missing);
+        let scale = model.scales.get(at).copied().unwrap_or(100);
+        let bottom = bottom_line(display, scale, missing);
         let mut response = tile(ui, rect, display, bottom, named, at);
         // The name its monitor shows other programs, where the driver says.
         if let Some(name) = &display.monitor_name {
@@ -285,10 +289,11 @@ pub fn tile_rects(count: usize) -> Vec<Rect> {
         .collect()
 }
 
-/// What a tile says at its bottom: the display's mode, or `missing` for one
-/// this desktop doesn't show.
-fn bottom_line(display: &VirtualDisplay, missing: &str) -> String {
+/// What a tile says at its bottom: the display's mode, and its scale where it
+/// isn't 100%; `missing` for one this desktop doesn't show.
+fn bottom_line(display: &VirtualDisplay, scale: u32, missing: &str) -> String {
     match (display.active, display.mode) {
+        (true, Some(mode)) if scale != 100 => format!("{mode}, {scale}%"),
         (true, Some(mode)) => mode.to_string(),
         (true, None) => String::new(),
         (false, _) => missing.to_string(),
@@ -620,7 +625,7 @@ mod tests {
     }
 
     #[test]
-    fn says_a_displays_mode_or_why_none() {
+    fn says_a_displays_mode_scale_or_why_neither() {
         let mut display = VirtualDisplay {
             driver: vdd_core::DriverKind::ALL[0],
             index: 0,
@@ -639,10 +644,12 @@ mod tests {
             restore: None,
             monitor_name: None,
         };
-        assert_eq!(bottom_line(&display, "[offline]"), "3840 x 2160 @ 144 Hz");
+        let line = |display: &VirtualDisplay, scale| bottom_line(display, scale, "[offline]");
+        assert_eq!(line(&display, 100), "3840 x 2160 @ 144 Hz");
+        assert_eq!(line(&display, 150), "3840 x 2160 @ 144 Hz, 150%");
         // Off, whatever mode its driver holds for it.
         display.active = false;
-        assert_eq!(bottom_line(&display, "[offline]"), "[offline]");
+        assert_eq!(line(&display, 150), "[offline]");
     }
 
     #[test]

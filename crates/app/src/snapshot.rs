@@ -95,6 +95,7 @@ fn snapshot(args: &[String]) -> Result<String, String> {
     let mut model = crate::app::model_for(chosen, installing);
     if tiles {
         model.displays = sample_tiles();
+        model.scales = vec![100, 100, 150, 100];
     }
     if elsewhere {
         model.elsewhere = true;
