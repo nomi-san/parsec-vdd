@@ -7,8 +7,8 @@ use std::process::{Command, Stdio};
 
 use vdd_core::settings;
 use vdd_core::settings::{Settings, write_aside};
-use vdd_desktop::{Desktop, service, unit};
-use vdd_session::{folders, logfile};
+use vdd_desktop::{About, Desktop, service, unit};
+use vdd_session::{entry, folders, logfile};
 
 const LOG: &str = "vdd.log";
 /// How many of the log's last lines the status shows.
@@ -65,20 +65,38 @@ fn install() -> Result<(), String> {
         return Ok(());
     };
     let program = vdd_session::program().map_err(|error| error.to_string())?;
-    let program = program.display();
+    let program = entry::exec(&program).unwrap_or_else(|| program.display().to_string());
+    let in_lua = |config: &Path| config.join("hypr/hyprland.lua").exists();
+    // From 0.55 on that is the one it reads, whatever else is there.
+    let version = desktop.version.as_deref().unwrap_or_default();
+    let lua = !version.starts_with("0.53")
+        && !version.starts_with("0.54")
+        && folders::config().is_some_and(|config| in_lua(&config));
+    let (file, line) = at_sign_in(&program, lua);
     say!("{desktop} does not tell systemd when you sign in, so systemd can't start vdd then.");
-    say!("Have the desktop run it, to bring back your displays. On Hyprland that is one more");
-    say!("line in ~/.config/hypr/hyprland.conf:");
-    say!("  exec-once = {program} service run --restore");
+    say!("To have your displays back, add this line to ~/.config/hypr/{file}:");
+    say!("  {line}");
     Ok(())
+}
+
+/// What has Hyprland itself start the `vdd` at `program`: a file of its
+/// configuration, and a line for it.
+fn at_sign_in(program: &str, lua: bool) -> (&'static str, String) {
+    let command = format!("{program} service run --restore");
+    if lua {
+        let line = format!("hl.on(\"hyprland.start\", function() hl.exec_cmd('{command}') end)");
+        ("hyprland.lua", line)
+    } else {
+        ("hyprland.conf", format!("exec-once = {command}"))
+    }
 }
 
 /// The desktop that runs, where it doesn't tell systemd of its sessions, as
 /// Hyprland doesn't before 0.57: nothing starts `vdd` then.
-fn silent() -> Option<String> {
+fn silent() -> Option<About> {
     let about = Desktop.about().ok()?;
     let told = systemctl(&["is-active", "--quiet", "graphical-session.target"]);
-    told.is_err().then(|| about.to_string())
+    told.is_err().then_some(about)
 }
 
 /// Have systemd start `vdd` at each sign-in: a package's, else this very one.
