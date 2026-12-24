@@ -325,6 +325,10 @@ impl App {
             Err(Error::NotInstalled) => "t_hint_no_desktop".into(),
             Err(error) => error.to_string().into(),
         };
+        let on_hyprland = self
+            .about
+            .as_ref()
+            .is_some_and(|about| about.driver == DriverKind::Hyprland);
         let model = Model {
             displays: displays.unwrap_or_default(),
             label: match &self.about {
@@ -337,16 +341,13 @@ impl App {
                 why_not: None,
                 hint,
             },
-            no_settings: self
-                .about
-                .as_ref()
-                .is_some_and(|about| about.driver == DriverKind::Hyprland),
+            no_settings: on_hyprland,
         };
         let settings = Settings::load();
         let standing = Standing {
             adds: adds && !self.busy,
             any: !model.displays.is_empty() && !self.busy,
-            startup: prefs::run_on_startup(),
+            startup: (!on_hyprland).then(prefs::run_on_startup),
             restore: settings.restore,
             fallback: settings.fallback,
             keep_screen_on: prefs::keep_screen_on(),

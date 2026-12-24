@@ -141,7 +141,8 @@ pub struct Standing {
     pub adds: bool,
     /// There is a display to remove.
     pub any: bool,
-    pub startup: bool,
+    /// None where the desktop starts only what its own configuration names.
+    pub startup: Option<bool>,
     pub restore: bool,
     pub fallback: bool,
     pub keep_screen_on: bool,
@@ -150,13 +151,14 @@ pub struct Standing {
 }
 
 pub fn tray(standing: Standing) -> Vec<Entry<TrayPick>> {
-    let options = vec![
-        Entry::pick(t("t_run_on_startup"), TrayPick::Startup).ticked(standing.startup),
+    let startup = |on| Entry::pick(t("t_run_on_startup"), TrayPick::Startup).ticked(on);
+    let mut options = Vec::from_iter(standing.startup.map(startup));
+    options.extend([
         Entry::pick(t("t_restore_displays"), TrayPick::Restore).ticked(standing.restore),
         Entry::Line,
         Entry::pick(t("t_fallback_display"), TrayPick::Fallback).ticked(standing.fallback),
         Entry::pick(t("t_keep_screen_on"), TrayPick::KeepScreenOn).ticked(standing.keep_screen_on),
-    ];
+    ]);
     let languages = i18n::languages()
         .into_iter()
         .map(|(code, name)| {
@@ -285,5 +287,30 @@ mod tests {
             )
         };
         assert!(!ticked(&entries[0]) && ticked(&entries[1]));
+    }
+
+    #[test]
+    fn offers_to_run_on_startup_where_that_works() {
+        let first = |startup| {
+            let menu = tray(Standing {
+                startup,
+                ..Standing::default()
+            });
+            let below = menu.into_iter().find_map(|entry| match entry {
+                Entry::Below { words, entries, .. } if words == t("t_options") => Some(entries),
+                _ => None,
+            });
+            below.unwrap().swap_remove(0)
+        };
+        let startup = |on| Entry::pick(t("t_run_on_startup"), TrayPick::Startup).ticked(on);
+        assert_eq!(first(Some(true)), startup(true));
+        assert_eq!(first(Some(false)), startup(false));
+        assert!(matches!(
+            first(None),
+            Entry::Pick {
+                pick: TrayPick::Restore,
+                ..
+            }
+        ));
     }
 }
