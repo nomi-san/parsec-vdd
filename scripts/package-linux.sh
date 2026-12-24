@@ -20,7 +20,7 @@ cd "$root"
 
 id=io.github.nomi_san.ParsecDisplay
 name=parsec-display
-about='Virtual displays for KDE Plasma and GNOME'
+about='Virtual displays for KDE Plasma, GNOME and Hyprland'
 home='https://github.com/nomi-san/parsec-vdd'
 from="${FROM:-target/release}"
 to="$root/target/packages"
@@ -97,7 +97,7 @@ Description: $about
  to another device or to work without a monitor. It has a window, a tray
  icon and a command line, vdd.
  .
- It needs KDE Plasma 6.3 or GNOME 50, or later, on Wayland.
+ It needs KDE Plasma 6.3, GNOME 50 or Hyprland 0.53, or later, on Wayland.
 CONTROL
     dpkg-deb --root-owner-group -Zxz --build "$tree" "$file" > /dev/null
     echo "$file"

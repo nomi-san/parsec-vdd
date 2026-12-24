@@ -248,7 +248,7 @@ jobs:
             "- ``$setup``: the setup."
             "- ``$zip``: the app and ``vdd`` to run without installing, with no service."
             ''
-            'For Linux with KDE Plasma 6.3 or GNOME 50, or later:'
+            'For Linux with KDE Plasma 6.3, GNOME 50 or Hyprland 0.53, or later:'
             ''
             "- ``$deb``: for Debian and Ubuntu."
             "- ``$arch``: for Arch Linux and CachyOS."

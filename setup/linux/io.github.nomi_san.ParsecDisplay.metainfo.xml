@@ -10,17 +10,18 @@
   </developer>
   <description>
     <p>
-      ParsecDisplay adds virtual displays to KDE Plasma and GNOME: monitors that exist only
-      in software, at the resolution and refresh rate you need. Use them to stream to a
-      phone, a tablet or another computer, or to work on a machine without a monitor.
+      ParsecDisplay adds virtual displays to KDE Plasma, GNOME and Hyprland: monitors that
+      exist only in software, at the resolution and refresh rate you need. Use them to
+      stream to a phone, a tablet or another computer, or to work on a machine without a
+      monitor.
     </p>
     <ul>
       <li>Any resolution up to 7680 x 4320</li>
-      <li>24 to 480 Hz on GNOME and on Plasma 6.6.1 or later, 60 Hz before that</li>
+      <li>24 to 480 Hz, but only 60 Hz on Plasma before 6.6.1</li>
       <li>Displays come back at the next sign-in</li>
       <li>A window, a tray icon and the command line, vdd</li>
     </ul>
-    <p>It needs KDE Plasma 6.3 or GNOME 50, or later, on Wayland.</p>
+    <p>It needs KDE Plasma 6.3, GNOME 50 or Hyprland 0.53, or later, on Wayland.</p>
   </description>
   <launchable type="desktop-id">io.github.nomi_san.ParsecDisplay.desktop</launchable>
   <provides>
