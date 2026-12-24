@@ -15,7 +15,7 @@ macro_rules! say {
 
 mod service;
 
-use vdd_core::{DeviceState, Error, ModeChange, VirtualDisplay};
+use vdd_core::{DeviceState, Error, ModeChange, VirtualDisplay, sunshine};
 use vdd_desktop::{Desktop, Scale};
 
 const HELP: &str = "\
@@ -40,19 +40,23 @@ vdd command [args...]
     service install  - Start vdd at each sign-in, to bring back the displays there
                         were at the last sign-out and to run the fallback display
             remove   - Stop it, its displays with it, and start it no more
-            status   - Show whether it runs, and its latest log lines";
+            status   - Show whether it runs, and its latest log lines
+    --sunshine       - For list and add: show nothing but the name that Sunshine takes.
+                        For add and set, when Sunshine runs them: use the resolution
+                        and refresh rate that its client asks for, in place of WxH@R";
 
-pub fn run(args: Vec<String>) -> i32 {
+pub fn run(mut args: Vec<String>) -> i32 {
+    let for_sunshine = crate::take_sunshine(&mut args);
     let result = match args.first().map(String::as_str) {
         None | Some("-h" | "--help" | "help") => {
             say!("{HELP}");
             Ok(())
         }
-        Some("-a" | "add") => add(&args),
+        Some("-a" | "add") => add(&args, for_sunshine),
         Some("-r" | "remove") => remove(&args),
-        Some("-l" | "list") => list(&args),
+        Some("-l" | "list") => list(&args, for_sunshine),
         Some("-n" | "name") => name(&args),
-        Some("-s" | "set") => set(&args),
+        Some("-s" | "set") => set(&args, for_sunshine),
         Some("scale") => scale(&args),
         Some("-v" | "--version" | "version") => version(),
         Some("service") => service::main(&args[1..]),
@@ -113,15 +117,33 @@ fn find(displays: &[VirtualDisplay], index: u32) -> Result<&VirtualDisplay, Stri
         .ok_or_else(|| text(Error::NotFound(index)))
 }
 
-fn add(args: &[String]) -> Result<(), String> {
+/// For Sunshine, the output is the display's name and nothing else, for a
+/// script to take, and the display has the mode that a client asks for.
+fn add(args: &[String], for_sunshine: bool) -> Result<(), String> {
     let index = Desktop.add(words(args, 1).as_deref()).map_err(text)?;
-    say!("Added a virtual display with index {index}.");
-    let displays = Desktop.displays().map_err(text)?;
+    if !for_sunshine {
+        say!("Added a virtual display with index {index}.");
+    }
+    let mut displays = Desktop.displays().map_err(text)?;
     if displays.iter().any(|one| one.index == index && !one.active) {
-        say!(
-            "The desktop could not turn it on, as when another session is on the screen. Turn it \
-             on in its display settings later."
-        );
+        let why = "The desktop could not turn it on, as when another session is on the screen. \
+                   Turn it on in its display settings later.";
+        if for_sunshine {
+            eprintln!("{why}");
+        } else {
+            say!("{why}");
+        }
+    }
+    if for_sunshine {
+        // The display is there whatever becomes of this, so the stream may start.
+        if let Some(mode) = sunshine::client_mode() {
+            if let Err(why) = find(&displays, index).and_then(|display| put(display, &mode)) {
+                eprintln!("Warning: {why}");
+            }
+            // On GNOME another mode can come with another name.
+            displays = Desktop.displays().map_err(text)?;
+        }
+        say!("{}", find(&displays, index)?.device_name);
     }
     service::refresh();
     Ok(())
@@ -145,13 +167,23 @@ fn remove(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Every display, or the one at an index.
-fn list(args: &[String]) -> Result<(), String> {
+/// Every display, or the one at an index. For Sunshine, their names and nothing
+/// else, for a script to take.
+fn list(args: &[String], for_sunshine: bool) -> Result<(), String> {
     let mut displays = Desktop.displays().map_err(text)?;
     if let Some(arg) = args.get(1) {
         let only = index(arg)?;
         find(&displays, only)?;
         displays.retain(|display| display.index == only);
+    }
+    if for_sunshine {
+        if displays.is_empty() {
+            return Err("There are no virtual displays.".into());
+        }
+        for display in &displays {
+            say!("{}", display.device_name);
+        }
+        return Ok(());
     }
     for display in &displays {
         say!("Index: {}", display.index);
@@ -199,16 +231,32 @@ fn name(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn set(args: &[String]) -> Result<(), String> {
+/// For Sunshine, the mode is what its client asks for, and a display that can't
+/// have it now doesn't stop the stream.
+fn set(args: &[String], for_sunshine: bool) -> Result<(), String> {
     let index = index(args.get(1).ok_or("Missing display index.")?)?;
-    let mode = words(args, 2).ok_or("Missing resolution and/or refresh rate.")?;
-    let change = ModeChange::parse(&mode).ok_or("Nothing to do, recheck your syntax.")?;
+    let mode = match (words(args, 2), for_sunshine) {
+        (Some(mode), false) => mode,
+        (None, true) => sunshine::client_mode().ok_or(
+            "Sunshine says no resolution and refresh rate: --sunshine is for commands that \
+             Sunshine runs.",
+        )?,
+        (Some(_), true) => return Err("Give either a mode or --sunshine, not both.".into()),
+        (None, false) => return Err("Missing resolution and/or refresh rate.".into()),
+    };
     let displays = Desktop.displays().map_err(text)?;
-    Desktop
-        .set_mode(find(&displays, index)?, change)
-        .map_err(text)?;
-    say!("Display index {index} is set to '{mode}'.");
+    match put(find(&displays, index)?, &mode) {
+        Ok(()) => say!("Display index {index} is set to '{mode}'."),
+        Err(why) if for_sunshine => eprintln!("Warning: {why}"),
+        Err(why) => return Err(why),
+    }
     Ok(())
+}
+
+/// Put a display at the mode that `mode` says.
+fn put(display: &VirtualDisplay, mode: &str) -> Result<(), String> {
+    let change = ModeChange::parse(mode).ok_or("Nothing to do, recheck your syntax.")?;
+    Desktop.set_mode(display, change).map_err(text)
 }
 
 fn scale(args: &[String]) -> Result<(), String> {

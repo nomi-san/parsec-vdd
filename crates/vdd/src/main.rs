@@ -18,6 +18,40 @@ fn main() {
     std::process::exit(cli::run(args));
 }
 
+/// Take `--sunshine` from the commands that know it.
+#[cfg(any(windows, target_os = "linux"))]
+fn take_sunshine(args: &mut Vec<String>) -> bool {
+    let knows = matches!(
+        args.first().map(String::as_str),
+        Some("-a" | "add" | "-l" | "list" | "-s" | "set")
+    );
+    let at = args.iter().position(|arg| arg == "--sunshine");
+    at.filter(|_| knows).map(|at| args.remove(at)).is_some()
+}
+
+#[cfg(all(test, any(windows, target_os = "linux")))]
+mod tests {
+    use super::take_sunshine;
+
+    #[test]
+    fn takes_sunshine_from_the_commands_that_know_it() {
+        let take = |words: &[&str]| {
+            let mut args: Vec<String> = words.iter().map(|word| word.to_string()).collect();
+            let taken = take_sunshine(&mut args);
+            (taken, args.join(" "))
+        };
+        let taken = |left: &str| (true, left.to_string());
+        assert_eq!(take(&["list", "--sunshine"]), taken("list"));
+        assert_eq!(take(&["-l", "--sunshine", "1"]), taken("-l 1"));
+        assert_eq!(take(&["add", "Desk", "--sunshine"]), taken("add Desk"));
+        assert_eq!(take(&["set", "0", "--sunshine"]), taken("set 0"));
+        assert!(!take(&["set", "0", "@60"]).0);
+        // A display may be named so.
+        let name = ["name", "0", "--sunshine"];
+        assert_eq!(take(&name), (false, name.join(" ")));
+    }
+}
+
 #[cfg(not(any(windows, target_os = "linux")))]
 mod cli {
     pub fn run(_: Vec<String>) -> i32 {
@@ -98,7 +132,7 @@ vdd [--driver parsec|idd] command [args...]
 
     pub fn run(mut args: Vec<String>) -> i32 {
         let result = take_driver(&mut args).and_then(|driver| {
-            let sunshine = take_sunshine(&mut args);
+            let sunshine = crate::take_sunshine(&mut args);
             match args.first().map(String::as_str) {
                 None | Some("-h" | "help") => {
                     println!("{HELP}");
@@ -149,16 +183,6 @@ vdd [--driver parsec|idd] command [args...]
         DriverKind::parse(&name)
             .map(Some)
             .ok_or_else(|| format!("Invalid driver '{name}': use parsec or idd."))
-    }
-
-    /// Take `--sunshine` from the commands that know it.
-    fn take_sunshine(args: &mut Vec<String>) -> bool {
-        let knows = matches!(
-            args.first().map(String::as_str),
-            Some("-a" | "add" | "-l" | "list" | "-s" | "set")
-        );
-        let at = args.iter().position(|arg| arg == "--sunshine");
-        at.filter(|_| knows).map(|at| args.remove(at)).is_some()
     }
 
     fn driver(kind: DriverKind) -> Box<dyn Driver> {
@@ -843,24 +867,6 @@ vdd [--driver parsec|idd] command [args...]
     #[cfg(test)]
     mod tests {
         use super::*;
-
-        #[test]
-        fn takes_sunshine_from_the_commands_that_know_it() {
-            let take = |words: &[&str]| {
-                let mut args: Vec<String> = words.iter().map(|word| word.to_string()).collect();
-                let taken = take_sunshine(&mut args);
-                (taken, args.join(" "))
-            };
-            let taken = |left: &str| (true, left.to_string());
-            assert_eq!(take(&["list", "--sunshine"]), taken("list"));
-            assert_eq!(take(&["-l", "--sunshine", "1"]), taken("-l 1"));
-            assert_eq!(take(&["add", "Desk", "--sunshine"]), taken("add Desk"));
-            assert_eq!(take(&["set", "0", "--sunshine"]), taken("set 0"));
-            assert!(!take(&["set", "0", "@60"]).0);
-            // A display may be named so.
-            let name = ["name", "0", "--sunshine"];
-            assert_eq!(take(&name), (false, name.join(" ")));
-        }
 
         /// A script's misspelt command must not pass for done.
         #[test]
