@@ -410,8 +410,9 @@ and **Do not change refresh rate** in Sunshine's display device options, and mak
 "C:\Program Files\ParsecDisplay\vdd.exe" set 0 --sunshine
 ```
 
-The stream starts all the same when the display can't have that mode, as while the PC is
-locked. Without such a display, it doesn't start. Parsec VDD's displays take the modes they
+Where the display can't have the refresh rate, it gets the resolution alone. The stream
+starts all the same when it can't have either, as while the PC is locked. Without such a
+display, it doesn't start. Parsec VDD's displays take the modes they
 list and [your custom ones](./PARSEC_VDD_SPECS.md#custom-modes) alone.
 
 **To have the display only during a stream,** add it with the Do Command, which gives it that
