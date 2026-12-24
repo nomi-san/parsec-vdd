@@ -85,8 +85,15 @@ Output looks like:
 Added a virtual display with index 0.
 ```
 
-The exit code is the driver index of the added display (0 to 15); you can reuse
-it to remove the display later. A negative exit code means an error occurred.
+The index names the display in the other commands, such as `vdd remove 0`.
+
+The exit code is 0 when the display was added, and negative when it wasn't. Up to
+v0.45.1, it was the display's index.
+
+So Sunshine can run `vdd add` as an application's Do Command, and `vdd remove` as its
+Undo Command: it gives a stream up when a Do Command exits with anything but 0. It looks
+for a screen to capture before that, though. On a PC without a monitor, leave a display
+added instead.
 
 The display goes on the driver named with `--driver`, else on the one preferred
 in the app's settings, else on parsec-idd, our own driver; on Parsec VDD instead
