@@ -94,6 +94,9 @@ All displays render on one GPU: the fastest, as Windows ranks them. Choose anoth
 app under **Custom...**, or with `vdd gpu`. The displays move to it at once, and the driver
 keeps the choice. Choosing needs Windows 10 1903: on 1809, Windows picks the GPU.
 
+OpenGL programs get that GPU's own OpenGL on a display, as on any monitor, also where the
+display is the only one on.
+
 ## How long a display stays
 
 | Added by                                                                | It stays until                                                                           |
