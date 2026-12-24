@@ -96,8 +96,9 @@ GNOME treats a virtual display as sharing your screen:
 - **Locking the screen takes the displays away.** They come back as they were when you
   unlock it, and none can be added before that. GNOME also locks by itself when you are
   away for a while: **Keep screen on** in the app's tray menu prevents that.
-- **Displays have no names.** GNOME's settings show each one as "MetaVendor", so you
-  can't rename them.
+- **All displays have the same name**, so you can't rename them. GNOME's settings show
+  "Virtual display" for each, from the first sign-in after you installed a package. Until
+  then, and with the `.tar.gz`, it can be "MetaVendor".
 
 Whenever a display comes or goes, GNOME also arranges all your monitors anew. `vdd` then
 puts them back at once: resolution, refresh rate, scale, orientation, position and HDR.
@@ -224,7 +225,7 @@ position and orientation are set there, as for any monitor.
 
 ### Naming a display
 
-This is for KDE Plasma, as GNOME has no names for virtual displays. System Settings
+This is for KDE Plasma, as GNOME has one name for all virtual displays. System Settings
 shows a display as "ParsecDisplay 1", or by the name you give it, of up to 64
 characters:
 
