@@ -33,6 +33,7 @@ vdd-core = { path = "crates/core" }
 parsec-idd = { path = "crates/parsec-idd" }
 parsec-idd-proto = { path = "crates/idd-proto" }
 vdd-desktop = { path = "crates/desktop" }
+vdd-hyprland = { path = "crates/hyprland" }
 vdd-kwin = { path = "crates/kwin" }
 vdd-mutter = { path = "crates/mutter" }
 vdd-pipewire = { path = "crates/pipewire" }

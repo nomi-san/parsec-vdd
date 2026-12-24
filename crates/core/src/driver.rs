@@ -19,13 +19,15 @@ pub enum DriverKind {
     /// GNOME's, likewise.
     #[cfg(not(windows))]
     Mutter,
+    #[cfg(not(windows))]
+    Hyprland,
 }
 
 impl DriverKind {
     #[cfg(windows)]
     pub const ALL: [Self; 2] = [Self::Parsec, Self::Idd];
     #[cfg(not(windows))]
-    pub const ALL: [Self; 2] = [Self::Kwin, Self::Mutter];
+    pub const ALL: [Self; 3] = [Self::Kwin, Self::Mutter, Self::Hyprland];
 
     /// The name `--driver` and the settings take.
     pub fn parse(text: &str) -> Option<Self> {
@@ -38,6 +40,8 @@ impl DriverKind {
             "kwin" => Some(Self::Kwin),
             #[cfg(not(windows))]
             "mutter" => Some(Self::Mutter),
+            #[cfg(not(windows))]
+            "hyprland" => Some(Self::Hyprland),
             _ => None,
         }
     }
@@ -52,6 +56,8 @@ impl DriverKind {
             Self::Kwin => "kwin",
             #[cfg(not(windows))]
             Self::Mutter => "mutter",
+            #[cfg(not(windows))]
+            Self::Hyprland => "hyprland",
         }
     }
 
@@ -66,11 +72,14 @@ impl DriverKind {
             Self::Kwin => "KWin",
             #[cfg(not(windows))]
             Self::Mutter => "GNOME",
+            #[cfg(not(windows))]
+            Self::Hyprland => "Hyprland",
         }
     }
 
     /// Whether its displays can be given a name, which their monitors show
-    /// every program: not Parsec VDD's, whose EDID is its own, nor GNOME's.
+    /// every program: not Parsec VDD's, whose EDID is its own, nor GNOME's and
+    /// Hyprland's.
     pub fn names_displays(self) -> bool {
         match self {
             #[cfg(windows)]
@@ -80,7 +89,7 @@ impl DriverKind {
             #[cfg(not(windows))]
             Self::Kwin => true,
             #[cfg(not(windows))]
-            Self::Mutter => false,
+            Self::Mutter | Self::Hyprland => false,
         }
     }
 
@@ -219,8 +228,8 @@ impl fmt::Display for Error {
             Self::NotInstalled => f.write_str("The driver is not found, please install it first"),
             #[cfg(not(windows))]
             Self::NotInstalled => f.write_str(
-                "This desktop has no virtual displays for vdd. KDE Plasma 6.3 and GNOME 50 or \
-                 newer have, on Wayland.",
+                "This desktop has no virtual displays for vdd. KDE Plasma 6.3, GNOME 50 and \
+                 Hyprland 0.53 or newer have, on Wayland.",
             ),
             Self::NotOk(state) => write!(f, "The driver is not OK, got status {state}"),
             Self::Open => f.write_str("Failed to obtain the driver device handle"),

@@ -95,10 +95,13 @@ fn run_at(pace: Pace, restore: bool) -> Result<(), String> {
         idle_since: None,
         pace,
     };
+    let recorded = service.folder.as_deref().map(record::read);
+    let recorded = recorded.unwrap_or_default();
     if restore && service.settings.restore {
-        let entries = service.folder.as_deref().map(record::read);
-        service.keeper.restore(&entries.unwrap_or_default());
+        service.keeper.restore(&recorded);
     }
+    let fallback = service.settings.fallback;
+    service.keeper.take_over(&recorded, fallback);
     service.keep().map_err(|fault| fault.to_string())
 }
 
@@ -606,6 +609,59 @@ mod tests {
         soon("its end", 5, || service.is_finished());
         assert_eq!(service.join().unwrap(), Ok(()));
         assert_eq!(Desktop.remove_all(), Ok(()), "there is nothing left");
+    }
+
+    /// Hyprland's displays outlive a `vdd`: the next one has them.
+    #[test]
+    #[ignore = "needs a session bus and folders of its own: scripts/test-linux.sh"]
+    fn keeps_what_another_left_on_hyprland() {
+        in_a_session_of_its_own();
+        let runtime = folders::runtime().unwrap();
+        // The other tests' KWin.
+        let _ = std::fs::remove_file(runtime.join("wayland-0"));
+        let fake = vdd_hyprland::fake::Fake::new(vdd_hyprland::fake::V0_57);
+        fake.listen(&runtime);
+        let about = Desktop.about().unwrap();
+        assert_eq!(about.to_string(), "Hyprland 0.57.2");
+        assert_eq!(Desktop.displays(), Ok(Vec::new()));
+        let mut left = fake.connect();
+        left.add("ParsecDisplay-2").unwrap();
+        assert_eq!(
+            Desktop.displays().unwrap().len(),
+            1,
+            "with nobody to keep it"
+        );
+
+        let service = std::thread::spawn(|| run_at(QUICK, false));
+        let mut bus = Bus::open().unwrap();
+        soon("the service", 5, runs);
+        assert_eq!(Desktop.add(None), Ok(1));
+        let displays = Desktop.displays().unwrap();
+        let names: Vec<_> = displays.iter().map(|d| d.monitor_name.as_deref()).collect();
+        assert_eq!(names, [Some("ParsecDisplay-1"), Some("ParsecDisplay-2")]);
+        let size = ModeChange::parse("1280x800").unwrap();
+        Desktop.set_mode(&displays[1], size).unwrap();
+        Desktop.turn(&displays[1], Orientation::Portrait).unwrap();
+        let display = Desktop.displays().unwrap().remove(1);
+        assert_eq!(display.mode, Some(mode(1280, 800, 60)));
+        assert_eq!(display.orientation, Orientation::Portrait);
+        assert_eq!(Desktop.rename(&display, Some("Desk")), Err(Error::Unnamed));
+        assert_eq!(Desktop.add(Some("Desk")), Err(Error::Unnamed));
+
+        // Not while there is one that keeps them.
+        Desktop.remove_left().unwrap();
+        assert_eq!(Desktop.displays().unwrap().len(), 2);
+        assert_eq!(Desktop.remove_all(), Ok(()));
+        soon("its end", 5, || service.is_finished());
+        assert_eq!(service.join().unwrap(), Ok(()));
+        assert!(!bus.owned(SERVICE.name).unwrap());
+        left.refresh().unwrap();
+        left.add("ParsecDisplay-3").unwrap();
+        Desktop.remove_left().unwrap();
+        assert_eq!(Desktop.displays(), Ok(Vec::new()));
+        // The other tests have no Hyprland.
+        std::fs::remove_dir_all(runtime.join("hypr")).unwrap();
+        std::fs::remove_file(runtime.join("wayland-1")).unwrap();
     }
 
     #[test]

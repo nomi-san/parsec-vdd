@@ -21,7 +21,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rustix::fs::{MemfdFlags, ftruncate, memfd_create};
 use vdd_core::{Mode, Orientation};
@@ -39,7 +39,9 @@ const OLDEST: (u32, u32) = (0, 53);
 const FOLLOWS_MOVES: (u32, u32) = (0, 55);
 /// The output Hyprland makes by itself where there is no other: nobody's.
 const STAND_IN: &str = "FALLBACK";
-/// One of ours that is there for a moment only.
+/// What one of ours that is there for a moment only is called, before the
+/// time: an older Hyprland hangs up on a program that comes to look at an
+/// output once there is another of its name.
 const PASSING: &str = "ParsecDisplay-0";
 
 /// The connection itself.
@@ -303,9 +305,14 @@ impl Hyprland {
         self.outputs().find(|output| output.name == name)
     }
 
+    /// The names of every output, be it off.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.heads.values().map(|head| head.name.as_str())
+    }
+
     /// Whether there is an output of this name, be it off.
     pub fn has(&self, name: &str) -> bool {
-        self.heads.values().any(|head| head.name == name)
+        self.names().any(|one| one == name)
     }
 
     /// The scale an output is at, or would be.
@@ -351,8 +358,10 @@ impl Hyprland {
             .outputs()
             .any(|one| !before.contains(&(one.object, one.area)));
         if moved && is_before(&self.version, FOLLOWS_MOVES) {
-            self.add(PASSING)?;
-            self.take_away(&[PASSING.into()])?;
+            let now = SystemTime::now().duration_since(UNIX_EPOCH);
+            let passing = format!("{PASSING}-{}", now.unwrap_or_default().as_millis());
+            self.add(&passing)?;
+            self.take_away(&[passing])?;
         }
         if let Some((name, (x, y))) = pointed
             && let Some(Output { area, .. }) = self.output(&name)

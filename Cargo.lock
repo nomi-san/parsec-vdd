@@ -2238,6 +2238,7 @@ dependencies = [
  "log",
  "parsec-idd-proto",
  "vdd-core",
+ "vdd-hyprland",
  "vdd-kwin",
  "vdd-mutter",
  "vdd-pipewire",

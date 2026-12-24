@@ -13,26 +13,10 @@ use vdd_session::{Fault, Picture, folders};
 
 use crate::compositor::{Compositor, Event};
 use crate::record::{self, Entry};
-use crate::{MOST, Offer, modes, shown_name};
+use crate::{Offer, modes, number_of, own_name, shown_name};
 
 /// How long KWin may take to say its version.
 const WITHIN: Duration = Duration::from_secs(5);
-
-/// The name a display has for KWin, after its `Virtual-`: what KWin keeps its
-/// mode and its place by, so it's never to change.
-fn own_name(number: u32) -> String {
-    format!("ParsecDisplay-{number}")
-}
-
-/// The number of the display of ours that KWin calls `output`.
-fn number_of(output: &str) -> Option<u32> {
-    let number = output
-        .strip_prefix("Virtual-ParsecDisplay-")?
-        .parse()
-        .ok()?;
-    // One of ours is written one way.
-    ((1..=MOST).contains(&number) && output_name(&own_name(number)) == output).then_some(number)
-}
 
 #[derive(Debug)]
 pub(crate) struct Kde {
@@ -89,7 +73,7 @@ impl Compositor for Kde {
         let recorded = folders::state().map(|folder| record::read(&folder));
         let recorded = recorded.unwrap_or_default();
         let outputs = self.kwin.outputs().filter_map(|output| {
-            let number = number_of(&output.name)?;
+            let number = number_of(output.name.strip_prefix("Virtual-")?)?;
             let primary = self.kwin.primary() == Some(&output.name);
             let name = name_of(number, &output.shown, &recorded);
             Some(display(number, output, primary, name))
@@ -288,22 +272,5 @@ mod tests {
         assert_eq!(name_of(1, "", &recorded), "Living room");
         assert_eq!(name_of(2, "", &recorded), "ParsecDisplay 2");
         assert_eq!(name_of(3, "", &recorded), "ParsecDisplay 3");
-    }
-
-    #[test]
-    fn tells_its_displays_from_others() {
-        assert_eq!(number_of("Virtual-ParsecDisplay-1"), Some(1));
-        assert_eq!(number_of("Virtual-ParsecDisplay-16"), Some(16));
-        // A virtual machine's own monitor among them.
-        for other in [
-            "Virtual-1",
-            "DP-1",
-            "Virtual-ParsecDisplay-",
-            "Virtual-ParsecDisplay-0",
-        ] {
-            assert_eq!(number_of(other), None, "{other}");
-        }
-        assert_eq!(number_of("Virtual-ParsecDisplay-01"), None);
-        assert_eq!(number_of("Virtual-ParsecDisplay-17"), None);
     }
 }

@@ -270,6 +270,28 @@ impl Keeper {
         self.bring_back(Instant::now());
     }
 
+    /// Keep the displays that are there from before, on a desktop that has them
+    /// outlive a `vdd`: at the modes that were `recorded`. One that wasn't
+    /// recorded was the fallback display, where that is `wanted` and there is
+    /// no other.
+    pub fn take_over(&mut self, recorded: &[Entry], wanted: bool) {
+        for number in self.desktop.lasting() {
+            if self.held.contains_key(&number) {
+                continue;
+            }
+            let entry = recorded.iter().find(|entry| entry.number == number);
+            let mode = entry.map(|entry| entry.mode);
+            let fallback = entry.is_none() && wanted && self.desktop.others(Some(number)) == 0;
+            match self.plug(number, None, mode, fallback) {
+                Ok(()) => info!("Took over display {number}"),
+                Err(fault) => {
+                    warn!("Can't take over display {number}: {fault}");
+                    self.failed(fault);
+                }
+            }
+        }
+    }
+
     /// Go on with another connection. The desktop restarted, and its displays
     /// went with it: add them again.
     pub fn reconnected(&mut self, desktop: Box<dyn Compositor>) {

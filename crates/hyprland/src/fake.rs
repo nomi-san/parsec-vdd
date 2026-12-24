@@ -484,8 +484,9 @@ impl Server {
                     panic!("a place is an output's");
                 };
                 self.objects.insert(place, Obj::Place(number));
-                let output = self.told.get(&number)?.clone();
-                self.place(place, &output)?;
+                if let Some(output) = self.told.get(&number).cloned() {
+                    self.place(place, &output)?;
+                }
             }
             (Obj::Manager, 0) => {
                 self.objects.insert(args.u32()?, Obj::Configuration(None));
@@ -607,8 +608,10 @@ impl Server {
             _ => {
                 let number = name - FIRST_OUTPUT;
                 self.objects.insert(object, Obj::Output(number));
-                let output = self.told.get(&number)?.clone();
-                self.describe(object, &output)?;
+                // One that went meanwhile says nothing.
+                if let Some(output) = self.told.get(&number).cloned() {
+                    self.describe(object, &output)?;
+                }
             }
         }
         Some(())

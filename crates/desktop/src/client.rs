@@ -125,16 +125,40 @@ impl Desktop {
         if number == EVERY {
             return Err(Error::NotFound(number));
         }
-        ask(REMOVE, Out::default().u32(number), number, false).map(drop)
+        let left = self.is_left(number);
+        ask(REMOVE, Out::default().u32(number), number, left).map(drop)
     }
 
     /// Remove every display, with those that wait to come back.
     pub fn remove_all(&self) -> Result<(), Error> {
-        match ask(REMOVE, Out::default().u32(EVERY), EVERY, false) {
+        let left = self.is_left(EVERY);
+        match ask(REMOVE, Out::default().u32(EVERY), EVERY, left) {
             // Nobody keeps any.
             Err(Error::NotFound(_)) => Ok(()),
             removed => removed.map(drop),
         }
+    }
+
+    /// Remove the displays that a `vdd` left behind as it ended.
+    pub fn remove_left(&self) -> Result<(), Error> {
+        let Ok(mut desktop) = self.connect() else {
+            return Ok(());
+        };
+        let left = desktop.lasting();
+        if service::runs() || left.is_empty() {
+            return Ok(());
+        }
+        desktop.remove_all(&left).map_err(failed)
+    }
+
+    /// Whether this display is there, be it that no `vdd` keeps it: Hyprland
+    /// has them outlive one. The `vdd` that is started to be asked about it
+    /// takes it over.
+    fn is_left(self, number: u32) -> bool {
+        self.connect().is_ok_and(|desktop| {
+            let left = desktop.lasting();
+            left.contains(&number) || (number == EVERY && !left.is_empty())
+        })
     }
 
     pub fn set_mode(&self, display: &VirtualDisplay, change: ModeChange) -> Result<(), Error> {
@@ -144,13 +168,15 @@ impl Desktop {
             .u32(mode.width)
             .u32(mode.height)
             .u32(mode.hz);
-        ask(SET_MODE, &body, display.index, false).map(drop)
+        let left = self.is_left(display.index);
+        ask(SET_MODE, &body, display.index, left).map(drop)
     }
 
     pub fn turn(&self, display: &VirtualDisplay, to: Orientation) -> Result<(), Error> {
         let mut body = Out::default();
         body.u32(display.index).u32(to as u32);
-        ask(TURN, &body, display.index, false).map(drop)
+        let left = self.is_left(display.index);
+        ask(TURN, &body, display.index, left).map(drop)
     }
 
     pub fn make_primary(&self, display: &VirtualDisplay) -> Result<(), Error> {
@@ -267,8 +293,9 @@ const RUN: [&str; 2] = ["service", "run"];
 /// still there as it shuts down. False where systemd can't.
 fn launch_with_session(program: &Path) -> bool {
     // What it finds the desktop, its bus and its own files by.
-    const KNOWS: [&str; 6] = [
+    const KNOWS: [&str; 7] = [
         "DBUS_SESSION_BUS_ADDRESS",
+        "HYPRLAND_INSTANCE_SIGNATURE",
         "WAYLAND_DISPLAY",
         "XDG_RUNTIME_DIR",
         "XDG_CONFIG_HOME",

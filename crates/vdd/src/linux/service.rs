@@ -99,6 +99,8 @@ pub fn refresh() {
 
 fn remove() -> Result<(), String> {
     systemctl(&["disable", "--now", unit::NAME])?;
+    // Hyprland's outlive the vdd that had them.
+    Desktop.remove_left().map_err(|error| error.to_string())?;
     if let Some(own) = unit::own() {
         delete(&own)?;
     }

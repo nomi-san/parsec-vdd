@@ -4,12 +4,14 @@ use std::fmt::Debug;
 use std::os::fd::AsFd;
 
 use vdd_core::{DriverKind, Mode, Orientation, VirtualDisplay};
+use vdd_hyprland::Hyprland;
 use vdd_kwin::KWin;
 use vdd_mutter::Mutter;
 use vdd_session::{Fault, Picture, folders};
 
 use crate::Offer;
 use crate::gnome::Gnome;
+use crate::hyprland::Hypr;
 use crate::kde::Kde;
 use crate::keeper::Pace;
 
@@ -45,6 +47,12 @@ pub(crate) trait Compositor: AsFd + Debug + Send {
     /// Our displays, by number: none where only what keeps them can tell which
     /// are ours.
     fn displays(&mut self) -> Result<Option<Vec<VirtualDisplay>>, Fault>;
+
+    /// Our displays that are there, by number, on a desktop that has them
+    /// outlive the program that added them. [`Self::add`] takes one over.
+    fn lasting(&self) -> Vec<u32> {
+        Vec::new()
+    }
 
     /// The modes to pick from for a display: none where it's gone.
     fn offer(&self, output: &str) -> Option<Offer>;
@@ -127,14 +135,28 @@ pub(crate) trait Compositor: AsFd + Debug + Send {
 /// Connect to the compositor of this session: none where it's no desktop that
 /// has virtual displays for us.
 pub(crate) fn connect(pace: Pace) -> Result<Option<Box<dyn Compositor>>, Fault> {
+    let over = |hyprland| {
+        Ok(Some(
+            Box::new(Hypr::over(hyprland, folders::state())) as Box<_>
+        ))
+    };
+    // In a window of another desktop it has that one's bus.
+    if let Some(hyprland) = Hyprland::named() {
+        return over(hyprland);
+    }
     let kwin = KWin::connect();
     if let Ok(Some(kwin)) = kwin {
         return Ok(Some(Box::new(Kde::over(kwin, pace.seen))));
     }
-    if let Some(mutter) = Mutter::connect()? {
+    let mutter = Mutter::connect();
+    if let Ok(Some(mutter)) = mutter {
         let gnome = Gnome::over(mutter, folders::state(), pace.calm)?;
         return Ok(Some(Box::new(gnome)));
     }
+    if let Some(hyprland) = Hyprland::found() {
+        return over(hyprland);
+    }
+    mutter?;
     // That there is no desktop at all is another matter.
     kwin.map(|_| None)
 }

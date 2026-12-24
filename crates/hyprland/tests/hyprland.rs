@@ -39,6 +39,8 @@ fn has_outputs_as_the_made_up_one_does() {
     println!("Hyprland {}", hyprland.version());
     assert!(hyprctl(&["version"]).contains(hyprland.version()));
     let monitors = hyprland.outputs().count();
+    // It looks at nothing meanwhile, and at all of it once it's over.
+    let mut late = Hyprland::found().unwrap();
     const ONE: &str = "ParsecDisplay-1";
     const TWO: &str = "ParsecDisplay-2";
     hyprland.add(ONE).unwrap();
@@ -125,6 +127,8 @@ fn has_outputs_as_the_made_up_one_does() {
     assert_eq!(hyprctl(&["cursorpos"]), expected);
     hyprland.remove(&[TWO.into()]).unwrap();
     assert_eq!(hyprland.outputs().count(), monitors);
+    late.refresh().unwrap();
+    assert_eq!(late.outputs().count(), monitors);
 
     // A display outlives the program that added it.
     hyprland.add(ONE).unwrap();

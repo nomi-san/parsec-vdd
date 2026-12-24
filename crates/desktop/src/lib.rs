@@ -9,6 +9,7 @@
 mod client;
 mod compositor;
 mod gnome;
+mod hyprland;
 mod kde;
 mod keeper;
 pub mod modes;
@@ -23,6 +24,19 @@ pub const MOST: u32 = 16;
 
 /// The longest name a display may be given.
 pub const LONGEST_NAME: usize = 64;
+
+/// The name a display has for a desktop that tells displays by theirs, and
+/// keeps what it knows of each by that: it's never to change.
+fn own_name(number: u32) -> String {
+    format!("ParsecDisplay-{number}")
+}
+
+/// The number of the display with this name of ours.
+fn number_of(own: &str) -> Option<u32> {
+    let number = own.strip_prefix("ParsecDisplay-")?.parse().ok()?;
+    // One of ours is written one way.
+    ((1..=MOST).contains(&number) && own_name(number) == own).then_some(number)
+}
 
 /// The name a display shows people until it's given another.
 fn shown_name(number: u32) -> String {
@@ -39,6 +53,16 @@ pub fn valid_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tells_its_displays_from_others() {
+        assert_eq!(number_of("ParsecDisplay-1"), Some(1));
+        assert_eq!(number_of("ParsecDisplay-16"), Some(16));
+        for other in ["DP-1", "", "-", "0", "01", "17", "+1"] {
+            assert_eq!(number_of(&format!("ParsecDisplay-{other}")), None);
+            assert_eq!(number_of(other), None, "{other}");
+        }
+    }
 
     #[test]
     fn takes_names_of_one_line() {
