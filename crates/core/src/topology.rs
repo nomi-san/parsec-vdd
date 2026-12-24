@@ -1,6 +1,9 @@
-//! Which monitors show a picture of their own. When a display is added,
-//! Windows 10 can make it, or one that's already there, a copy of another
-//! monitor. And which display is the primary one.
+//! The desktop's arrangement: which monitors are on, each with a picture of its
+//! own, and which display is the primary one.
+//!
+//! Windows remembers an arrangement for every set of monitors, and puts it back
+//! when the set is there again. Windows 10 can also make an added display, or
+//! one that's already there, a copy of another monitor.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -9,14 +12,22 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Devices::Display::{
-    DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_MODE_INFO,
-    DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
-    DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ALL_PATHS, QDC_ONLY_ACTIVE_PATHS,
-    QUERY_DISPLAY_CONFIG_FLAGS, QueryDisplayConfig, SDC_APPLY, SDC_SAVE_TO_DATABASE,
-    SDC_TOPOLOGY_EXTEND, SDC_USE_SUPPLIED_DISPLAY_CONFIG, SetDisplayConfig,
+    DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+    DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
+    DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_VIRTUAL,
+    DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_WIRED, DISPLAYCONFIG_PATH_INFO,
+    DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_TARGET_DEVICE_NAME,
+    DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY, DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes,
+    QDC_ALL_PATHS, QDC_ONLY_ACTIVE_PATHS, QUERY_DISPLAY_CONFIG_FLAGS, QueryDisplayConfig,
+    SDC_ALLOW_CHANGES, SDC_APPLY, SDC_SAVE_TO_DATABASE, SDC_TOPOLOGY_EXTEND,
+    SDC_USE_SUPPLIED_DISPLAY_CONFIG, SetDisplayConfig,
 };
 use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, LUID};
-use windows_sys::Win32::Graphics::Gdi::DISPLAYCONFIG_PATH_ACTIVE;
+use windows_sys::Win32::Graphics::Gdi::{
+    DISPLAYCONFIG_PATH_ACTIVE, DISPLAYCONFIG_PATH_MODE_IDX_INVALID,
+};
+
+use crate::gpu::is_indirect;
 
 /// How long an added display may take to show on the desktop.
 const ARRIVAL: Duration = Duration::from_secs(5);
@@ -65,18 +76,28 @@ impl Before {
     }
 }
 
+/// The monitors that are on, what each shows and at which mode.
+#[derive(Clone)]
+pub struct Layout {
+    pub paths: Vec<DISPLAYCONFIG_PATH_INFO>,
+    pub modes: Vec<DISPLAYCONFIG_MODE_INFO>,
+}
+
+/// The layout now; none where this session can't see the desktop.
+pub fn layout() -> Option<Layout> {
+    config(QDC_ONLY_ACTIVE_PATHS)
+}
+
 /// The paths from a picture to a monitor: the ones in use, one for each
 /// monitor that's on, or all there could be. None where Windows won't say, as
 /// outside of the console's session.
 pub(crate) fn paths(which: QUERY_DISPLAY_CONFIG_FLAGS) -> Option<Vec<DISPLAYCONFIG_PATH_INFO>> {
-    config(which).map(|(paths, _)| paths)
+    config(which).map(|config| config.paths)
 }
 
 /// The paths and their modes, as asked; none where this session can't see
 /// the desktop.
-fn config(
-    which: QUERY_DISPLAY_CONFIG_FLAGS,
-) -> Option<(Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_MODE_INFO>)> {
+fn config(which: QUERY_DISPLAY_CONFIG_FLAGS) -> Option<Layout> {
     // Again when the monitors change between the two calls.
     for _ in 0..5 {
         let (mut path_count, mut mode_count) = (0, 0);
@@ -101,13 +122,153 @@ fn config(
             0 => {
                 paths.truncate(path_count as usize);
                 modes.truncate(mode_count as usize);
-                return Some((paths, modes));
+                return Some(Layout { paths, modes });
             }
             ERROR_INSUFFICIENT_BUFFER => {}
             _ => return None,
         }
     }
     None
+}
+
+/// Whether the monitor at `adapter`'s `target` is lit as a copy of another,
+/// as Windows 10 does with one it hasn't seen beside the others. It's then a
+/// monitor of the GPU's adapter, known by its device alone.
+pub fn is_copy(adapter: u64, target: u32) -> bool {
+    let Some(ours) = connected(adapter, target).and_then(|path| device(&path)) else {
+        return false;
+    };
+    paths(QDC_ONLY_ACTIVE_PATHS).is_some_and(|shown| {
+        shown
+            .iter()
+            .any(|path| !targets(path, adapter, target) && device(path).as_ref() == Some(&ours))
+    })
+}
+
+/// A path that could show the monitor at `adapter`'s `target`.
+fn connected(adapter: u64, target: u32) -> Option<DISPLAYCONFIG_PATH_INFO> {
+    paths(QDC_ALL_PATHS)?
+        .into_iter()
+        .find(|path| targets(path, adapter, target) && path.targetInfo.targetAvailable != 0)
+}
+
+/// Make the monitor active beside `before`, the layout it arrived to, or
+/// beside what is on now: those paths and one more, from a source of its
+/// adapter none of them uses, the system choosing its mode and place. Where
+/// it's a copy of another monitor, it's one no longer, and the other is as it
+/// was `before`. Saved to the system's store only when asked.
+pub fn activate(adapter: u64, target: u32, before: Option<&Layout>, save: bool) -> Result<(), u32> {
+    let all = paths(QDC_ALL_PATHS).ok_or(1u32)?;
+    let Layout { mut paths, modes } = match before {
+        Some(layout) => layout.clone(),
+        None => layout().ok_or(1u32)?,
+    };
+    let ours = connected(adapter, target).and_then(|path| device(&path));
+    paths
+        .retain(|path| !targets(path, adapter, target) && (ours.is_none() || device(path) != ours));
+    paths.push(one_more(&all, &paths, adapter, target).ok_or(1u32)?);
+    let mut flags = SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES;
+    if save {
+        flags |= SDC_SAVE_TO_DATABASE;
+    }
+    // SAFETY: the paths and modes of one query, and the path added from
+    // another, its modes left to the system.
+    let status = unsafe {
+        SetDisplayConfig(
+            paths.len() as u32,
+            paths.as_ptr(),
+            modes.len() as u32,
+            modes.as_ptr(),
+            flags,
+        )
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(status.cast_unsigned())
+    }
+}
+
+/// The path that lights the monitor at `adapter`'s `target` beside `lit`: of
+/// `all` there could be, the one from its adapter's first picture that none of
+/// those uses, its mode left to the system.
+fn one_more(
+    all: &[DISPLAYCONFIG_PATH_INFO],
+    lit: &[DISPLAYCONFIG_PATH_INFO],
+    adapter: u64,
+    target: u32,
+) -> Option<DISPLAYCONFIG_PATH_INFO> {
+    let used = |source: u32| {
+        lit.iter()
+            .any(|p| joined(p.sourceInfo.adapterId) == adapter && p.sourceInfo.id == source)
+    };
+    let mut path = *all
+        .iter()
+        .filter(|p| targets(p, adapter, target) && joined(p.sourceInfo.adapterId) == adapter)
+        .filter(|p| !used(p.sourceInfo.id))
+        .min_by_key(|p| p.sourceInfo.id)?;
+    path.flags = DISPLAYCONFIG_PATH_ACTIVE;
+    path.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+    path.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+    Some(path)
+}
+
+/// An active path, as the save decision reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Lit {
+    adapter: u64,
+    technology: DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY,
+    /// The kernel's word that the path's adapter is a virtual display's;
+    /// none where it does not say.
+    indirect: Option<bool>,
+}
+
+/// Whether `path` is a display of another adapter than `ours` and not a
+/// virtual one. **A virtual display reports whatever technology its driver
+/// chose** -- DisplayPort, HDMI -- so the kernel's word on its adapter counts
+/// first, and an indirect technology as well.
+fn real_beside(path: Lit, ours: u64) -> bool {
+    path.adapter != ours
+        && path.indirect != Some(true)
+        && path.technology != DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_WIRED
+        && path.technology != DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_VIRTUAL
+}
+
+/// Whether one of these active paths leads to a display of another adapter
+/// than `ours`, and not to a virtual one.
+fn has_real_beside(shown: &[DISPLAYCONFIG_PATH_INFO], ours: u64) -> bool {
+    shown.iter().any(|path| {
+        let adapter = joined(path.targetInfo.adapterId);
+        let lit = Lit {
+            adapter,
+            technology: path.targetInfo.outputTechnology,
+            indirect: is_indirect(adapter.cast_signed()),
+        };
+        real_beside(lit, ours)
+    })
+}
+
+/// Whether a display of another adapter, and not a virtual one, is active:
+/// what makes an arrangement safe to save (a saved one that only virtual
+/// displays satisfy holds a later boot waiting for their driver).
+pub fn others_active(adapter: u64) -> bool {
+    paths(QDC_ONLY_ACTIVE_PATHS).is_some_and(|shown| has_real_beside(&shown, adapter))
+}
+
+/// The monitor's device, `\\?\DISPLAY#PSCCDD0#...`, the same whichever
+/// adapter's path it is on.
+fn device(path: &DISPLAYCONFIG_PATH_INFO) -> Option<String> {
+    let mut name = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
+    name.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+    name.header.size = size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>() as u32;
+    name.header.adapterId = path.targetInfo.adapterId;
+    name.header.id = path.targetInfo.id;
+    // SAFETY: a request of the size it says.
+    if unsafe { DisplayConfigGetDeviceInfo(&mut name.header) } != 0 {
+        return None;
+    }
+    let end = name.monitorDevicePath.iter().position(|&c| c == 0)?;
+    (end > 0).then(|| String::from_utf16_lossy(&name.monitorDevicePath[..end]))
 }
 
 /// Two of the monitors that are on show the same picture.
@@ -140,7 +301,7 @@ fn has_one_off(all: &[DISPLAYCONFIG_PATH_INFO]) -> bool {
 /// whatever mode its record still held: a 120 Hz monitor at 60, measured.
 /// False when the display isn't on, or the system refused.
 pub(crate) fn make_primary(device_name: &str) -> bool {
-    let Some((paths, mut modes)) = config(QDC_ONLY_ACTIVE_PATHS) else {
+    let Some(Layout { paths, mut modes }) = layout() else {
         return false;
     };
     let Some(at) = paths
@@ -198,7 +359,7 @@ fn shift(modes: &mut [DISPLAYCONFIG_MODE_INFO], by: (i32, i32)) {
 
 /// The system's name for a path's picture, `\\.\DISPLAYn`; empty when it
 /// won't say.
-pub(crate) fn source_name(path: &DISPLAYCONFIG_PATH_INFO) -> String {
+pub fn source_name(path: &DISPLAYCONFIG_PATH_INFO) -> String {
     let mut name = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
     name.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
     name.header.size = size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
@@ -221,12 +382,58 @@ fn end(adapter: LUID, id: u32) -> (i32, u32, u32) {
     (adapter.HighPart, adapter.LowPart, id)
 }
 
+/// Whether a path leads to the monitor at `adapter`'s `target`.
+pub fn targets(path: &DISPLAYCONFIG_PATH_INFO, adapter: u64, target: u32) -> bool {
+    joined(path.targetInfo.adapterId) == adapter && path.targetInfo.id == target
+}
+
+/// An adapter's LUID as one number.
+pub fn joined(luid: LUID) -> u64 {
+    u64::from(luid.LowPart) | (u64::from(luid.HighPart.cast_unsigned()) << 32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    use windows_sys::Win32::Devices::Display::DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EXTERNAL;
+
     const PANEL: (u32, u32) = (1, 0x100);
     const VIRTUAL: (u32, u32) = (2, 0x100);
+
+    const OURS: u64 = 7;
+    const DP: DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY =
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EXTERNAL;
+
+    /// **Another vendor's virtual display is no reason to save, whatever
+    /// technology it reports**: the kernel calls its adapter indirect. A panel
+    /// of another adapter is, and the technology still counts where the
+    /// kernel says nothing.
+    #[test]
+    fn a_virtual_display_reporting_displayport_is_not_a_real_one() {
+        let lit = |adapter, technology, indirect| Lit {
+            adapter,
+            technology,
+            indirect,
+        };
+        assert!(real_beside(lit(1, DP, Some(false)), OURS), "a panel");
+        assert!(
+            !real_beside(lit(2, DP, Some(true)), OURS),
+            "another vendor's virtual display, reported as DisplayPort"
+        );
+        assert!(!real_beside(lit(OURS, DP, Some(false)), OURS), "our own");
+        assert!(
+            !real_beside(
+                lit(3, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_WIRED, None),
+                OURS
+            ),
+            "the kernel silent, an indirect technology"
+        );
+        assert!(
+            real_beside(lit(4, DP, None), OURS),
+            "the kernel silent, a panel's technology"
+        );
+    }
 
     /// A path from a picture of an adapter to a connected monitor.
     fn path(picture: (u32, u32), monitor: (u32, u32), in_use: bool) -> DISPLAYCONFIG_PATH_INFO {
@@ -315,5 +522,55 @@ mod tests {
         // A connector with nothing on it is no monitor.
         all.remove(2);
         assert!(!has_one_off(&all));
+    }
+
+    /// The display is lit from its own adapter's first free picture, and Windows
+    /// chooses its mode.
+    #[test]
+    fn lights_a_monitor_from_a_picture_nothing_uses() {
+        let (ours, second) = (VIRTUAL, (2, 0x101));
+        let all = [
+            path((1, 0), PANEL, true),
+            path((1, 1), PANEL, false),
+            path((2, 0), ours, true),
+            path((2, 0), second, false),
+            path((2, 1), ours, false),
+            path((2, 2), second, false),
+            path((2, 1), second, false),
+        ];
+        let lit = [all[0], all[2]];
+        let more = one_more(&all, &lit, 2, 0x101).expect("a free picture");
+        assert_eq!((more.sourceInfo.id, more.targetInfo.id), (1, 0x101));
+        assert_eq!(more.flags, DISPLAYCONFIG_PATH_ACTIVE);
+        // SAFETY: plain data.
+        let modes = unsafe {
+            (
+                more.sourceInfo.Anonymous.modeInfoIdx,
+                more.targetInfo.Anonymous.modeInfoIdx,
+            )
+        };
+        assert_eq!(
+            modes,
+            (
+                DISPLAYCONFIG_PATH_MODE_IDX_INVALID,
+                DISPLAYCONFIG_PATH_MODE_IDX_INVALID
+            )
+        );
+        // With nothing lit it's the first; with every picture used, none.
+        assert_eq!(
+            one_more(&all, &[], 2, 0x101)
+                .expect("a picture")
+                .sourceInfo
+                .id,
+            0
+        );
+        let full = [
+            path((2, 0), ours, true),
+            path((2, 1), ours, true),
+            path((2, 2), ours, true),
+        ];
+        assert!(one_more(&all, &full, 2, 0x101).is_none());
+        // Another adapter's picture is no use to it.
+        assert!(one_more(&all, &lit, 3, 0x101).is_none());
     }
 }

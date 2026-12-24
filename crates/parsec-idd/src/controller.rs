@@ -25,9 +25,10 @@ use parsec_idd_proto::control::{Channel, Entry, Lifetime, Plug};
 use parsec_idd_proto::edid::Name;
 use parsec_idd_proto::modes::Mode;
 use parsec_idd_proto::settings::Settings;
+use vdd_core::topology::{self, Layout};
 
 use crate::device::Device;
-use crate::display::{self, Layout};
+use crate::display;
 use crate::file;
 
 /// How long a call waits for the system.
@@ -217,7 +218,7 @@ impl Controller {
             return Err(Error::Argument);
         }
         let deadline = Instant::now() + BOUND;
-        let before = display::layout();
+        let before = topology::layout();
         let plugged = self.device.plug(Plug {
             mode,
             lifetime,
@@ -283,13 +284,13 @@ impl Controller {
         let own = (Instant::now() + THE_SYSTEMS_OWN).min(deadline);
         // A copy of another monitor isn't shown: no use waiting on.
         let mut shown = wait(own, || match display::shown(adapter, target) {
-            None if display::is_copy(adapter, target) => Some(None),
+            None if topology::is_copy(adapter, target) => Some(None),
             shown => shown.map(Some),
         })
         .flatten();
         if shown.is_none() {
-            let save = kept && display::others_active(adapter);
-            display::activate(adapter, target, before, save)
+            let save = kept && topology::others_active(adapter);
+            topology::activate(adapter, target, before, save)
                 .map_err(|code| Error::Display(i32::try_from(code).unwrap_or(i32::MAX)))?;
             shown = wait(deadline, || display::shown(adapter, target));
         }
@@ -301,7 +302,7 @@ impl Controller {
         if at(&shown) {
             return Ok(());
         }
-        let save = kept && display::others_active(adapter);
+        let save = kept && topology::others_active(adapter);
         self.put_mode(&shown.name, mode, save, deadline)?;
         // **Put again while the system takes it back.** A monitor plugged
         // again is restored to its set's saved arrangement as its arrival
@@ -378,7 +379,7 @@ impl Controller {
         if display::offers(&name, mode) {
             self.show(slot, adapter, target, Some(mode), kept, None, deadline)?;
         } else {
-            let before = display::layout();
+            let before = topology::layout();
             let plugged = self.device.replug(slot, mode, entry.name)?;
             self.show(
                 slot,
@@ -419,7 +420,7 @@ impl Controller {
         // What the driver holds: the mode the system committed it to, in the
         // monitor's own sides.
         let mode = Mode::new(entry.width, entry.height, entry.refresh_hz);
-        let before = display::layout();
+        let before = topology::layout();
         let plugged = self.device.replug(slot, mode, name)?;
         if comes_back(file::read().ok().as_ref(), slot, entry.flags) {
             file::change(deadline, |settings| {
@@ -464,10 +465,10 @@ impl Controller {
         deadline: Instant,
     ) -> Result<(), Error> {
         let (from, to) = moved;
-        let Some(place) = before.place(adapter, from) else {
+        let Some(place) = display::place_in(before, adapter, from) else {
             return Ok(());
         };
-        let save = kept && display::others_active(adapter);
+        let save = kept && topology::others_active(adapter);
         loop {
             display::arrange(before, adapter, from, to, save)
                 .map_err(|code| Error::Display(i32::try_from(code).unwrap_or(i32::MAX)))?;
