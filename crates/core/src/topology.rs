@@ -112,7 +112,7 @@ impl Before {
             (is_on(adapter, target) || is_copy(adapter, target)).then_some(())
         });
         if on.is_none() {
-            activate(adapter, target, None, others_active(adapter)).map_err(failed)?;
+            activate(adapter, target, None, may_save(adapter)).map_err(failed)?;
             return Ok(Settled::TurnedOn);
         }
         let copied = !has_copies(&self.0.paths)
@@ -172,7 +172,7 @@ impl Before {
 pub(crate) fn turn_on(code: &str, uid: u32) -> io::Result<()> {
     let (adapter, target) =
         monitor(code, uid).ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
-    activate(adapter, target, None, others_active(adapter))
+    activate(adapter, target, None, may_save(adapter))
         .map_err(|code| io::Error::from_raw_os_error(code.cast_signed()))
 }
 
@@ -394,11 +394,23 @@ fn has_real_beside(shown: &[DISPLAYCONFIG_PATH_INFO], ours: u64) -> bool {
     })
 }
 
-/// Whether a display of another adapter, and not a virtual one, is active:
-/// what makes an arrangement safe to save (a saved one that only virtual
-/// displays satisfy holds a later boot waiting for their driver).
-pub fn others_active(adapter: u64) -> bool {
-    paths(QDC_ONLY_ACTIVE_PATHS).is_some_and(|shown| has_real_beside(&shown, adapter))
+/// Whether Windows may save the arrangement there is now, with `adapter`'s
+/// virtual displays in it. **Not where a real monitor is connected and none is
+/// on**: at a later boot it would stay dark until the virtual displays' driver
+/// has started. With none connected, on a headless PC, there is nobody to
+/// leave in the dark, and a mode that isn't saved is gone after a restart.
+pub fn may_save(adapter: u64) -> bool {
+    paths(QDC_ALL_PATHS).is_some_and(|all| leaves_none_dark(&all, adapter))
+}
+
+/// Of `all` the paths there could be: a real monitor is on, or none is
+/// connected.
+fn leaves_none_dark(all: &[DISPLAYCONFIG_PATH_INFO], adapter: u64) -> bool {
+    let (on, off): (Vec<_>, Vec<_>) = all
+        .iter()
+        .filter(|path| path.targetInfo.targetAvailable != 0)
+        .partition(|path| path.flags & DISPLAYCONFIG_PATH_ACTIVE != 0);
+    has_real_beside(&on, adapter) || !has_real_beside(&off, adapter)
 }
 
 /// The monitor's device, `\\?\DISPLAY#PSCCDD0#...`, the same whichever
@@ -743,6 +755,21 @@ mod tests {
         // Unplugged meanwhile, or a laptop's lid closed: gone, not dark.
         only[0].targetInfo.targetAvailable = 0;
         assert!(dark(&before, &only).is_empty());
+    }
+
+    /// A mode set on a PC without a monitor lasts over a restart; with a dark
+    /// monitor beside it, it doesn't, or that one would stay dark at the next.
+    #[test]
+    fn saves_no_arrangement_that_leaves_a_monitor_dark() {
+        let ours = u64::from(VIRTUAL.0);
+        let on = path((2, 0), VIRTUAL, true);
+        assert!(leaves_none_dark(&[on, path((1, 0), PANEL, true)], ours));
+        assert!(!leaves_none_dark(&[on, path((1, 0), PANEL, false)], ours));
+        assert!(leaves_none_dark(&[on], ours), "a headless PC");
+        // A connector with nothing in it is no monitor.
+        let mut empty = path((1, 0), PANEL, false);
+        empty.targetInfo.targetAvailable = 0;
+        assert!(leaves_none_dark(&[on, empty], ours));
     }
 
     /// The next add doesn't wait for the last one's watch to end.

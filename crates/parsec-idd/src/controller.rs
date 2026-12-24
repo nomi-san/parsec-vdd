@@ -17,8 +17,8 @@
 //!
 //! **A kept monitor's arrangement is saved in the system's own store**, as any
 //! monitor's is, so it comes back after a reboot at its mode and place --
-//! unless only virtual displays would be active, an arrangement that holds a
-//! later boot waiting for their driver. **A bound monitor's never is.**
+//! unless a real monitor is connected and dark, which would stay so at a later
+//! boot until the driver has started. **A bound monitor's never is.**
 //!
 //! **A monitor's name goes with it.** A name given to one that comes back is
 //! written beside its line in the file, and goes when the line does.
@@ -312,7 +312,7 @@ impl Controller {
         })
         .flatten();
         if shown.is_none() {
-            let save = kept && topology::others_active(adapter);
+            let save = kept && topology::may_save(adapter);
             topology::activate(adapter, target, before, save)
                 .map_err(|code| refused(i32::try_from(code).unwrap_or(i32::MAX)))?;
             shown = wait(deadline, || display::shown(adapter, target));
@@ -325,7 +325,7 @@ impl Controller {
         if at(&shown) {
             return Ok(());
         }
-        let save = kept && topology::others_active(adapter);
+        let save = kept && topology::may_save(adapter);
         self.put_mode(&shown.name, mode, save, deadline)?;
         // **Put again while the system takes it back.** A monitor plugged
         // again is restored to its set's saved arrangement as its arrival
@@ -512,7 +512,7 @@ impl Controller {
         let Some(place) = display::place_in(before, adapter, from) else {
             return Ok(());
         };
-        let save = kept && topology::others_active(adapter);
+        let save = kept && topology::may_save(adapter);
         loop {
             display::arrange(before, adapter, from, to, save)
                 .map_err(|code| refused(i32::try_from(code).unwrap_or(i32::MAX)))?;
