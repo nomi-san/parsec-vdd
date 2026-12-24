@@ -25,7 +25,8 @@ vdd [--driver parsec|idd] command [args...]
     -r|remove        - Remove the virtual display with the highest index
             X        - Remove the virtual display at index X (number)
             all      - Remove all the added virtual displays
-    -l|list          - Show all the added virtual displays and specs
+    -l|list          - Show all the added virtual displays and specs, with the ID that
+                        Sunshine takes for each
     -n|name X NAME   - Give the virtual display at index X a name, which its monitor
                         shows every program: up to 13 characters of plain text.
                         parsec-idd only; Windows takes it for a new monitor, so its
@@ -92,10 +93,7 @@ The index names the display in the other commands, such as `vdd remove 0`.
 The exit code is 0 when the display was added, and negative when it wasn't. In the
 development builds before 2.0, it was the display's index.
 
-So Sunshine can run `vdd add` as an application's Do Command, and `vdd remove` as its
-Undo Command: it gives a stream up when a Do Command exits with anything but 0. It looks
-for a screen to capture before that, though. On a PC without a monitor, leave a display
-added instead.
+To stream the display with Sunshine, see [Streaming with Sunshine](#streaming-with-sunshine).
 
 The display goes on the driver named with `--driver`, else on the one preferred
 in the app's settings, else on parsec-idd, our own driver; on Parsec VDD instead
@@ -242,11 +240,16 @@ Index: 0
   - Number: 2
   - Name: PDD0001
   - Monitor name: Living room
+  - Sunshine ID: {c20a72b6-a234-5343-b011-ef55c29eacad}
   - Mode: 1600 x 900 @ 60 Hz
   - Orientation: Landscape (0 degrees)
   - Restore: on
   - HDR: off
 ```
+
+`Device` is Windows' name for the display now. Windows gives it another number each time
+the display comes back. `Sunshine ID` stays the same, and is the name that
+[Sunshine](#streaming-with-sunshine) takes.
 
 `Monitor name` and `Restore` show for parsec-idd's displays. `Monitor name` is
 the name the display shows other programs: the one given it, else
@@ -278,7 +281,8 @@ vdd name 0
 The name is part of what the display tells Windows about itself, so Windows
 takes a renamed display for a new monitor: it is plugged in again at its mode,
 and its position, orientation and whether it is the primary display are put
-back. Its scale starts afresh at Windows' default, as for any new monitor.
+back. Its scale starts afresh at Windows' default, as for any new monitor. Its
+`Sunshine ID` is another one from then on.
 
 A display that comes back when Windows starts comes back with its name.
 Removing a display removes its name, so the next display added starts as
@@ -360,6 +364,62 @@ when the parent GPU set in the app applies again. The numbers follow the system'
 order, which can change once the displays move, so list again before picking by
 number. With two GPUs of one vendor, pick by number. If Windows keeps the
 displays on another GPU, the command fails and names it.
+
+### Streaming with Sunshine
+
+[Sunshine](https://github.com/LizardByte/Sunshine) streams the main display until you name
+another one. Add a display, leave it there, and look up its `Sunshine ID`:
+
+```sh
+vdd add
+vdd list
+```
+
+Then open Sunshine's settings, **Configuration**, **Audio/Video**:
+
+1. Put the ID in **Display Id**, with its braces. Where your version has a menu there, pick
+   the display by its name: `OpenParsecVDA`, `ParsecVDA`, or the one you gave it.
+2. Under **Advanced display device options**, set **Device configuration** to **Activate the
+   display automatically**, or to one of the options that also make it the primary display
+   or turn the others off.
+
+For each stream, Sunshine then turns the display on if it is off, gives it the resolution,
+refresh rate and HDR that Moonlight asks for, and puts all of it back at the end. For the
+resolution, turn on **Optimize game settings** in Moonlight.
+
+If you chose a GPU in Sunshine's **Adapter Name**, the display must be on that one (see
+[Switching the GPU](#switching-the-gpu)).
+
+**When the main display is streamed instead,** Sunshine doesn't know the ID, and says so in its
+log at most. The ID stays the same when Windows restarts, when the display's mode changes, and
+when you remove the display and add it again at the same index. It changes with the display's
+name and index. It can also change when you remove the driver and install it again.
+
+**For a mode that the display doesn't list,** such as a phone's 2340 x 1080 or a handheld's
+90 Hz, Sunshine changes nothing at all. `vdd set` gives a parsec-idd display any mode, and
+Sunshine can run it. Choose **Do not change resolution** and **Do not change refresh rate** in
+Sunshine's display device options, and make this the **Do Command** of the application you
+stream, with the display's index in place of `0`:
+
+```
+cmd /C ""C:\Program Files\ParsecDisplay\vdd.exe" set 0 %SUNSHINE_CLIENT_WIDTH%x%SUNSHINE_CLIENT_HEIGHT%@%SUNSHINE_CLIENT_FPS% & exit 0"
+```
+
+Keep the `& exit 0`. Sunshine refuses to stream when a Do Command exits with anything else,
+and `vdd set` fails while the PC is locked. Parsec VDD's displays take the modes they list and
+[your custom ones](./PARSEC_VDD_SPECS.md#custom-modes) alone.
+
+**To have the display only during a stream,** add it with the Do Command and remove it with the
+**Undo Command**. It has the same ID each time:
+
+```
+"C:\Program Files\ParsecDisplay\vdd.exe" add
+"C:\Program Files\ParsecDisplay\vdd.exe" remove 0
+```
+
+Leave **Device configuration** disabled then, as Sunshine does that part before it runs the
+command. This doesn't work on a PC without a monitor: Sunshine looks for a display even
+earlier, and gives up when there is none.
 
 ### Opening direct frames to other programs
 

@@ -44,6 +44,7 @@ driver. See [ParsecDisplay on Linux](./docs/VDD_LINUX_USAGE.md).
   [Sunshine](https://github.com/LizardByte/Sunshine) /
   [Moonlight](https://moonlight-stream.org) or Steam Remote Play: host at the
   exact resolution and refresh rate you stream, whatever your monitor supports.
+  [How to set up Sunshine](./docs/VDD_CLI_USAGE.md#streaming-with-sunshine)
 - **Headless hosts and cloud VMs**: a real desktop with no monitor attached, so
   capture tools, launchers and benchmarks keep working. The displays come back when
   Windows starts, before anyone signs in.
