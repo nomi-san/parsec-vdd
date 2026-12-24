@@ -2,14 +2,16 @@
 //! all, to check its look without touching the desktop:
 //!
 //! `ParsecDisplay --snapshot FILE [--page parsec|idd] [--lang CODE] [--scale S]
-//! [--driver parsec|idd] [--installing] [--rename TEXT] [--tiles] [--for-all]`
+//! [--driver parsec|idd] [--installing] [--rename TEXT] [--tiles] [--for-all]
+//! [--elsewhere]`
 //!
 //! `--driver` draws it as with new displays going on that driver, whatever the
 //! settings say: the add button greyed out, or offering to install, and with
 //! `--installing` as while the app installs what that driver needs. `--rename`
 //! draws the rename box over it, for display 2, with TEXT typed. `--tiles`
-//! draws sample displays in place of the real ones (`sample_tiles`), and
-//! `--for-all` ticks the settings page's box for direct frames.
+//! draws sample displays in place of the real ones (`sample_tiles`),
+//! `--for-all` ticks the settings page's box for direct frames, and
+//! `--elsewhere` draws it as over Remote Desktop.
 
 use egui::{Pos2, Rect, ViewportId};
 use egui_directx11::Renderer;
@@ -46,6 +48,7 @@ fn snapshot(args: &[String]) -> Result<String, String> {
     let mut tiles = false;
     let mut installing = false;
     let mut for_all = false;
+    let mut elsewhere = false;
     let mut words = args.iter();
     while let Some(word) = words.next() {
         let mut value = || {
@@ -59,6 +62,7 @@ fn snapshot(args: &[String]) -> Result<String, String> {
             "--tiles" => tiles = true,
             "--installing" => installing = true,
             "--for-all" => for_all = true,
+            "--elsewhere" => elsewhere = true,
             "--lang" => lang = Some(value()?),
             "--driver" => chosen = Some(DriverKind::parse(&value()?).ok_or("Unknown driver")?),
             "--scale" => scale = value()?.parse().map_err(|_| "Bad scale")?,
@@ -91,6 +95,13 @@ fn snapshot(args: &[String]) -> Result<String, String> {
     let mut model = crate::app::model_for(chosen, installing);
     if tiles {
         model.displays = sample_tiles();
+    }
+    if elsewhere {
+        model.elsewhere = true;
+        for display in &mut model.displays {
+            display.active = false;
+            display.primary = false;
+        }
     }
     let mut page = tab.map(|tab| {
         let mut page = Page::new(model.installed(), drivers::preferred());
@@ -131,9 +142,9 @@ fn snapshot(args: &[String]) -> Result<String, String> {
     Ok(file)
 }
 
-/// One of Parsec VDD's displays, then two of ours: both drivers' tiles, so each
-/// names its driver, and the last with the most a tile's top line holds, as the
-/// primary display with HDR on, turned 270 degrees.
+/// One of Parsec VDD's displays, then three of ours: both drivers' tiles, so
+/// each names its driver, the third with the most a tile's top line holds, as
+/// the primary display with HDR on, turned 270 degrees, and the last one off.
 fn sample_tiles() -> Vec<VirtualDisplay> {
     let display = |driver, index, number: u32, primary, hdr, orientation| VirtualDisplay {
         driver,
@@ -153,6 +164,8 @@ fn sample_tiles() -> Vec<VirtualDisplay> {
         restore: None,
         monitor_name: None,
     };
+    let mut off = display(DriverKind::Idd, 2, 5, false, None, Orientation::Landscape);
+    off.active = false;
     vec![
         display(
             DriverKind::Parsec,
@@ -178,5 +191,6 @@ fn sample_tiles() -> Vec<VirtualDisplay> {
             Some(true),
             Orientation::PortraitFlipped,
         ),
+        off,
     ]
 }

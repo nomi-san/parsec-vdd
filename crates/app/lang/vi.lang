@@ -93,3 +93,4 @@ t_hint_no_desktop = Môi trường desktop này không có màn hình ảo. KDE 
 t_status = Trạng thái
 t_ok = OK
 t_open_page = Mở trang
+t_msg_no_desktop = Lúc này Windows không cho chương trình nào ở đây thay đổi màn hình: PC đang khóa, hoặc phiên này không phải phiên đang hiện trên màn hình của PC, như khi dùng Remote Desktop.

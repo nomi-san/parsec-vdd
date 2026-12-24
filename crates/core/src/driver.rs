@@ -212,6 +212,9 @@ pub enum Error {
     NotFound(u32),
     /// The system refused the mode.
     ModeRefused,
+    /// Windows lets this program arrange no display now: its session isn't the
+    /// one on the PC's screens, or the PC is locked.
+    NoDesktop,
     /// The driver's displays can't be given a name.
     Unnamed,
     /// The driver is older than this program, which can't speak to it: it
@@ -242,6 +245,10 @@ impl fmt::Display for Error {
             }
             Self::NotFound(index) => write!(f, "Display index {index} is not found."),
             Self::ModeRefused => f.write_str("The display mode is not supported."),
+            Self::NoDesktop => f.write_str(
+                "Windows lets no program here change a display now: the PC is locked, or this \
+                 session isn't the one on its screen, as over Remote Desktop or SSH.",
+            ),
             Self::Unnamed => f.write_str("This driver's displays can't be given a name."),
             Self::Outdated => f.write_str("The driver is older than this program: update it."),
             Self::Failed(text) => f.write_str(text),

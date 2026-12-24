@@ -93,3 +93,4 @@ t_hint_no_desktop = This desktop has no virtual displays. KDE Plasma 6.3, GNOME 
 t_status = Status
 t_ok = OK
 t_open_page = Open page
+t_msg_no_desktop = Windows lets no program here change a display now: the PC is locked, or this session isn't the one on its screen, as over Remote Desktop.

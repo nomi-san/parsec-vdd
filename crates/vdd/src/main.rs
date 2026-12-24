@@ -208,6 +208,12 @@ vdd [--driver parsec|idd] command [args...]
                 (_, error) => text(error),
             })?;
         println!("Added a virtual display with index {index}.");
+        if !topology::may_arrange() {
+            println!(
+                "The PC is locked, or this session isn't the one on its screen (Remote \
+                 Desktop, SSH), so Windows chooses the display's mode and place."
+            );
+        }
         if let Some(Err(error)) = before.map(topology::Before::extend_copies) {
             println!("Warning: could not extend the desktop ({error}).");
         }
@@ -256,6 +262,9 @@ vdd [--driver parsec|idd] command [args...]
             .iter()
             .find(|display| display.index == index)
             .ok_or_else(|| text(Error::NotFound(index)))?;
+        if !topology::may_arrange() {
+            return Err(text(Error::NoDesktop));
+        }
         if !display.active || display.device_name.is_empty() {
             return Err(format!(
                 "Display index {index} is not on this session's desktop."

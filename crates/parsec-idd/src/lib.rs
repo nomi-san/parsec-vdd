@@ -308,18 +308,26 @@ impl Driver for Idd {
 
     fn displays(&self) -> Result<Vec<VirtualDisplay>, Error> {
         let monitors = open()?.list().map_err(refused)?;
-        let desktop = vdd_core::display::all(&[]);
+        let known = vdd_core::display::all(&[MONITOR_ID]);
         Ok(monitors
             .iter()
             .map(|monitor| {
-                let shown = desktop.iter().find(|d| {
+                let shown = known.iter().find(|d| {
                     !monitor.name.is_empty() && d.device_name.eq_ignore_ascii_case(&monitor.name)
+                });
+                // One this desktop doesn't show, as over Remote Desktop, has its
+                // number by its connector.
+                let numbered = shown.or_else(|| {
+                    known.iter().find(|d| {
+                        d.monitor_id.eq_ignore_ascii_case(MONITOR_ID)
+                            && d.address == monitor.os_target_id
+                    })
                 });
                 VirtualDisplay {
                     driver: DriverKind::Idd,
                     index: u32::from(monitor.slot),
                     device_name: monitor.name.clone(),
-                    number: shown.map_or(0, |d| d.number),
+                    number: numbered.map_or(0, |d| d.number),
                     monitor_id: MONITOR_ID.into(),
                     active: monitor.active,
                     primary: shown.is_some_and(|d| d.primary),
@@ -334,7 +342,8 @@ impl Driver for Idd {
     }
 
     /// Kept, and back when Windows starts while the shared settings say
-    /// `restore = on`, as by default, with its name.
+    /// `restore = on`, as by default, with its name. Over Remote Desktop or on
+    /// a locked PC too, where Windows then chooses its mode and place.
     fn add(&self, name: Option<&str>) -> Result<u32, Error> {
         let name = name.map(parse_name).transpose()?;
         let mode = DriverMode::new(ADD_MODE.width, ADD_MODE.height, ADD_MODE.hz);
@@ -445,6 +454,7 @@ fn describe(choice: Option<GpuChoice>) -> String {
 fn refused(refusal: Refusal) -> Error {
     let text = match refusal {
         Refusal::Full => return Error::Full(MAX_MONITORS),
+        Refusal::NoDesktop => return Error::NoDesktop,
         Refusal::NoMonitor => "No display at that slot.".into(),
         Refusal::Absent => "The driver is not installed or not started.".into(),
         // Zero: an answer no protocol of ours gives, an older driver's.

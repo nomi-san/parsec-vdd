@@ -16,6 +16,7 @@ use crate::gpu::{Gpu, vendor};
 use crate::keeper;
 use crate::mode::ModeChange;
 use crate::pnp;
+use crate::topology;
 
 /// Parsec VDD.
 #[derive(Debug, Default, Clone, Copy)]
@@ -99,6 +100,9 @@ impl Driver for Parsec {
     }
 
     fn set_mode(&self, display: &VirtualDisplay, change: ModeChange) -> Result<(), Error> {
+        if !topology::may_arrange() {
+            return Err(Error::NoDesktop);
+        }
         if !display.active || display.device_name.is_empty() {
             return Err(Error::Failed(format!(
                 "Display index {} is not on this session's desktop.",

@@ -360,6 +360,7 @@ impl App {
                 hint,
             },
             no_settings: on_hyprland,
+            ..Model::default()
         };
         let settings = Settings::load();
         let standing = Standing {

@@ -48,7 +48,7 @@ pub struct DisplayInfo {
 /// Every monitor attached to this session's desktop, and the monitors whose
 /// code is in `virtual_ids` that only the device tree shows: under Remote
 /// Desktop, GDI is blind to the console session's displays. Numbered as v1
-/// numbered them.
+/// numbered them, and in every session as in the console's.
 pub fn all(virtual_ids: &[&str]) -> Vec<DisplayInfo> {
     let mut displays: Vec<DisplayInfo> = Vec::new();
     let hdr = crate::hdr::offered();
@@ -103,19 +103,28 @@ pub fn all(virtual_ids: &[&str]) -> Vec<DisplayInfo> {
         }
     }
 
+    // The PC's own monitors, which another session doesn't see: only counted.
+    let mut unseen = Vec::new();
     if !virtual_ids.is_empty() {
+        let here = crate::topology::on_the_screens();
         for device in pnp::class_devices(&pnp::MONITOR_CLASS) {
             let id = device.instance_id.to_ascii_uppercase();
-            if !virtual_ids
+            if displays
                 .iter()
-                .any(|code| id.contains(&code.to_ascii_uppercase()))
-                || displays
-                    .iter()
-                    .any(|d| d.instance_id.eq_ignore_ascii_case(&device.instance_id))
+                .any(|d| d.instance_id.eq_ignore_ascii_case(&device.instance_id))
             {
                 continue;
             }
             let (adapter_id, arrival) = adapter_of(Some(device.devinst));
+            if !virtual_ids
+                .iter()
+                .any(|code| id.contains(&code.to_ascii_uppercase()))
+            {
+                if !here {
+                    unseen.push((arrival, adapter_id, uid(&device.instance_id)));
+                }
+                continue;
+            }
             displays.push(DisplayInfo {
                 number: 0,
                 active: false,
@@ -141,13 +150,22 @@ pub fn all(virtual_ids: &[&str]) -> Vec<DisplayInfo> {
 
     // The older adapter first, then by UID within an adapter: GDI's own names
     // would sort DISPLAY10 before DISPLAY2.
-    displays.sort_by(|a, b| {
-        (a.arrival, &a.adapter, a.address).cmp(&(b.arrival, &b.adapter, b.address))
-    });
+    displays.sort_by(|a, b| place(a).cmp(&place(b)));
     for (number, display) in (1..).zip(displays.iter_mut()) {
-        display.number = number;
+        let before = unseen
+            .iter()
+            .filter(|(arrival, adapter, address)| {
+                (*arrival, adapter.as_str(), *address) < place(display)
+            })
+            .count();
+        display.number = number + before as u32;
     }
     displays
+}
+
+/// What displays are numbered by.
+fn place(display: &DisplayInfo) -> (u64, &str, u32) {
+    (display.arrival, &display.adapter, display.address)
 }
 
 /// A monitor in the device tree.

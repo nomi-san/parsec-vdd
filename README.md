@@ -150,6 +150,8 @@ for re-implementations. To work on ParsecDisplay or its driver, start at
   [do the same](./docs/IDD_LIBRARY_USAGE.md#displays).
 - **Parsec's Privacy Mode** can turn your main display off when you add a virtual one. See
   [how to undo it](./docs/PARSEC_VDD_SPECS.md#parsecs-privacy-mode).
+- **A Remote Desktop session shows no virtual display**, as it has a screen of its own. See
+  [what works from there](./docs/VDD_CLI_USAGE.md#over-remote-desktop-or-ssh).
 - **Windows on ARM** has no version of either driver.
 
 ## 🤔 Comparison with other IDDs

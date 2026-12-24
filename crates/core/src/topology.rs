@@ -20,12 +20,16 @@ use windows_sys::Win32::Devices::Display::{
     DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY, DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes,
     QDC_ALL_PATHS, QDC_ONLY_ACTIVE_PATHS, QUERY_DISPLAY_CONFIG_FLAGS, QueryDisplayConfig,
     SDC_ALLOW_CHANGES, SDC_APPLY, SDC_SAVE_TO_DATABASE, SDC_TOPOLOGY_EXTEND,
-    SDC_USE_SUPPLIED_DISPLAY_CONFIG, SetDisplayConfig,
+    SDC_USE_DATABASE_CURRENT, SDC_USE_SUPPLIED_DISPLAY_CONFIG, SDC_VALIDATE, SetDisplayConfig,
 };
-use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, LUID};
+use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, LUID};
 use windows_sys::Win32::Graphics::Gdi::{
     DISPLAYCONFIG_PATH_ACTIVE, DISPLAYCONFIG_PATH_MODE_IDX_INVALID,
 };
+use windows_sys::Win32::System::RemoteDesktop::{
+    ProcessIdToSessionId, WTSGetActiveConsoleSessionId,
+};
+use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 
 use crate::gpu::is_indirect;
 
@@ -33,6 +37,37 @@ use crate::gpu::is_indirect;
 const ARRIVAL: Duration = Duration::from_secs(5);
 /// How often to look for it.
 const LOOK: Duration = Duration::from_millis(50);
+
+/// Whether this program's session is the one on the PC's own screens: not one
+/// over Remote Desktop, nor SSH's or a service's. Another session doesn't see
+/// those screens' displays at all.
+pub fn on_the_screens() -> bool {
+    let mut session = 0;
+    // SAFETY: `session` takes the answer.
+    let known = unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) } != 0;
+    // SAFETY: a plain query.
+    known && session == unsafe { WTSGetActiveConsoleSessionId() }
+}
+
+/// Whether Windows lets this program arrange the desktop now, its displays'
+/// modes and places. It doesn't from another session than the one on the
+/// screens, nor while the PC is locked or Windows asks for permission: a
+/// display added then comes up as Windows remembers it. Nothing is changed to
+/// find out.
+pub fn may_arrange() -> bool {
+    // SAFETY: no paths and no modes: what Windows has saved for these monitors,
+    // to be checked and not applied.
+    let answer = unsafe {
+        SetDisplayConfig(
+            0,
+            null(),
+            0,
+            null(),
+            SDC_VALIDATE | SDC_USE_DATABASE_CURRENT,
+        )
+    };
+    on_the_screens() && answer.cast_unsigned() != ERROR_ACCESS_DENIED
+}
 
 /// The desktop before an add.
 #[derive(Debug)]
@@ -43,10 +78,10 @@ pub struct Before {
 
 /// Look at the desktop before an add, for [`Before::extend_copies`] after it.
 /// None where a monitor is a copy already, which is someone's choice, or
-/// where this session can't see the desktop.
+/// where this program can't see the desktop or may not arrange it.
 pub fn before_add() -> Option<Before> {
     let shown = paths(QDC_ONLY_ACTIVE_PATHS)?;
-    (!has_copies(&shown)).then_some(Before { on: shown.len() })
+    (!has_copies(&shown) && may_arrange()).then_some(Before { on: shown.len() })
 }
 
 impl Before {
@@ -522,6 +557,42 @@ mod tests {
         // A connector with nothing on it is no monitor.
         all.remove(2);
         assert!(!has_one_off(&all));
+    }
+
+    /// **A program that isn't on the desktop shown may arrange nothing**, as
+    /// while the PC is locked: a thread on a desktop of its own, which never
+    /// shows, stands there in the same way.
+    #[test]
+    fn arranges_nothing_from_a_desktop_that_isnt_shown() {
+        use windows_sys::Win32::Foundation::GENERIC_ALL;
+        use windows_sys::Win32::System::StationsAndDesktops::{
+            CloseDesktop, CreateDesktopW, SetThreadDesktop,
+        };
+        let name = crate::wide::to_wide(&format!("vdd-core-test-{}", std::process::id()));
+        // SAFETY: a NUL-terminated name, default security.
+        let desktop = unsafe {
+            CreateDesktopW(
+                name.as_ptr(),
+                null(),
+                null_mut(),
+                0,
+                GENERIC_ALL,
+                null_mut(),
+            )
+        };
+        assert!(!desktop.is_null(), "{}", io::Error::last_os_error());
+        let there = desktop as usize;
+        let may = thread::spawn(move || {
+            // SAFETY: the desktop made above, open until this thread has ended,
+            // which has no window.
+            assert_ne!(unsafe { SetThreadDesktop(there as _) }, 0);
+            may_arrange()
+        })
+        .join()
+        .expect("the thread");
+        // SAFETY: made above, and no thread is on it any more.
+        unsafe { CloseDesktop(desktop) };
+        assert!(!may);
     }
 
     /// The display is lit from its own adapter's first free picture, and Windows

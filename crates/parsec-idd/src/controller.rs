@@ -10,6 +10,11 @@
 //! it is current, an unplug until the monitor has gone. Past the bound a
 //! call answers [`Error::NotReady`].
 //!
+//! **The desktop isn't always the caller's to arrange**: not over Remote
+//! Desktop, SSH or in a service, nor while the PC is locked. A monitor is
+//! plugged all the same, and Windows shows it by itself; what can only be done
+//! by arranging the desktop answers [`Error::NoDesktop`], and does nothing.
+//!
 //! **A kept monitor's arrangement is saved in the system's own store**, as any
 //! monitor's is, so it comes back after a reboot at its mode and place --
 //! unless only virtual displays would be active, an arrangement that holds a
@@ -74,6 +79,8 @@ pub enum Error {
     Busy,
     /// The system's display configuration refused, with its code.
     Display(i32),
+    /// This program may arrange no display now ([`topology::may_arrange`]).
+    NoDesktop,
     /// The monitor at this slot is plugged but the system did not finish
     /// within the bound.
     NotReady(u8),
@@ -169,6 +176,16 @@ fn come_back(settings: &mut Settings, slot: u8, mode: Option<Mode>, name: Option
     }
 }
 
+/// Why the desktop wasn't arranged, the system having answered `code`: that
+/// this program may arrange none now, or its word on this arrangement.
+fn refused(code: i32) -> Error {
+    if topology::may_arrange() {
+        Error::Display(code)
+    } else {
+        Error::NoDesktop
+    }
+}
+
 /// Wait until `ready` answers, or the deadline.
 fn wait<T>(deadline: Instant, mut ready: impl FnMut() -> Option<T>) -> Option<T> {
     loop {
@@ -199,7 +216,9 @@ impl Controller {
     /// Plug a monitor at `mode`: bound to this handle, or kept and, with
     /// `restore`, plugged again whenever the driver starts. `slot` asks for
     /// a slot, whose identity the system remembers the monitor's place by;
-    /// `name` is the one it shows, the EDID's own when none.
+    /// `name` is the one it shows, the EDID's own when none. Where this
+    /// program may not arrange the desktop, the system shows the monitor at
+    /// the mode it remembers for it, else at this one.
     pub fn plug(
         &mut self,
         mode: Mode,
@@ -247,19 +266,23 @@ impl Controller {
             before.as_ref(),
             deadline,
         );
-        if let Err(refused @ Error::Display(_)) = shown {
-            // **Not plugged at all rather than plugged and not shown**, as for
-            // the file above: the system refused the monitor, so nothing of
-            // the request stays behind -- neither the monitor nor its line.
-            if restore {
-                let _ = file::change(Instant::now() + BOUND, |settings| {
-                    come_back(settings, slot, None, None);
-                });
+        match shown {
+            Ok(()) | Err(Error::NoDesktop) => {}
+            Err(refused @ Error::Display(_)) => {
+                // **Not plugged at all rather than plugged and not shown**, as
+                // for the file above: the system refused the monitor, so
+                // nothing of the request stays behind -- neither the monitor
+                // nor its line.
+                if restore {
+                    let _ = file::change(Instant::now() + BOUND, |settings| {
+                        come_back(settings, slot, None, None);
+                    });
+                }
+                let _ = self.device.unplug(slot);
+                return Err(refused);
             }
-            let _ = self.device.unplug(slot);
-            return Err(refused);
+            Err(error) => return Err(error),
         }
-        shown?;
         self.monitor(slot)
     }
 
@@ -291,7 +314,7 @@ impl Controller {
         if shown.is_none() {
             let save = kept && topology::others_active(adapter);
             topology::activate(adapter, target, before, save)
-                .map_err(|code| Error::Display(i32::try_from(code).unwrap_or(i32::MAX)))?;
+                .map_err(|code| refused(i32::try_from(code).unwrap_or(i32::MAX)))?;
             shown = wait(deadline, || display::shown(adapter, target));
         }
         let shown = shown.ok_or(Error::NotReady(slot))?;
@@ -328,13 +351,16 @@ impl Controller {
     /// a replug the system can take a while to list the new mode.
     fn put_mode(&self, name: &str, mode: Mode, save: bool, deadline: Instant) -> Result<(), Error> {
         loop {
-            match display::set_mode(name, mode, save) {
-                Ok(()) => return Ok(()),
-                Err(_) if Instant::now() + Duration::from_millis(100) < deadline => {
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-                Err(code) => return Err(Error::Display(code)),
+            let Err(code) = display::set_mode(name, mode, save) else {
+                return Ok(());
+            };
+            let why = refused(code);
+            // Waiting helps only where the desktop is this program's to arrange.
+            let again = Instant::now() + Duration::from_millis(100);
+            if why == Error::NoDesktop || again >= deadline {
+                return Err(why);
             }
+            std::thread::sleep(Duration::from_millis(100));
         }
     }
 
@@ -378,6 +404,9 @@ impl Controller {
             .name;
         if display::offers(&name, mode) {
             self.show(slot, adapter, target, Some(mode), kept, None, deadline)?;
+        } else if !topology::may_arrange() {
+            // Not plugged again for a mode it couldn't be put at after.
+            return Err(Error::NoDesktop);
         } else {
             let before = topology::layout();
             let plugged = self.device.replug(slot, mode, entry.name)?;
@@ -415,6 +444,10 @@ impl Controller {
         }
         if entry.name == name {
             return self.monitor(slot);
+        }
+        // Its arrangement couldn't be put back.
+        if !topology::may_arrange() {
+            return Err(Error::NoDesktop);
         }
         let (adapter, target) = (entry.os_adapter_luid, entry.os_target_id);
         // What the driver holds: the mode the system committed it to, in the
@@ -471,7 +504,7 @@ impl Controller {
         let save = kept && topology::others_active(adapter);
         loop {
             display::arrange(before, adapter, from, to, save)
-                .map_err(|code| Error::Display(i32::try_from(code).unwrap_or(i32::MAX)))?;
+                .map_err(|code| refused(i32::try_from(code).unwrap_or(i32::MAX)))?;
             let settle = (Instant::now() + RESETTLE).min(deadline);
             if wait(settle, || {
                 display::place(adapter, to).filter(|now| *now == place)

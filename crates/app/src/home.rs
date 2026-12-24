@@ -84,6 +84,9 @@ pub struct Adder {
 pub struct Model {
     /// Every driver's displays, by their number.
     pub displays: Vec<VirtualDisplay>,
+    /// This session isn't the one on the PC's screens, as over Remote Desktop:
+    /// it doesn't see how the displays are there.
+    pub elsewhere: bool,
     /// The preferred driver and its version, as v1's label read.
     pub label: String,
     /// Adding on the driver new displays go on.
@@ -190,7 +193,13 @@ pub fn show(
         .zip(tile_rects(model.displays.len()))
         .enumerate()
     {
-        let mut response = tile(ui, rect, display, named, at);
+        let missing = if model.elsewhere {
+            "[other session]"
+        } else {
+            "[offline]"
+        };
+        let bottom = bottom_line(display, missing);
+        let mut response = tile(ui, rect, display, bottom, named, at);
         // The name its monitor shows other programs, where the driver says.
         if let Some(name) = &display.monitor_name {
             response = response.on_hover_text(name);
@@ -276,7 +285,24 @@ pub fn tile_rects(count: usize) -> Vec<Rect> {
         .collect()
 }
 
-fn tile(ui: &Ui, rect: Rect, display: &VirtualDisplay, named: bool, at: usize) -> Response {
+/// What a tile says at its bottom: the display's mode, or `missing` for one
+/// this desktop doesn't show.
+fn bottom_line(display: &VirtualDisplay, missing: &str) -> String {
+    match (display.active, display.mode) {
+        (true, Some(mode)) => mode.to_string(),
+        (true, None) => String::new(),
+        (false, _) => missing.to_string(),
+    }
+}
+
+fn tile(
+    ui: &Ui,
+    rect: Rect,
+    display: &VirtualDisplay,
+    bottom: String,
+    named: bool,
+    at: usize,
+) -> Response {
     // Clicks, and drags too: a press on a tile is the tile's, as v1's took
     // the mouse; else egui hands its drag to the background below, and the
     // window starts moving.
@@ -319,17 +345,12 @@ fn tile(ui: &Ui, rect: Rect, display: &VirtualDisplay, named: bool, at: usize) -
     );
     painter.galley(center - number.size() / 2.0, number, Color32::WHITE);
 
-    let mode = match (display.active, display.mode) {
-        (true, Some(mode)) => mode.to_string(),
-        (true, None) => String::new(),
-        (false, _) => "[offline]".to_string(),
-    };
-    let mode = text(ui, mode, 12.0, Color32::WHITE);
+    let bottom = text(ui, bottom, 12.0, Color32::WHITE);
     let at = pos2(
-        inner.center().x - mode.size().x / 2.0,
-        inner.bottom() - 8.0 - mode.size().y,
+        inner.center().x - bottom.size().x / 2.0,
+        inner.bottom() - 8.0 - bottom.size().y,
     );
-    painter.galley(at, mode, Color32::WHITE);
+    painter.galley(at, bottom, Color32::WHITE);
 
     // Top right: [P] on the primary display, then [HDR] when HDR is on.
     let marks: Vec<&str> = [
@@ -596,6 +617,32 @@ mod tests {
         // Rows that don't fit start at the panel's top.
         assert_eq!(tile_rects(16)[0].min.y, 0.0);
         assert!(tile_rects(0).is_empty());
+    }
+
+    #[test]
+    fn says_a_displays_mode_or_why_none() {
+        let mut display = VirtualDisplay {
+            driver: vdd_core::DriverKind::ALL[0],
+            index: 0,
+            device_name: String::new(),
+            number: 1,
+            monitor_id: String::new(),
+            active: true,
+            primary: false,
+            mode: Some(vdd_core::Mode {
+                width: 3840,
+                height: 2160,
+                hz: 144,
+            }),
+            orientation: Default::default(),
+            hdr: None,
+            restore: None,
+            monitor_name: None,
+        };
+        assert_eq!(bottom_line(&display, "[offline]"), "3840 x 2160 @ 144 Hz");
+        // Off, whatever mode its driver holds for it.
+        display.active = false;
+        assert_eq!(bottom_line(&display, "[offline]"), "[offline]");
     }
 
     #[test]

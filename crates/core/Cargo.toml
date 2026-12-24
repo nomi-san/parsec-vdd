@@ -22,6 +22,7 @@ windows-sys = { workspace = true, features = [
     "Win32_System_EventLog",
     "Win32_System_LibraryLoader",
     "Win32_System_Power",
+    "Win32_System_RemoteDesktop",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }
@@ -30,6 +31,13 @@ windows = { workspace = true, features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
+] }
+
+# A desktop of a test's own, which nobody sees.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Security",
+    "Win32_System_StationsAndDesktops",
 ] }
 
 [lints]

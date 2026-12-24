@@ -277,7 +277,10 @@ device node (§10, §11).
 ## 8. Custom Resolutions
 
 Up to **5 custom resolutions** can be added at slot indices 0 to 4. The driver
-reads them at adapter init from:
+reads them each time Windows asks it for a monitor's modes, which is as the
+monitor arrives (in `mm.dll` 0.45: `0x180006980`, called by the callbacks at
+`0x180003A70` and `0x1800035D0`). So a monitor has the ones that were there when
+it was added, and saving more takes no restart of the driver. They are at:
 
 ```
 HKLM\SOFTWARE\Parsec\vdd\<slot>
@@ -287,7 +290,8 @@ HKLM\SOFTWARE\Parsec\vdd\<slot>
 ```
 
 The driver's own strings are `Software\Parsec\vdd\%u`, `width`, `height` and
-`hz`. Written via:
+`hz`. It takes a slot where all three are there, whatever they say, so to empty
+a slot delete its key instead of writing zeros. Written via:
 
 ```c
 RegCreateKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Parsec\\vdd\\<slot>", ...,

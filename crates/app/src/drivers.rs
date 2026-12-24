@@ -192,6 +192,7 @@ pub fn message(driver: &dyn Driver, error: &Error, adding: bool) -> String {
         Error::NoKeeper => t("t_parsec_needs_service"),
         Error::Outdated => t("t_msg_driver_outdated"),
         Error::Full(limit) => t1("t_msg_exceeded_display_limit", limit),
+        Error::NoDesktop => t("t_msg_no_desktop"),
         Error::Failed(_) if adding => t("t_msg_failed_to_add_display"),
         Error::Failed(_) => t("t_msg_failed_to_remove_display"),
         other => other.to_string(),

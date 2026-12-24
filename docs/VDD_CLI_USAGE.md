@@ -39,9 +39,10 @@ vdd [--driver parsec|idd] command [args...]
     hdr X on|off     - Turn HDR on or off on the virtual display at index X, as
                         Windows' Settings does, where Windows offers it: on
                         parsec-idd's displays from Windows 11 23H2
-    -c|custom        - List Parsec VDD's custom modes and parent GPU, which the
-                        driver reads when it starts
-            WxH@R... - Save up to 5 custom modes, e.g 2560x1440@144 (as administrator)
+    -c|custom        - List Parsec VDD's custom modes, which displays added after have,
+                        and its parent GPU
+            WxH@R... - Save up to 5 custom modes, e.g 2560x1440@144 (as administrator);
+                        remove a display and add it again for it to have them
             clear    - Remove the custom modes (as administrator)
             --parent GPU - Save the parent GPU, auto, nvidia, amd or intel, and move
                         the virtual displays to it now (as administrator)
@@ -110,6 +111,25 @@ On parsec-idd, a name after `add` is the name the display shows other programs
 ```sh
 vdd add Living room
 ```
+
+Windows remembers how displays were arranged, for each set of them, and arranges
+them so again when that set is back. Where you once turned the display off, it comes
+up off, and `vdd add` turns it on. Where you once chose **Second screen only**, your
+real monitor goes off instead. `vdd add` leaves it so and warns: to have it back,
+press Win+P and choose **Extend**. The app turns it on again by itself.
+
+### Over Remote Desktop or SSH
+
+A Remote Desktop session has a screen of its own, and shows none of the PC's displays,
+virtual ones among them. To see those, use a program that shows the PC's own desktop, as
+Parsec does.
+
+Windows lets no program outside of that desktop arrange its displays, nor any program
+while the PC is locked. So there:
+
+- `vdd add` and `vdd remove` work, but Windows chooses the added display's mode and place.
+- `vdd list` says `(not on this desktop)` over Remote Desktop and SSH.
+- `vdd set`, `vdd name` and `vdd hdr` change nothing, and say why.
 
 ### The service
 
@@ -223,6 +243,9 @@ comes back when Windows starts; Parsec VDD's come back through the service.
 `HDR` shows where Windows offers HDR on the display, `on` or `off` (see
 [Turning HDR on or off](#turning-hdr-on-or-off)).
 
+`Mode` says `(off)` for a display that is off, which `vdd set` turns on. So does
+**Turn on** in the display's menu in the app.
+
 ### Naming a display
 
 A parsec-idd display can be given a name of its own, which Windows' display
@@ -252,7 +275,8 @@ Removing a display removes its name, so the next display added starts as
 ### Setting display mode
 
 A resolution is the display dimension (width x height) in pixels. A display mode
-extends it plus a refresh rate such as 1920 x 1080 @ 60 Hz.
+extends it plus a refresh rate such as 1920 x 1080 @ 60 Hz. A display that is off is
+turned on as well.
 
 Set resolution for a virtual display at index 1.
 
@@ -347,6 +371,16 @@ changes its refresh rate for a moment as well, so that a program that read it be
 loses sight of it for certain. Where that can't be done, as from outside the desktop's
 session, the command warns and exits with 1: set another mode for that display, or
 remove it.
+
+### Logs
+
+When something goes wrong, look here, and send these along when you report it:
+
+- `%LOCALAPPDATA%\ParsecDisplay\app.log`: what the app did.
+- `%ProgramData%\ParsecDisplay\service\service.log`: what the service did.
+  `vdd service status` shows its latest lines.
+- parsec-idd writes no file. [Its page](./PARSEC_IDD_SPECS.md#driver-implementation) says
+  how to watch it.
 
 ### Querying version
 

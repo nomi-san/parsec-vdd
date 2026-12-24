@@ -1369,6 +1369,7 @@ pub(crate) fn model_for(chosen: Option<DriverKind>, installing: Option<DriverKin
     model
         .displays
         .sort_by_key(|display| (display.number == 0, display.number));
+    model.elsewhere = !topology::on_the_screens();
     model.adders.sort_by_key(|(kind, _)| *kind != preferred);
     model
 }
