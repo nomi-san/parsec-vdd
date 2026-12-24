@@ -112,6 +112,19 @@ On parsec-idd, a name after `add` is the name the display shows other programs
 vdd add Living room
 ```
 
+### Over Remote Desktop or SSH
+
+A Remote Desktop session has a screen of its own, and shows none of the PC's displays,
+virtual ones among them. To see those, use a program that shows the PC's own desktop, as
+Parsec does.
+
+Windows lets no program outside of that desktop arrange its displays, nor any program
+while a locked PC asks to sign in. So there:
+
+- `vdd add` and `vdd remove` work, but Windows chooses the added display's mode and place.
+- `vdd list` says `(not on this desktop)` over Remote Desktop and SSH.
+- `vdd set`, `vdd name` and `vdd hdr` change nothing, and say why.
+
 ### The service
 
 The service keeps Parsec VDD's displays alive, brings them back when Windows
