@@ -25,6 +25,7 @@ vdd command [args...]
             X        - Remove the virtual display at index X (number)
             all      - Remove all the virtual displays
     -l|list          - Show all the virtual displays and specs
+            X        - Show only the virtual display at index X
     -n|name X NAME   - Give the virtual display at index X a name, which System
                         Settings shows; on KDE Plasma alone
             X        - Give it back its own name
@@ -49,7 +50,7 @@ pub fn run(args: Vec<String>) -> i32 {
         }
         Some("-a" | "add") => add(&args),
         Some("-r" | "remove") => remove(&args),
-        Some("-l" | "list") => list(),
+        Some("-l" | "list") => list(&args),
         Some("-n" | "name") => name(&args),
         Some("-s" | "set") => set(&args),
         Some("scale") => scale(&args),
@@ -144,8 +145,14 @@ fn remove(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn list() -> Result<(), String> {
-    let displays = Desktop.displays().map_err(text)?;
+/// Every display, or the one at an index.
+fn list(args: &[String]) -> Result<(), String> {
+    let mut displays = Desktop.displays().map_err(text)?;
+    if let Some(arg) = args.get(1) {
+        let only = index(arg)?;
+        find(&displays, only)?;
+        displays.retain(|display| display.index == only);
+    }
     for display in &displays {
         say!("Index: {}", display.index);
         say!(
