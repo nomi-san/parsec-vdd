@@ -243,6 +243,7 @@ vdd command [args...]
             X        - Remove the virtual display at index X (number)
             all      - Remove all the virtual displays
     -l|list          - Show all the virtual displays and specs
+            X        - Show only the virtual display at index X
     -n|name X NAME   - Give the virtual display at index X a name, which System
                         Settings shows; on KDE Plasma alone
             X        - Give it back its own name
@@ -258,6 +259,9 @@ vdd command [args...]
                         were at the last sign-out and to run the fallback display
             remove   - Stop it, its displays with it, and start it no more
             status   - Show whether it runs, and its latest log lines
+    --sunshine       - For list and add: show nothing but the name that Sunshine takes.
+                        For add and set, when Sunshine runs them: use the resolution
+                        and refresh rate that its client asks for, in place of WxH@R
 ```
 
 `vdd` exits with 0 when it did what you asked, 1 when it could not, and 2 for a
@@ -334,6 +338,7 @@ a new one.
 
 ```sh
 vdd list
+vdd list 1
 ```
 
 ```
@@ -348,7 +353,8 @@ Index: 1
 `Mode` says `(turned off)` for a display that is off in the desktop's settings.
 
 `Device` is the desktop's own name for the display. It is the one other programs take,
-such as `kscreen-doctor` and [Sunshine](#streaming-with-sunshine). On KDE Plasma it
+such as `kscreen-doctor` and [Sunshine](#streaming-with-sunshine). `vdd list --sunshine`
+shows it alone. On KDE Plasma it
 stays the same whatever the display shows, and on Hyprland it is `ParsecDisplay-1`. On
 GNOME it is `Meta-0`, `Meta-1` and so on, and can be another one once the display is added
 again.
@@ -397,24 +403,29 @@ monitors were arranged, and on Hyprland `outputs.conf` how each display was set.
 
 ## Streaming with Sunshine
 
-On KDE Plasma, [Sunshine](https://github.com/LizardByte/Sunshine) streams a virtual
-display with its KWin capture, in version 2026.516 or later. In its configuration, name
-the display by its `Device`:
+[Sunshine](https://github.com/LizardByte/Sunshine), in version 2026.516 or later, finds a
+virtual display by its name. Add a display, leave it there, and get that name:
+
+```sh
+vdd add
+vdd list --sunshine
+```
+
+Then name it in Sunshine's configuration, with the capture for your desktop. On KDE Plasma:
 
 ```
 capture = kwin
 output_name = Virtual-ParsecDisplay-1
 ```
 
-On Hyprland it's the `wlr` capture, in the same versions of Sunshine. We have not tested
-this yet:
+On Hyprland:
 
 ```
 capture = wlr
 output_name = ParsecDisplay-1
 ```
 
-On GNOME, use its portal capture. We have not tested this either:
+On GNOME, use its portal capture. We have not tested this yet:
 
 ```
 capture = portal
@@ -424,3 +435,27 @@ GNOME should then ask which screen to share: pick the virtual display. While the
 is locked there is no display to stream.
 
 Sunshine's KMS capture sees only real monitors.
+
+**For the resolution that Moonlight asks for,** make this the **Do Command** of the
+application you stream, with the display's index in place of `1`:
+
+```
+vdd set 1 --sunshine
+```
+
+Before Plasma 6.6.1, whose virtual displays have 60 Hz alone, it sets the resolution and
+leaves the refresh rate. The stream starts all the same when the display can't have either,
+but not when there is no such display.
+
+**To have the display only during a stream,** add it with the Do Command, which gives it
+that mode as well, and remove it with the **Undo Command**:
+
+```
+vdd add --sunshine
+vdd remove 1
+```
+
+It gets the lowest index that is free, `1` unless you have another display there, and with it
+the same name each time. On GNOME the name can change, so leave a display added there.
+
+If Sunshine doesn't find `vdd`, as in a copy from the `.tar.gz`, write its whole path.
